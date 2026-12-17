@@ -15,7 +15,7 @@ The game's x86-32 machine code is lifted ahead of time into portable C and compi
 
 ## Status
 
-**Windows x64 Host Playable Bring-Up Complete (M3 complete) and Android ARM64 APK Build Complete (M4.1–M4.4 complete, on-device M4.5 launch pending).** The Windows x64 host executable runs *Final Fantasy XIII* live at 1280×720 through the Square Enix logo, Title Screen, Settings, Chapter 1 Hanging Edge 3D cutscenes, and live 3D ATB combat; the Android `arm64-v8a` APK (`libmain.so` + `libdxvk_d3d9.so` + `libSDL2.so`) cross-compiles and passes `apksigner verify` and real ARM64 silicon CPU difftesting.
+**Windows x64 Host Playable Bring-Up Complete (M3) and Android ARM64 Live 3D Bring-Up Complete (M4).** Both the Windows x64 executable and the Android `arm64-v8a` Vulkan APK boot and run *Final Fantasy XIII* live through the crystal intro, Title Screen, menus, and real-time 3D Chapter 1 Hanging Edge (Lightning and Manasvin Warmech) with audio and controls, using zero dynamic emulator or JIT.
 
 | Milestone | Scope | Status | Verified Result |
 |---|---|---|---|
@@ -23,8 +23,8 @@ The game's x86-32 machine code is lifted ahead of time into portable C and compi
 | **M1** | Function discovery, C lifter & difftest | Done | `62,329` functions discovered (`99.817%` `.text`), `61,928` functions lifted to 64 C chunks (`0` user-mode `rt_unimpl()` traps), **`46/46` hardware x86-32 difftest pass** |
 | **M2** | Windows x64 host validation build | Done | Full 64-chunk `ff13_host.exe` (`exit 0`), SHA-256 PE/TLS loader, VEH/ICALL diagnostics, all 271 static imports + `sgw.dll` + `IDxDiagProvider`; `--stop-at-d3d9` regression gate passes cleanly (`exit 0`) |
 | **M3** | Windows full bring-up | Done | 297-method / 15-interface native D3D9 bridge, full `d3dx9_43` HLE (SM3.0 `CTAB`), XAudio2 2.7 COM HLE + software mixer (`waveOut`), `DINPUT8`, real Win32 `HWND`, O(1) page bitmap (~60 FPS); live verified through Title Screen, Chapter 1 3D Hanging Edge, and live 3D Manasvin Warmech battle (3,400 frames, 978 PS / 594 VS / 412 textures / 350,646 `DrawIndexedPrimitive`, `exit 0`) |
-| **M4** | Android ARM64 bring-up | In Progress (4/5) | NDK `arm64-v8a` cross-compile of all 64 chunks (`libmain.so` 84.8 MB) + `libdxvk_d3d9.so` + `libSDL2.so`, signed & verified `ff13-recomp-debug.apk` (118.9 MB, `exit 0`), real Snapdragon 732G ARM64 CPU difftest (`45/46` exact + 1 IEEE-754 qNaN sign bit); live on-device APK launch pending |
-| **M5** | Profiling, optimization & Bink2 video | Planned | `simpleperf`/`Perfetto` profiling, hot-function NEON, 59.94 FPS pacing, FFmpeg Bink2 `.wmp` playback |
+| **M4** | Android ARM64 bring-up | Done | NDK `arm64-v8a` cross-compile of all 64 chunks (`libmain.so` 85.0 MB) + `libdxvk_d3d9.so` + `libSDL2.so` + software BC1–BC5 fallback, signed `ff13-recomp-debug.apk` (119.0 MB, `exit 0`), real Snapdragon 732G ARM64 CPU difftest (`45/46` exact + 1 IEEE-754 qNaN sign bit), and **live on-device 3D verification** on `2209116AG` (Adreno 618 Vulkan, Android 13, 4,290+ frames, 1,300+ shaders, AAudio, touch controls, `TOTAL PSS 1.00 GB`, 0 crashes) |
+| **M5** | Profiling, optimization & Bink2 video | Next | `simpleperf`/`Perfetto` profiling, hot-function NEON, 59.94 FPS pacing, `libadrenotools`/Turnip option, Bink2 `KB2i` `.wmp` playback |
 
 ---
 

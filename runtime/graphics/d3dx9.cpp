@@ -784,17 +784,47 @@ static void shim_D3DXLoadSurfaceFromMemory(CPU *c) {
     uint32_t sh = src_rc ? (uint32_t)(src_rc->bottom - src_rc->top) : dd.Height;
     uint32_t bpp = (dd.Format == D3DFMT_A8 || dd.Format == D3DFMT_L8) ? 1u
                  : (dd.Format == D3DFMT_R5G6B5 || dd.Format == D3DFMT_A4R4G4B4 || dd.Format == D3DFMT_A1R5G5B5) ? 2u : 4u;
-    int is_bc = (dd.Format == D3DFMT_DXT1 || dd.Format == D3DFMT_DXT3 || dd.Format == D3DFMT_DXT5);
+    auto is_bc_fmt = [](D3DFORMAT f) -> bool {
+        switch ((uint32_t)f) {
+        case D3DFMT_DXT1: case D3DFMT_DXT2: case D3DFMT_DXT3:
+        case D3DFMT_DXT4: case D3DFMT_DXT5:
+        case MAKEFOURCC('A', 'T', 'I', '1'): case MAKEFOURCC('A', 'T', 'I', '2'):
+            return true;
+        default: return false;
+        }
+    };
+    bool src_bc = is_bc_fmt(src_fmt);
+    bool dst_bc = is_bc_fmt(dd.Format);
     D3DLOCKED_RECT lr{};
     hr = dst->LockRect(&lr, dst_rc, 0);
     if (SUCCEEDED(hr) && lr.pBits) {
-        uint32_t rows = is_bc ? ((sh + 3u) / 4u) : sh;
-        uint32_t row_bytes = is_bc ? (((sw + 3u) / 4u) * (dd.Format == D3DFMT_DXT1 ? 8u : 16u)) : (sw * bpp);
-        if (row_bytes > (uint32_t)lr.Pitch) row_bytes = (uint32_t)lr.Pitch;
-        if (row_bytes > src_pitch) row_bytes = src_pitch;
-        for (uint32_t y = 0; y < rows; ++y) {
-            memcpy((uint8_t *)lr.pBits + (size_t)y * (size_t)lr.Pitch,
-                   (const uint8_t *)src + (size_t)y * (size_t)src_pitch, row_bytes);
+        if (src_bc && !dst_bc) {
+            d3d9_bc_decode_to_argb8888(src_fmt, (const uint8_t *)src, (uint8_t *)lr.pBits,
+                                       sw, sh, lr.Pitch, src_pitch);
+        } else if (src_fmt == D3DFMT_A2B10G10R10 && (dd.Format == D3DFMT_A8R8G8B8 || dd.Format == D3DFMT_X8R8G8B8)) {
+            for (uint32_t y = 0; y < sh; ++y) {
+                const uint32_t *sr = (const uint32_t *)((const uint8_t *)src + (size_t)y * (size_t)src_pitch);
+                uint32_t *dr = (uint32_t *)((uint8_t *)lr.pBits + (size_t)y * (size_t)lr.Pitch);
+                for (uint32_t x = 0; x < sw; ++x) {
+                    uint32_t v = sr[x];
+                    uint32_t r = (v & 0x3FFu) >> 2;
+                    uint32_t g = ((v >> 10) & 0x3FFu) >> 2;
+                    uint32_t b = ((v >> 20) & 0x3FFu) >> 2;
+                    uint32_t a = ((v >> 30) & 0x3u) * 85u;
+                    dr[x] = (a << 24) | (r << 16) | (g << 8) | b;
+                }
+            }
+        } else {
+            uint32_t rows = dst_bc ? ((sh + 3u) / 4u) : sh;
+            uint32_t row_bytes = dst_bc
+                ? (((sw + 3u) / 4u) * ((dd.Format == D3DFMT_DXT1 || dd.Format == (D3DFORMAT)MAKEFOURCC('A', 'T', 'I', '1')) ? 8u : 16u))
+                : (sw * bpp);
+            if (row_bytes > (uint32_t)lr.Pitch) row_bytes = (uint32_t)lr.Pitch;
+            if (row_bytes > src_pitch) row_bytes = src_pitch;
+            for (uint32_t y = 0; y < rows; ++y) {
+                memcpy((uint8_t *)lr.pBits + (size_t)y * (size_t)lr.Pitch,
+                       (const uint8_t *)src + (size_t)y * (size_t)src_pitch, row_bytes);
+            }
         }
         dst->UnlockRect();
     }
@@ -842,16 +872,20 @@ static void shim_D3DXLoadSurfaceFromSurface(CPU *c) {
     if (SUCCEEDED(hr)) {
         hr = dst->LockRect(&lrd, dst_rc, 0);
         if (SUCCEEDED(hr) && lrs.pBits && lrd.pBits) {
+            uint32_t bpp = (dd.Format == D3DFMT_A8 || dd.Format == D3DFMT_L8) ? 1u
+                         : (dd.Format == D3DFMT_R5G6B5 || dd.Format == D3DFMT_A4R4G4B4 || dd.Format == D3DFMT_A1R5G5B5) ? 2u : 4u;
             if (is_bc || (sw == dw && sh == dh && sd.Format == dd.Format)) {
                 uint32_t rows = is_bc ? ((sh + 3u) / 4u) : (sh < dh ? sh : dh);
-                uint32_t rb = (lrs.Pitch < lrd.Pitch) ? (uint32_t)lrs.Pitch : (uint32_t)lrd.Pitch;
+                uint32_t rb = is_bc
+                    ? (((sw + 3u) / 4u) * (sd.Format == D3DFMT_DXT1 ? 8u : 16u))
+                    : (sw * bpp);
+                if (rb > (uint32_t)lrs.Pitch) rb = (uint32_t)lrs.Pitch;
+                if (rb > (uint32_t)lrd.Pitch) rb = (uint32_t)lrd.Pitch;
                 for (uint32_t y = 0; y < rows; ++y) {
                     memcpy((uint8_t *)lrd.pBits + (size_t)y * (size_t)lrd.Pitch,
                            (const uint8_t *)lrs.pBits + (size_t)y * (size_t)lrs.Pitch, rb);
                 }
             } else {
-                uint32_t bpp = (dd.Format == D3DFMT_A8 || dd.Format == D3DFMT_L8) ? 1u
-                             : (dd.Format == D3DFMT_R5G6B5 || dd.Format == D3DFMT_A4R4G4B4) ? 2u : 4u;
                 for (uint32_t y = 0; y < dh; ++y) {
                     uint32_t sy = (y * sh) / (dh ? dh : 1u);
                     uint8_t *dr = (uint8_t *)lrd.pBits + (size_t)y * (size_t)lrd.Pitch;

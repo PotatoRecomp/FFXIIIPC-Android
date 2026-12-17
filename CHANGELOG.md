@@ -10,14 +10,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 
 ---
 
-## [M4] — 2026-12-18 (Android ARM64 Bring-Up Build & Local Save Fix)
+## [M4] — 2026-12-18 (Android ARM64 Bring-Up Complete — Live 3D on Snapdragon 732G / Adreno 618 Vulkan)
 
 ### Added
+- Transparent software **BC1/BC2/BC3/BC4/BC5 (`DXT1`–`DXT5`, `ATI1`/`ATI2`) to `A8R8G8B8` texture fallback** in [runtime/graphics/d3d9_bridge.cpp](runtime/graphics/d3d9_bridge.cpp), [runtime/graphics/d3d9_bridge.h](runtime/graphics/d3d9_bridge.h), [tools/build/gen_d3d9_bridge.py](tools/build/gen_d3d9_bridge.py), and [runtime/graphics/d3dx9.cpp](runtime/graphics/d3dx9.cpp) (`CreateTexture`, `CreateCubeTexture`, `GetSurfaceLevel`, `GetCubeMapSurface`, `CheckDeviceFormat`, `LockRect`/`UnlockRect`, and `D3DXLoadSurfaceFromMemory`): uses hardware BC zero-copy when available, and seamlessly decodes on mobile Vulkan drivers without `textureCompressionBC` (such as stock Adreno 618).
 - Android ARM64 NDK CMake build ([android/jni/CMakeLists.txt](android/jni/CMakeLists.txt)) and offline APK packaging script ([tools/build/build_android.ps1](tools/build/build_android.ps1)) building `libSDL2.so`, `libdxvk_d3d9.so` (DXVK-Native 1.9.2b out-of-tree against `refs/Skyrim_Android`), all 64 lifted ARM64 C chunks (`ff13_00.c`..`ff13_63.c`), and `libmain.so` into a zipaligned, v3-signed debug APK (`build/android/ff13-recomp-debug.apk`).
 - Android Java launcher and SDL2 activity ([android/app/src/main/AndroidManifest.xml](android/app/src/main/AndroidManifest.xml), [LauncherActivity.java](android/app/src/main/java/com/ff13recomp/app/LauncherActivity.java), [FF13Activity.java](android/app/src/main/java/com/ff13recomp/app/FF13Activity.java), Gradle project files under `android/`).
 - SDL2 Android platform layer ([runtime/platform/platform_sdl.c](runtime/platform/platform_sdl.c), [runtime/loader/entry_android.c](runtime/loader/entry_android.c)) implementing Vulkan window creation (`DXVK_WSI_SDL2`), `SDL_GameController` hotplug and FF13 DIK key mapping, and multi-touch control zones.
 - POSIX/Android crash signal handler and watchdog ([runtime/loader/diag_posix.c](runtime/loader/diag_posix.c)) logging `SIGSEGV`/`SIGBUS`/`SIGILL`/`SIGABRT`/`SIGFPE` guest VAs and 64-entry ICALL rings to `stderr`, log files, and Android `logcat`.
-- Portable non-Windows PNG decoder in [runtime/graphics/d3dx9.cpp](runtime/graphics/d3dx9.cpp) backed by Android system `zlib` (`-lz`), supporting `SrcDataSize=0xFFFFFFFF` and 8-bit RGB/RGBA/Gray/Gray+A/Palette PNGs, plus portable `D3DXLoadSurfaceFromSurface` and `D3DXLoadSurfaceFromMemory`.
+- Portable non-Windows PNG decoder in [runtime/graphics/d3dx9.cpp](runtime/graphics/d3dx9.cpp) backed by Android system `zlib` (`-lz`), supporting `SrcDataSize=0xFFFFFFFF` and 8-bit RGB/RGBA/Gray/Gray+A/Palette PNGs, plus portable `D3DXLoadSurfaceFromSurface` (sub-rect width-clamped) and `D3DXLoadSurfaceFromMemory` (including `A2B10G10R10` and BC1–BC5 decoding).
 - Third-party license text [LICENSES/SDL2-zlib.txt](LICENSES/SDL2-zlib.txt) and SDL2/DXVK-Native entries in [LICENSES/THIRD-PARTY-NOTICES.md](LICENSES/THIRD-PARTY-NOTICES.md).
 
 ### Changed
@@ -30,10 +31,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 - [runtime/input/dinput8.c](runtime/input/dinput8.c): gated DirectInput8 mouse polling to when the game window is the foreground window.
 
 ### Verified
-- Android ARM64 NDK build + APK packaging (`powershell -ExecutionPolicy Bypass -File tools\build\build_android.ps1 -LiftedOpt -O1 -LiftedJobs 3`, `exit code 0`): produced `libmain.so` (`84.83 MB`), `libdxvk_d3d9.so` (`24.63 MB`), `libSDL2.so` (`5.86 MB`), `libc++_shared.so` (`9.24 MB`), and `build/android/ff13-recomp-debug.apk` (`118.85 MB`, verified via `apksigner verify --verbose`, `exit code 0`).
+- Android ARM64 NDK build + APK packaging (`powershell -ExecutionPolicy Bypass -File tools\build\build_android.ps1 -LiftedOpt -O1 -LiftedJobs 3`, `exit code 0`): produced `libmain.so` (`84.95 MB`), `libdxvk_d3d9.so` (`24.63 MB`), `libSDL2.so` (`5.86 MB`), `libc++_shared.so` (`9.24 MB`), and `build/android/ff13-recomp-debug.apk` (`118.96 MB`, verified via `apksigner verify --verbose`, `exit code 0`).
 - Standalone ARM64 difftest ELF (`build/tests/difftest/dut_arm64`, `EM_AARCH64`) executed directly on real Snapdragon 732G ARM64 hardware (`2209116AG` / `sm6150`, Android 13 API 33) vs x86-32 hardware oracle (`oracle32.exe`): `45/46` exact bit-for-bit match, with the sole 1-bit difference being the IEEE-754 default quiet NaN sign bit on `sqrtf(-4.125f)` (`0xFFC00000` on x86-32 vs `0x7FC00000` on AArch64).
+- **Live physical Android device verification (`2209116AG`, Snapdragon 732G `sm6150`, Adreno 618 Vulkan, Android 13 API 33, 6 GB RAM):** installed via `adb install -r` (`Success`) and verified continuously across **4,290+ frames (0 crashes, `TOTAL PSS 1.00 GB`, `Graphics 592 MB`)** through `LauncherActivity`, First `Present()`, crystal intro animation, pixel-clean Title Screen, multi-touch navigation (`NEW GAME` -> `NORMAL MODE` -> `Yes`), local save directory lookup, AAudio non-zero PCM audio output, 1,300+ SM3.0 shaders, 200+ software-decoded BC1–BC5 textures and cubemaps, and **live real-time 3D Chapter 1 Hanging Edge (Lightning & Manasvin Warmech)**.
 - Windows x64 regression checks: `powershell -ExecutionPolicy Bypass -File tools\build\build_win.ps1` (`exit code 0`), `python tools/verify/difftest.py` (`46/46 PASSED`, `exit code 0`), and `ff13_host.exe --stop-at-d3d9` (`exit code 0`).
-- Not yet verified on physical Android device: APK installation (`adb install`) and live on-device First `Present()` / gameplay (awaiting user approval to install APK and transfer `white_data`).
 
 ---
 

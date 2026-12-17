@@ -125,9 +125,33 @@ static constexpr uint32_t k_com_magic = 0x46463133u; // 'FF13'
 
 /* Removed from the history: pp_to_guest(). Taken over from another project, rewritten later. */
 
+namespace {
+bool is_block_format(D3DFORMAT f);
+D3DFORMAT bc_emul_get(void *obj);
+void bc_emul_set(void *obj, D3DFORMAT fmt);
+} // namespace
+
 // ----------------------------------------------------------------- IDirect3D9 hand-written
 void B_IDirect3D9_GetAdapterMonitor(CPU *c) {
     RET(0x00200001u, 2);
+}
+
+void B_IDirect3D9_CheckDeviceFormat(CPU *c) {
+    auto *d3d = (IDirect3D9 *)com_host(ARG(0));
+    if (!d3d) { RET((uint32_t)D3DERR_INVALIDCALL, 7); }
+    UINT adapter = ARG(1);
+    D3DDEVTYPE dev_type = (D3DDEVTYPE)ARG(2);
+    D3DFORMAT adapter_fmt = (D3DFORMAT)ARG(3);
+    DWORD usage = ARG(4);
+    D3DRESOURCETYPE rtype = (D3DRESOURCETYPE)ARG(5);
+    D3DFORMAT check_fmt = (D3DFORMAT)ARG(6);
+    HRESULT hr = d3d->CheckDeviceFormat(adapter, dev_type, adapter_fmt, usage, rtype, check_fmt);
+    if (FAILED(hr) && is_block_format(check_fmt) &&
+        !(usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL)) &&
+        (rtype == D3DRTYPE_TEXTURE || rtype == D3DRTYPE_CUBETEXTURE || rtype == D3DRTYPE_SURFACE)) {
+        hr = d3d->CheckDeviceFormat(adapter, dev_type, adapter_fmt, usage, rtype, D3DFMT_A8R8G8B8);
+    }
+    RET((uint32_t)hr, 7);
 }
 
 void B_IDirect3D9_GetAdapterIdentifier(CPU *c) {
@@ -224,6 +248,83 @@ void B_IDirect3DDevice9_Reset(CPU *c) {
         (unsigned)pp.BackBufferWidth, (unsigned)pp.BackBufferHeight,
         (unsigned)pp.BackBufferFormat, (uint32_t)hr);
     RET((uint32_t)hr, 2);
+}
+
+void B_IDirect3DDevice9_CreateTexture(CPU *c) {
+    auto *d = (IDirect3DDevice9 *)com_host(ARG(0));
+    d3d9_note_dev_method(23u, "CreateTexture");
+    uint32_t out_va = ARG(7);
+    if (!d || !out_va) { RET((uint32_t)D3DERR_INVALIDCALL, 9); }
+    UINT w = ARG(1), h = ARG(2), levels = ARG(3);
+    DWORD usage = ARG(4);
+    D3DFORMAT fmt = (D3DFORMAT)ARG(5);
+    D3DPOOL pool = (D3DPOOL)ARG(6);
+    IDirect3DTexture9 *tex = nullptr;
+    HRESULT hr = d->CreateTexture(w, h, levels, usage, fmt, pool, &tex, nullptr);
+    if (FAILED(hr) && is_block_format(fmt)) {
+        hr = d->CreateTexture(w, h, levels, usage, D3DFMT_A8R8G8B8, pool, &tex, nullptr);
+        if (SUCCEEDED(hr) && tex) {
+            bc_emul_set(tex, fmt);
+            static uint32_t s_bc_fallback_count = 0;
+            if (++s_bc_fallback_count <= 8u || (s_bc_fallback_count % 100u) == 0u) {
+                LOG("[d3d9] BC software fallback #%u: CreateTexture(%ux%u mips=%u fmt=0x%08X -> A8R8G8B8)",
+                    s_bc_fallback_count, w, h, levels, (uint32_t)fmt);
+            }
+        }
+    }
+    M32(out_va) = SUCCEEDED(hr) ? d3d9_wrap(tex, IFACE_IDirect3DTexture9) : 0u;
+    RET((uint32_t)hr, 9);
+}
+
+void B_IDirect3DDevice9_CreateCubeTexture(CPU *c) {
+    auto *d = (IDirect3DDevice9 *)com_host(ARG(0));
+    d3d9_note_dev_method(25u, "CreateCubeTexture");
+    uint32_t out_va = ARG(6);
+    if (!d || !out_va) { RET((uint32_t)D3DERR_INVALIDCALL, 8); }
+    UINT edge = ARG(1), levels = ARG(2);
+    DWORD usage = ARG(3);
+    D3DFORMAT fmt = (D3DFORMAT)ARG(4);
+    D3DPOOL pool = (D3DPOOL)ARG(5);
+    IDirect3DCubeTexture9 *tex = nullptr;
+    HRESULT hr = d->CreateCubeTexture(edge, levels, usage, fmt, pool, &tex, nullptr);
+    if (FAILED(hr) && is_block_format(fmt)) {
+        hr = d->CreateCubeTexture(edge, levels, usage, D3DFMT_A8R8G8B8, pool, &tex, nullptr);
+        if (SUCCEEDED(hr) && tex) {
+            bc_emul_set(tex, fmt);
+            LOG("[d3d9] BC software fallback: CreateCubeTexture(%u mips=%u fmt=0x%08X -> A8R8G8B8)",
+                edge, levels, (uint32_t)fmt);
+        }
+    }
+    M32(out_va) = SUCCEEDED(hr) ? d3d9_wrap(tex, IFACE_IDirect3DCubeTexture9) : 0u;
+    RET((uint32_t)hr, 8);
+}
+
+void B_IDirect3DTexture9_GetSurfaceLevel(CPU *c) {
+    auto *t = (IDirect3DTexture9 *)com_host(ARG(0));
+    uint32_t out_va = ARG(2);
+    if (!t || !out_va) { RET((uint32_t)D3DERR_INVALIDCALL, 3); }
+    IDirect3DSurface9 *surf = nullptr;
+    HRESULT hr = t->GetSurfaceLevel(ARG(1), &surf);
+    if (SUCCEEDED(hr) && surf) {
+        D3DFORMAT bc = bc_emul_get(t);
+        if (bc != D3DFMT_UNKNOWN) bc_emul_set(surf, bc);
+    }
+    M32(out_va) = SUCCEEDED(hr) ? d3d9_wrap(surf, IFACE_IDirect3DSurface9) : 0u;
+    RET((uint32_t)hr, 3);
+}
+
+void B_IDirect3DCubeTexture9_GetCubeMapSurface(CPU *c) {
+    auto *t = (IDirect3DCubeTexture9 *)com_host(ARG(0));
+    uint32_t out_va = ARG(3);
+    if (!t || !out_va) { RET((uint32_t)D3DERR_INVALIDCALL, 4); }
+    IDirect3DSurface9 *surf = nullptr;
+    HRESULT hr = t->GetCubeMapSurface((D3DCUBEMAP_FACES)ARG(1), ARG(2), &surf);
+    if (SUCCEEDED(hr) && surf) {
+        D3DFORMAT bc = bc_emul_get(t);
+        if (bc != D3DFMT_UNKNOWN) bc_emul_set(surf, bc);
+    }
+    M32(out_va) = SUCCEEDED(hr) ? d3d9_wrap(surf, IFACE_IDirect3DSurface9) : 0u;
+    RET((uint32_t)hr, 4);
 }
 
 static void save_backbuffer_bmp(IDirect3DDevice9 *dev, uint64_t frame_no) {
@@ -426,12 +527,16 @@ void B_IDirect3DSwapChain9_GetPresentParameters(CPU *c) {
 // ----------------------------------------------------------------- Resource lock shadows
 namespace {
 struct Shadow {
-    uint32_t guest;
-    void    *host;
-    size_t   size;
-    DWORD    flags;
-    bool     persist;
-    uint64_t tid;
+    uint32_t  guest;
+    void     *host;
+    size_t    size;
+    DWORD     flags;
+    bool      persist;
+    uint64_t  tid;
+    D3DFORMAT bc_fmt;
+    uint32_t  bc_w;
+    uint32_t  bc_h;
+    INT       bc_dst_pitch;
 };
 
 struct Persist {
@@ -443,7 +548,140 @@ struct Persist {
 std::mutex g_shadow_lock;
 std::map<std::pair<void *, uint32_t>, std::vector<Shadow>> g_shadows;
 std::map<std::pair<void *, uint32_t>, Persist> g_persist;
-/* Removed from the history: std::map<void *, std::pair<uint32_t, uin(). Taken over from another project, rewritten later. */
+std::map<void *, std::pair<uint32_t, uint32_t>> g_bufmirror; // host obj -> (guest va, total size)
+std::unordered_map<void *, D3DFORMAT> g_bc_emul; // host tex/surf emulated via A8R8G8B8 fallback
+
+D3DFORMAT bc_emul_get(void *obj) {
+    std::lock_guard<std::mutex> lock(g_shadow_lock);
+    auto it = g_bc_emul.find(obj);
+    return (it != g_bc_emul.end()) ? it->second : D3DFMT_UNKNOWN;
+}
+
+void bc_emul_set(void *obj, D3DFORMAT fmt) {
+    if (!obj || fmt == D3DFMT_UNKNOWN) return;
+    std::lock_guard<std::mutex> lock(g_shadow_lock);
+    g_bc_emul[obj] = fmt;
+}
+
+static inline uint32_t pack_argb8888(uint32_t a, uint32_t r, uint32_t g, uint32_t b) {
+    return (a << 24) | (r << 16) | (g << 8) | b;
+}
+
+static inline void unpack_rgb565(uint16_t c, uint32_t &r, uint32_t &g, uint32_t &b) {
+    r = (c >> 11) & 31u; r = (r << 3) | (r >> 2);
+    g = (c >> 5)  & 63u; g = (g << 2) | (g >> 4);
+    b =  c        & 31u; b = (b << 3) | (b >> 2);
+}
+
+static inline void bc_alpha_block_pal(const uint8_t *blk, uint8_t pal[8], uint64_t &bits) {
+    uint32_t a0 = blk[0], a1 = blk[1];
+    pal[0] = (uint8_t)a0;
+    pal[1] = (uint8_t)a1;
+    if (a0 > a1) {
+        pal[2] = (uint8_t)((6u * a0 + 1u * a1 + 3u) / 7u);
+        pal[3] = (uint8_t)((5u * a0 + 2u * a1 + 3u) / 7u);
+        pal[4] = (uint8_t)((4u * a0 + 3u * a1 + 3u) / 7u);
+        pal[5] = (uint8_t)((3u * a0 + 4u * a1 + 3u) / 7u);
+        pal[6] = (uint8_t)((2u * a0 + 5u * a1 + 3u) / 7u);
+        pal[7] = (uint8_t)((1u * a0 + 6u * a1 + 3u) / 7u);
+    } else {
+        pal[2] = (uint8_t)((4u * a0 + 1u * a1 + 2u) / 5u);
+        pal[3] = (uint8_t)((3u * a0 + 2u * a1 + 2u) / 5u);
+        pal[4] = (uint8_t)((2u * a0 + 3u * a1 + 2u) / 5u);
+        pal[5] = (uint8_t)((1u * a0 + 4u * a1 + 2u) / 5u);
+        pal[6] = 0u;
+        pal[7] = 255u;
+    }
+    bits = (uint64_t)blk[2] | ((uint64_t)blk[3] << 8) | ((uint64_t)blk[4] << 16) |
+           ((uint64_t)blk[5] << 24) | ((uint64_t)blk[6] << 32) | ((uint64_t)blk[7] << 40);
+}
+
+static void bc_decode_to_argb8888(D3DFORMAT fmt, const uint8_t *src, uint8_t *dst,
+                                  uint32_t w, uint32_t h, INT dst_pitch, uint32_t src_pitch = 0) {
+    if (!src || !dst || !w || !h || dst_pitch <= 0) return;
+    uint32_t bw = (w + 3u) / 4u;
+    uint32_t bh = (h + 3u) / 4u;
+    bool is_bc1 = (fmt == D3DFMT_DXT1);
+    bool is_bc2 = (fmt == D3DFMT_DXT2 || fmt == D3DFMT_DXT3);
+    bool is_bc3 = (fmt == D3DFMT_DXT4 || fmt == D3DFMT_DXT5);
+    bool is_bc4 = (fmt == (D3DFORMAT)MAKEFOURCC('A', 'T', 'I', '1'));
+    bool is_bc5 = (fmt == (D3DFORMAT)MAKEFOURCC('A', 'T', 'I', '2'));
+    size_t bsz = (is_bc1 || is_bc4) ? 8u : 16u;
+    size_t row_stride = (src_pitch >= bw * bsz) ? (size_t)src_pitch : ((size_t)bw * bsz);
+
+    for (uint32_t by = 0; by < bh; ++by) {
+        const uint8_t *row_src = src + (size_t)by * row_stride;
+        for (uint32_t bx = 0; bx < bw; ++bx) {
+            const uint8_t *blk = row_src + (size_t)bx * bsz;
+            uint32_t px_out[16];
+            if (is_bc4 || is_bc5) {
+                uint8_t rpal[8], gpal[8];
+                uint64_t rbits = 0, gbits = 0;
+                bc_alpha_block_pal(blk, rpal, rbits);
+                if (is_bc5) bc_alpha_block_pal(blk + 8, gpal, gbits);
+                for (int i = 0; i < 16; ++i) {
+                    uint32_t r = rpal[(rbits >> (3 * i)) & 7u];
+                    uint32_t g = is_bc5 ? gpal[(gbits >> (3 * i)) & 7u] : r;
+                    uint32_t b = is_bc5 ? 255u : r;
+                    px_out[i] = pack_argb8888(255u, r, g, b);
+                }
+            } else {
+                const uint8_t *cblk = is_bc1 ? blk : (blk + 8);
+                uint16_t c0 = (uint16_t)(cblk[0] | ((uint16_t)cblk[1] << 8));
+                uint16_t c1 = (uint16_t)(cblk[2] | ((uint16_t)cblk[3] << 8));
+                uint32_t cbits = (uint32_t)cblk[4] | ((uint32_t)cblk[5] << 8) |
+                                 ((uint32_t)cblk[6] << 16) | ((uint32_t)cblk[7] << 24);
+                uint32_t r0, g0, b0, r1, g1, b1;
+                unpack_rgb565(c0, r0, g0, b0);
+                unpack_rgb565(c1, r1, g1, b1);
+                uint32_t cpal[4];
+                cpal[0] = pack_argb8888(255u, r0, g0, b0);
+                cpal[1] = pack_argb8888(255u, r1, g1, b1);
+                if (!is_bc1 || c0 > c1) {
+                    cpal[2] = pack_argb8888(255u, (2u * r0 + r1 + 1u) / 3u,
+                                                  (2u * g0 + g1 + 1u) / 3u,
+                                                  (2u * b0 + b1 + 1u) / 3u);
+                    cpal[3] = pack_argb8888(255u, (r0 + 2u * r1 + 1u) / 3u,
+                                                  (g0 + 2u * g1 + 1u) / 3u,
+                                                  (b0 + 2u * b1 + 1u) / 3u);
+                } else {
+                    cpal[2] = pack_argb8888(255u, (r0 + r1) >> 1, (g0 + g1) >> 1, (b0 + b1) >> 1);
+                    cpal[3] = 0x00000000u;
+                }
+
+                uint8_t apal[8];
+                uint64_t abits = 0;
+                if (is_bc3) bc_alpha_block_pal(blk, apal, abits);
+
+                for (int i = 0; i < 16; ++i) {
+                    uint32_t rgb = cpal[(cbits >> (2 * i)) & 3u];
+                    if (is_bc2) {
+                        uint32_t a4 = (blk[i >> 1] >> ((i & 1) * 4)) & 0xFu;
+                        uint32_t a8 = (a4 << 4) | a4;
+                        px_out[i] = (rgb & 0x00FFFFFFu) | (a8 << 24);
+                    } else if (is_bc3) {
+                        uint32_t a8 = apal[(abits >> (3 * i)) & 7u];
+                        px_out[i] = (rgb & 0x00FFFFFFu) | (a8 << 24);
+                    } else {
+                        px_out[i] = rgb;
+                    }
+                }
+            }
+            for (uint32_t py = 0; py < 4u; ++py) {
+                uint32_t y = by * 4u + py;
+                if (y >= h) break;
+                uint32_t *drow = (uint32_t *)(dst + (size_t)y * (size_t)dst_pitch);
+                uint32_t x0 = bx * 4u;
+                uint32_t lim = (x0 + 4u <= w) ? 4u : (w - x0);
+                for (uint32_t px = 0; px < lim; ++px) {
+                    drow[x0 + px] = px_out[py * 4u + px];
+                }
+            }
+        }
+    }
+}
+
+/* Removed from the history: shadow_begin(). Taken over from another project, rewritten later. */
 
 /* Removed from the history: shadow_end(). Taken over from another project, rewritten later. */
 
@@ -459,6 +697,11 @@ std::map<std::pair<void *, uint32_t>, Persist> g_persist;
 
 /* Removed from the history: lock_box_common(). Taken over from another project, rewritten later. */
 } // namespace
+
+void d3d9_bc_decode_to_argb8888(D3DFORMAT fmt, const uint8_t *src, uint8_t *dst,
+                                uint32_t w, uint32_t h, INT dst_pitch, uint32_t src_pitch) {
+    bc_decode_to_argb8888(fmt, src, dst, w, h, dst_pitch, src_pitch);
+}
 
 /* Removed from the history: shadow_flush(). Taken over from another project, rewritten later. */
 
