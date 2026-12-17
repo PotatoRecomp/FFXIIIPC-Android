@@ -19,9 +19,10 @@ REPORTS_DIR = CONFIG_DIR / "reports"
 TOOLS_DIR = ROOT / "tools"
 RUNTIME_DIR = ROOT / "runtime"
 RUNTIME_CPU_DIR = RUNTIME_DIR / "cpu"
-DOCS_DIR = ROOT / "docs"
+LICENSES_DIR = ROOT / "LICENSES"
 
 # Local-only (git-ignored) directories
+DOCS_DIR = ROOT / "docs"
 GENERATED_DIR = ROOT / "generated"
 ANALYSIS_DIR = GENERATED_DIR / "analysis"
 LIFTED_DIR = GENERATED_DIR / "lifted"

@@ -29,8 +29,9 @@ CMakeFiles/
 *.img
 *.iso
 
-# External reference repositories (read-only local clones)
+# External reference repositories & local research docs (never commit)
 /refs/
+/docs/
 
 # Local agent instructions & settings (never commit)
 /AGENTS.md

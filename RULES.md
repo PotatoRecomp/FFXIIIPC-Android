@@ -2,16 +2,18 @@
 
 Mandatory engineering, repository, verification, legal, and Git rules for all contributors and AI agents working in `D:\Data\Vscode\ff13-recomp`.
 
-Read this file together with [docs/architecture.md](docs/architecture.md) and [ROADMAP.md](ROADMAP.md) before making changes.
+Read this file together with [ARCHITECTURE.md](ARCHITECTURE.md), [CHANGELOG.md](CHANGELOG.md), and [ROADMAP.md](ROADMAP.md) before making changes.
 
 ---
 
 ## 1. Document Hierarchy & Source of Truth
 
 1. **`RULES.md`** (this file) — Mandatory project workflow, folder standards, verification gates, legal boundaries, and Git/commit rules.
-2. **`docs/architecture.md`** — Locked technical architecture, binary identity, pipeline design, runtime contracts, and cross-platform standards.
-3. **`ROADMAP.md`** — Active milestone tracker (M0–M5), HLE checklists, measured vs `UNKNOWN` tracker, and session progress log.
-4. **`HANDOFF.md`** — Concise cross-session state snapshot (updated at milestone boundaries or session handoffs).
+2. **`ARCHITECTURE.md`** — Locked technical architecture, binary identity, pipeline design, runtime contracts, and cross-platform standards.
+3. **`CHANGELOG.md`** — Chronological log of every notable change (must be updated for every notable change/commit).
+4. **`ROADMAP.md`** — Active milestone tracker (M0–M5), HLE checklists, measured vs `UNKNOWN` tracker, and session progress log.
+5. **`HANDOFF.md`** — Concise cross-session state snapshot (updated at milestone boundaries or session handoffs).
+6. **`LICENSES/`** — Third-party notices and upstream license texts.
 
 ---
 
@@ -54,9 +56,10 @@ Every file must live in its designated folder. Do not dump scripts, configs, log
   - `build/tests/{difftest,m1_check}/` — Isolated verification binaries and object checks
 - Deleting `build/` must never destroy source code, config, saves, or lifted C chunks.
 
-### 2.5 `runtime/`, `docs/`, `refs/`
+### 2.5 `runtime/`, `LICENSES/`, `docs/`, `refs/`
 - `runtime/` (tracked): Portable C11/C++20 code (`cpu/`, `loader/`, `win32/`, `com/`, `graphics/`, `input/`, `middleware/`).
-- `docs/` (tracked): Architecture and census/analysis docs.
+- `LICENSES/` (tracked): Third-party notices (`THIRD-PARTY-NOTICES.md`) and upstream license texts. Add license files here before vendoring or linking any new third-party dependency.
+- `docs/` (temporarily git-ignored): Local research and census notes. Keep public architectural standards in root `ARCHITECTURE.md`.
 - `refs/` (git-ignored): External reference repos (`pcrecomp`, `Skyrim_Android`, `mafia2-re`, `nfsmwpc-recompiled`). **Strictly read-only — never modify files inside `refs/`.**
 
 ---
@@ -75,7 +78,7 @@ Every file must live in its designated folder. Do not dump scripts, configs, log
 
 ## 4. Code & Engineering Standards
 
-1. **Language:** All tracked source code, headers, build scripts, comments, config keys, and `docs/architecture.md` must be written in **English**.
+1. **Language:** All tracked source code, headers, build scripts, comments, config keys, `ARCHITECTURE.md`, and `CHANGELOG.md` must be written in **English**.
 2. **Cross-Platform Types (LLP64 + LP64):** Use explicit fixed-width types (`uint32_t`, `int32_t`, `uint64_t`) for all guest registers, pointers, and Win32 structs, and `uint16_t` for guest UTF-16 strings. Never assume `sizeof(long) == 4` or `sizeof(wchar_t) == 2` on Android ARM64.
 3. **Memory & Lifetime Validation:** Validate guest address bounds, null pointers, read/write lengths, and PE SHA-256 at all runtime boundaries.
 4. **No Silent Broken Stubs:** Never no-op D3D9 recording APIs (`BeginStateBlock`/`EndStateBlock`/`ApplyStateBlock`). Every unimplemented HLE stub must log loudly on first hit.
@@ -88,8 +91,11 @@ Every file must live in its designated folder. Do not dump scripts, configs, log
 
 1. **Mandatory `.gitignore` Entries:**
    - `AGENTS.md` **MUST** remain git-ignored and untracked (local agent persona/config).
+   - `docs/` is temporarily git-ignored (local research/census notes).
    - `build/`, `generated/`, `refs/`, `.agents/`, `.claude/`, `CLAUDE.md`, compiled binaries (`*.exe`, `*.dll`, `*.obj`, `*.o`, `*.so`, `*.apk`), and game assets (`*.bin`, `*.wmp`, `*.sdat`, `*.img`, `*.iso`) **MUST** remain git-ignored.
-2. **Mandatory Commit Trailer ("Sign Key" — Matching `re4wii-android`):**
+2. **Mandatory Changelog Updates:**
+   - Every notable code, configuration, tool, or structure change **MUST** be recorded in root `CHANGELOG.md` before committing.
+3. **Mandatory Commit Trailer ("Sign Key" — Matching `re4wii-android`):**
    - Every commit made with or by an AI agent **MUST** end with a `Co-Authored-By:` trailer:
      - `Co-Authored-By: Antigravity <noreply@google.com>` (when authored by Antigravity)
      - `Co-Authored-By: Claude <noreply@anthropic.com>` (when authored by Claude)
@@ -103,9 +109,9 @@ Every file must live in its designated folder. Do not dump scripts, configs, log
      Co-Authored-By: Antigravity <noreply@google.com>
      ```
    - If local cryptographic SSH/GPG commit signing (`commit.gpgsign=true`) is enabled in `.git/config`, every commit must also pass `git commit -S` verification without `--no-gpg-sign`.
-3. **Commit & Push Discipline:**
+4. **Commit & Push Discipline:**
    - Never run `git push`, force-push, or rewrite shared history unless explicitly requested by the repository owner.
-   - Before every commit, verify `git status -sb` confirms zero files from `AGENTS.md`, `build/`, `generated/`, `refs/`, or game assets are staged.
+   - Before every commit, verify `git status -sb` confirms zero files from `AGENTS.md`, `docs/`, `build/`, `generated/`, `refs/`, or game assets are staged.
 
 ---
 

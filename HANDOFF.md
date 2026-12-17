@@ -1,7 +1,7 @@
 # HANDOFF — Final Fantasy XIII Static Recompilation Port (`ff13-recomp`)
 
 > Tanggal handoff: **2026-12-17**  
-> Referensi wajib: [`RULES.md`](RULES.md), [`docs/architecture.md`](docs/architecture.md), [`ROADMAP.md`](ROADMAP.md).
+> Referensi wajib: [`RULES.md`](RULES.md), [`ARCHITECTURE.md`](ARCHITECTURE.md), [`CHANGELOG.md`](CHANGELOG.md), [`ROADMAP.md`](ROADMAP.md), [`LICENSES/`](LICENSES/).
 
 ---
 
@@ -13,8 +13,8 @@
   - `runtime/cpu/` (`x86.h`, `rt_table.h`, `lift_prelude.h`, `fpu.c`) lulus `clang-cl` x64 (`exit code 0`) dan **`45/45` hardware x86-32 difftest** (`tools/verify/difftest.py`).
 - **Standarisasi Repositori:** `[x]` Selesai.
   - `config/`, `tools/`, `generated/`, dan `build/` ditata rapi dengan `tools/paths.py` sebagai sumber path tunggal.
-  - Standar arsitektur dituangkan ke `docs/architecture.md` dan aturan wajib proyek ke `RULES.md`.
-  - `AGENTS.md` sudah di-untrack dari Git dan masuk `.gitignore`.
+  - Standar arsitektur dituangkan ke root `ARCHITECTURE.md`, aturan wajib proyek ke `RULES.md`, riwayat perubahan ke `CHANGELOG.md`, dan lisensi/notice ke `LICENSES/`.
+  - `AGENTS.md` dan `docs/` sudah di-untrack dari Git dan masuk `.gitignore` (tetap ada secara lokal di disk).
   - Setiap commit wajib mencantumkan trailer `Co-Authored-By:` (mengikuti konvensi `D:\Data\Vscode\re4wii-android`).
 - **Target Berikutnya:** **M2 — Host Validation Build (Windows x64)**.
 
@@ -29,7 +29,9 @@
 
 ## 3. Struktur Folder & Entry Points
 - `RULES.md` — aturan wajib proyek, standar folder, verifikasi, legal, dan Git/commit trailer.
-- `docs/architecture.md` — arsitektur teknis, keputusan terkunci D1–D5, kontrak runtime & portabilitas.
+- `ARCHITECTURE.md` — arsitektur teknis, keputusan terkunci D1–D5, kontrak runtime & portabilitas.
+- `CHANGELOG.md` — log kronologis setiap perubahan proyek.
+- `LICENSES/` — `README.md`, `THIRD-PARTY-NOTICES.md`, dan teks lisensi upstream (`Skyrim_Android`, `pcrecomp`).
 - `ROADMAP.md` — checklist M0–M5, daftar HLE, dan tabel `UNKNOWN`.
 - `config/ff13/ff13_config.json`, `config/ff13/overrides.json`, `config/reports/*.json` — konfigurasi & laporan metrik ter-track.
 - `tools/paths.py` — sumber path tunggal; `tools/recomp/{pe_analyze,discover,audit_opcodes,lift}.py`, `tools/verify/difftest.py`, `tools/build/`.

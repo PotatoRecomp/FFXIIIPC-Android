@@ -2,13 +2,13 @@
 
 A static recompilation port of **Final Fantasy XIII (PC)** (`ffxiiiimg.exe`) to native 64-bit C/C++ for **Windows x64** (fast host validation and debugging) and **Android ARM64** (final APK target). The x86-32 machine code in `ffxiiiimg.exe` is lifted ahead-of-time into portable C and compiled natively; no dynamic CPU emulator or JIT runs at runtime.
 
-This document defines the canonical technical architecture, locked design decisions, directory standards, and cross-platform engineering contracts migrated from [ROADMAP.md](../ROADMAP.md). Mandatory contributor and agent rules live in [RULES.md](../RULES.md).
+This document defines the canonical technical architecture, locked design decisions, directory standards, and cross-platform engineering contracts migrated from [ROADMAP.md](ROADMAP.md). Mandatory contributor and agent rules live in [RULES.md](RULES.md), change history in [CHANGELOG.md](CHANGELOG.md), and upstream license notices in [LICENSES/](LICENSES/).
 
 ---
 
 ## 1. Verified Target Binary Identity
 
-All static analysis, lifting, and runtime bring-up target a single verified build (measured in M0 census, [docs/ff13-census.md](ff13-census.md)):
+All static analysis, lifting, and runtime bring-up target a single verified build (measured in M0 census, local `docs/ff13-census.md`):
 
 | Field | Verified Value |
 |---|---|
@@ -72,12 +72,15 @@ Every file in `ff13-recomp` belongs to one strictly defined top-level directory.
 | Path | Git Status | Purpose & Standard Layout |
 |---|---|---|
 | `RULES.md` | Tracked | Mandatory project, coding, verification, legal, and Git/commit rules. |
+| `ARCHITECTURE.md` | Tracked | Locked technical architecture, binary identity, pipeline, directory standard, and runtime contracts (this file). |
+| `CHANGELOG.md` | Tracked | Chronological log of every notable change across milestones and commits. |
 | `ROADMAP.md` | Tracked | Living milestone tracker (M0–M5), HLE checklist, unknowns table, and session log. |
-| `docs/` | Tracked | Technical documentation: `architecture.md` (this file), `ff13-census.md`, `starting-playbook.md`, `base-comparison.md`, `performance-analysis.md`. |
+| `LICENSES/` | Tracked | Third-party notices and upstream license texts (`README.md`, `THIRD-PARTY-NOTICES.md`, `*.txt`). |
 | `config/` | Tracked | Declarative target config and compact verification metrics only (`config/ff13/ff13_config.json`, `config/ff13/overrides.json`, `config/reports/*.json`). Never store raw game bytes or disassembly. |
 | `tools/` | Tracked | Permanent, reusable pipeline and build scripts. Single path registry at `tools/paths.py`; grouped into `tools/recomp/` (analysis/lift), `tools/verify/` (difftest/checks), and `tools/build/` (Windows/Android build drivers). No one-off throwaway scripts. |
 | `runtime/` | Tracked | Portable C11/C++20 host & Android runtime: `cpu/`, `loader/`, `win32/`, `com/`, `graphics/`, `input/`, `middleware/`. |
 | `android/` | Tracked (M4) | Gradle/NDK CMake module, JNI/SDL2 glue, DXVK-Native integration, `libadrenotools`. |
+| `docs/` | **Git-ignored** *(temp)* | Local census and research notes (`ff13-census.md`, `starting-playbook.md`, `base-comparison.md`, `performance-analysis.md`). |
 | `generated/` | **Git-ignored** | Local generated non-build artifacts: `analysis/`, `lifted/`, `cache/{pgo,shaders}/`, `data/{saves,symbols}/`, `logs/`, `runs/`, `tasks/<milestone>/<task>/`. |
 | `build/` | **Git-ignored** | Disposable compiler/linker/test build trees: `win/`, `android/`, `android-native/`, `tests/{difftest,m1_check}/`. |
 | `refs/` | **Git-ignored** | Read-only external reference repositories (`pcrecomp`, `Skyrim_Android`, `mafia2-re`, `nfsmwpc-recompiled`). Never edit files inside `refs/`. |
@@ -123,4 +126,5 @@ Every file in `ff13-recomp` belongs to one strictly defined top-level directory.
 | `generated/` | Recompiled game C code, analysis maps, logs, local saves, and agent task scratch |
 | `build/`, `*.obj`, `*.o`, `*.exe`, `*.dll`, `*.so`, `*.apk` | Disposable build outputs and binaries containing lifted game code |
 | `refs/` | External reference repositories cloned locally for read-only study |
+| `docs/` | Local research and census notes (temporarily git-ignored) |
 | `AGENTS.md`, `CLAUDE.md`, `.agents/`, `.claude/` | Local agent instructions and personal workflow settings |

@@ -53,9 +53,12 @@ Folder yang sudah ada ditandai `(ada)`; sisanya dibuat bertahap mulai **M1**:
 ```text
 D:\Data\Vscode\ff13-recomp\
 ├── RULES.md                   (ada) Aturan wajib proyek, standar folder, verifikasi, legal & Git
+├── ARCHITECTURE.md            (ada) Standar arsitektur teknis, keputusan D1–D5 & kontrak portabilitas
+├── CHANGELOG.md               (ada) Riwayat setiap perubahan proyek
 ├── HANDOFF.md                 (ada) Ringkasan status antar sesi
 ├── ROADMAP.md                 (ada) Dokumen planning & tracking milestone (M0–M5)
-├── docs/                      (ada) architecture.md, ff13-census.md, starting-playbook.md, base-comparison.md, performance-analysis.md
+├── LICENSES/                  (ada) Notice pihak ketiga & lisensi upstream (Skyrim_Android, pcrecomp)
+├── docs/                      (ada, git-ignored sementara) Catatan riset & census lokal
 ├── refs/                      (ada, git-ignored) pcrecomp/, Skyrim_Android/, mafia2-re/, nfsmwpc-recompiled/ (read-only)
 ├── config/                    (ada) ff13/{ff13_config.json, overrides.json}, reports/{discovery_summary,opcode_audit,lift_summary}.json
 ├── tools/                     (ada) paths.py, recomp/{pe_analyze,discover,audit_opcodes,lift}.py, verify/difftest.py, build/
@@ -317,4 +320,4 @@ Setiap item di bawah **dilarang ditebak** — wajib diisi setelah diukur di mile
 |---|---|---|---|---|
 | `2026-12-17` | Sesi 1 | **M0** | Binary census penuh `ffxiiiimg.exe` (`docs/ff13-census.md`), deteksi toolchain lokal, migrasi bersih ke `D:\Data\Vscode\ff13-recomp`, pembuatan `HANDOFF.md`. | Read-only census script (`exit code 0`), belum ada build. |
 | `2026-12-17` | Sesi 2 | **Planning + Git + M1 SELESAI** | Inisialisasi Git (`main`), `ROADMAP.md`, M1.1–M1.4 (`62,366` fn, `99.747%` `.text`, kunci **D1**), M1.5 (`tools/recomp/lift.py` + 7 SSE2 fixes → `61,945` fn / 64 chunk C / `0` real user-mode trap + `runtime/cpu/`), M1.6 (`tools/verify/difftest.py` hardware x86-32 vs C 64-bit → `45/45` passed). | `clang-cl` x64 compile test (`exit code 0`), difftest x86-32 hardware (`45/45`, `exit code 0`). Siap masuk **M2**! |
-| `2026-12-17` | Sesi 3 | **Standarisasi Proyek & Rules** | Penataan standar `build/`, `config/`, `generated/`, `tools/` (`tools/paths.py`), migrasi standar arsitektur ke `docs/architecture.md` & aturan wajib ke `RULES.md`, `.gitignore` untuk `AGENTS.md`, serta aturan trailer `Co-Authored-By:` pada setiap commit. | Verifikasi ulang `pe_analyze.py`, `audit_opcodes.py`, dan `difftest.py` (`45/45`). |
+| `2026-12-17` | Sesi 3 | **Standarisasi Proyek & Rules** | Penataan standar `build/`, `config/`, `generated/`, `tools/` (`tools/paths.py`), migrasi standar arsitektur ke root `ARCHITECTURE.md` & aturan wajib ke `RULES.md`, tambah `CHANGELOG.md` & `LICENSES/`, `.gitignore` untuk `AGENTS.md` & `docs/`, serta aturan trailer `Co-Authored-By:` pada setiap commit. | Verifikasi ulang `pe_analyze.py`, `audit_opcodes.py`, dan `difftest.py` (`45/45`). |
