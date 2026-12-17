@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 
 ## [Unreleased]
 
+### Fixed
+- [runtime/win32/user32.c](runtime/win32/user32.c): stopped `SetCursorPos` from warping/locking the host mouse cursor and kept host cursor visibility intact in `ShowCursor` (virtual guest counter only) so windowed play never traps the user's pointer.
+- [runtime/input/dinput8.c](runtime/input/dinput8.c): gated DirectInput8 mouse polling to when the game window is the foreground window.
+
 ---
 
 ## [M3] — 2026-12-18

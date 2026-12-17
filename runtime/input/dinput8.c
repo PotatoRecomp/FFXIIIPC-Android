@@ -190,6 +190,12 @@ SHIM(didev_get_device_state) {
         memcpy(MEM + dst, ks, n);
     } else if (d->kind == DI_DEV_MOUSE) {
 #ifdef _WIN32
+        HWND fg = GetForegroundWindow();
+        HWND main_h = (HWND)rt_user32_get_host_hwnd(0u);
+        if (main_h && fg != main_h) {
+            d->mouse_init = 0;
+            RET(0u, 3);
+        }
         POINT pt;
         int32_t dx = 0, dy = 0;
         if (GetCursorPos(&pt)) {

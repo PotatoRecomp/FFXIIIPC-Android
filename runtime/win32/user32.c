@@ -874,9 +874,7 @@ SHIM(GetCursorPos) {
 }
 
 SHIM(SetCursorPos) {
-#ifdef _WIN32
-    SetCursorPos((int)(int32_t)ARG(0), (int)(int32_t)ARG(1));
-#endif
+    /* Do not warp or lock the host mouse cursor in windowed mode. */
     RET(1, 2);
 }
 
@@ -898,11 +896,11 @@ SHIM(ScreenToClient) {
 }
 
 SHIM(ShowCursor) {
-#ifdef _WIN32
-    RET((uint32_t)ShowCursor(ARG(0) ? TRUE : FALSE), 1);
-#else
-    RET(0, 1);
-#endif
+    /* Keep host Windows cursor visible; track virtual guest display count only. */
+    static int g_cursor_disp = 0;
+    if (ARG(0)) g_cursor_disp++;
+    else g_cursor_disp--;
+    RET((uint32_t)g_cursor_disp, 1);
 }
 
 SHIM(ClipCursor)     { RET(1, 1); }
