@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 ## [Unreleased]
 
 ### Added
+- Root [README.md](README.md) summarizing project scope, verified M0–M1 status, target binary identity, layout, pipeline commands, and legal notices.
 - Root [CHANGELOG.md](CHANGELOG.md) to track all project changes.
 - Root [LICENSES/](LICENSES/) directory with `README.md`, `THIRD-PARTY-NOTICES.md`, and upstream license texts (`Skyrim_Android-LICENSE.txt`, `pcrecomp-MIT.txt`).
 
