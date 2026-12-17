@@ -42,6 +42,26 @@ void rt_mem_init(void) {
     LOG("[mem] reserved 4 GiB guest window at host %p", (void *)MEM);
 }
 
+/* 128 KiB committed-page bitmap covering all 1,048,576 4 KiB pages of the 4 GiB guest space.
+ * Makes rt_mem_is_valid_ptr() O(1) (~2 ns) instead of invoking VirtualQuery() syscalls. */
+static uint32_t g_page_bitmap[32768];
+
+static inline void page_bitmap_set_range(uint32_t aligned_va, uint32_t aligned_sz) {
+    uint32_t p0 = aligned_va >> 12;
+    uint32_t p1 = p0 + (aligned_sz >> 12);
+    for (uint32_t p = p0; p < p1; ++p) {
+        __atomic_fetch_or(&g_page_bitmap[p >> 5], 1u << (p & 31u), __ATOMIC_RELEASE);
+    }
+}
+
+static inline void page_bitmap_clear_range(uint32_t aligned_va, uint32_t aligned_sz) {
+    uint32_t p0 = aligned_va >> 12;
+    uint32_t p1 = p0 + (aligned_sz >> 12);
+    for (uint32_t p = p0; p < p1; ++p) {
+        __atomic_fetch_and(&g_page_bitmap[p >> 5], ~(1u << (p & 31u)), __ATOMIC_RELEASE);
+    }
+}
+
 int rt_mem_commit(uint32_t guest_va, uint32_t size) {
     if (!MEM || !size) return 0;
     uint64_t end = (uint64_t)guest_va + (uint64_t)size;
@@ -50,10 +70,12 @@ int rt_mem_commit(uint32_t guest_va, uint32_t size) {
     uint32_t aligned_sz = (uint32_t)(((end + 0xFFFu) & ~0xFFFULL) - aligned_va);
 #ifdef _WIN32
     void *p = VirtualAlloc(MEM + aligned_va, (SIZE_T)aligned_sz, MEM_COMMIT, PAGE_READWRITE);
-    return p != NULL;
+    if (!p) return 0;
 #else
-    return mprotect(MEM + aligned_va, (size_t)aligned_sz, PROT_READ | PROT_WRITE) == 0;
+    if (mprotect(MEM + aligned_va, (size_t)aligned_sz, PROT_READ | PROT_WRITE) != 0) return 0;
 #endif
+    page_bitmap_set_range(aligned_va, aligned_sz);
+    return 1;
 }
 
 void rt_mem_decommit(uint32_t guest_va, uint32_t size) {
@@ -62,6 +84,7 @@ void rt_mem_decommit(uint32_t guest_va, uint32_t size) {
     if (end > 0x100000000ULL) return;
     uint32_t aligned_va = guest_va & ~0xFFFu;
     uint32_t aligned_sz = (uint32_t)(((end + 0xFFFu) & ~0xFFFULL) - aligned_va);
+    page_bitmap_clear_range(aligned_va, aligned_sz);
 #ifdef _WIN32
     VirtualFree(MEM + aligned_va, (SIZE_T)aligned_sz, MEM_DECOMMIT);
 #else
@@ -72,15 +95,13 @@ void rt_mem_decommit(uint32_t guest_va, uint32_t size) {
 
 int rt_mem_is_valid_ptr(uint32_t guest_va, uint32_t size) {
     if (guest_va < 0x10000u) return 0;
-    uint64_t end = (uint64_t)guest_va + (uint64_t)size;
+    uint64_t end = (uint64_t)guest_va + (uint64_t)(size ? size : 1u);
     if (end > 0xFFFF0000ULL) return 0;
-#ifdef _WIN32
-    MEMORY_BASIC_INFORMATION mbi;
-    if (!VirtualQuery(MEM + guest_va, &mbi, sizeof(mbi))) return 0;
-    return mbi.State == MEM_COMMIT && (mbi.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE)) != 0;
-#else
+    uint32_t p0 = guest_va >> 12;
+    uint32_t p1 = (uint32_t)((end - 1ULL) >> 12);
+    if ((__atomic_load_n(&g_page_bitmap[p0 >> 5], __ATOMIC_ACQUIRE) & (1u << (p0 & 31u))) == 0u) return 0;
+    if (p1 != p0 && (__atomic_load_n(&g_page_bitmap[p1 >> 5], __ATOMIC_ACQUIRE) & (1u << (p1 & 31u))) == 0u) return 0;
     return 1;
-#endif
 }
 
 /* ---- Misc static bump arena (PEB, strings, COM objects) ---- */

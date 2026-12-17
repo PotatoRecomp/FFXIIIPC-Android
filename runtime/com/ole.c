@@ -201,7 +201,14 @@ SHIM(CoCreateInstance) {
         RET(0u /* S_OK */, 5);
     }
 
-    rt_log("[ole32] CoCreateInstance(CLSID=%s, IID=%s) from 0x%08X -> E_NOINTERFACE (M2 stub)",
+    {
+        uint32_t xa_hr = 0;
+        if (rt_xaudio2_cocreate(rclsid, riid, ppv, &xa_hr)) {
+            RET(xa_hr, 5);
+        }
+    }
+
+    rt_log("[ole32] CoCreateInstance(CLSID=%s, IID=%s) from 0x%08X -> E_NOINTERFACE (unhandled COM)",
            clsid_s, iid_s, M32(c->r[4]));
     if (ppv) M32(ppv) = 0u;
     RET(0x80004002u /* E_NOINTERFACE */, 5);
@@ -212,7 +219,13 @@ SHIM(CoGetClassObject) {
     char clsid_s[64], iid_s[64];
     format_guid(rclsid, clsid_s);
     format_guid(riid, iid_s);
-    rt_log("[ole32] CoGetClassObject(CLSID=%s, IID=%s) from 0x%08X -> CLASS_E_CLASSNOTAVAILABLE (M2 stub)",
+    {
+        uint32_t xa_hr = 0;
+        if (rt_xaudio2_get_class_object(rclsid, riid, ppv, &xa_hr)) {
+            RET(xa_hr, 5);
+        }
+    }
+    rt_log("[ole32] CoGetClassObject(CLSID=%s, IID=%s) from 0x%08X -> CLASS_E_CLASSNOTAVAILABLE",
            clsid_s, iid_s, M32(c->r[4]));
     if (ppv) M32(ppv) = 0u;
     RET(0x80040111u /* CLASS_E_CLASSNOTAVAILABLE */, 5);

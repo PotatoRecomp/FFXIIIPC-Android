@@ -5,5 +5,18 @@
   "extra_function_seeds": [],
   "extra_jump_tables": {},
   "noreturn_functions": [],
-  "host_overrides": {}
+  "host_overrides": {
+    "0x0100DF80": {
+      "symbol": "memset",
+      "reason": "MSVC 9.0 static CRT memset (cdecl: dst, val, count; checks __sse2_available @ 0x02870B6C); native host override improves speed and avoids CRT hand-written assembly edge cases."
+    },
+    "0x0100F9D0": {
+      "symbol": "memcpy",
+      "reason": "MSVC 9.0 static CRT memcpy (cdecl: dst, src, count; handles backward overlap via negative-index assembly jump table LeadDownVec/TrailDownVec); native host memmove override."
+    },
+    "0x01010CE0": {
+      "symbol": "memmove",
+      "reason": "MSVC 9.0 static CRT memmove (cdecl: dst, src, count; observed live in M3 boot #5 jumping into negative-index TrailDownVec @ 0x01010F84 -> 0x01010FAC); native host memmove override."
+    }
+  }
 }

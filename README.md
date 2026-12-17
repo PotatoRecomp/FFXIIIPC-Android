@@ -15,15 +15,15 @@ The game's x86-32 machine code is lifted ahead of time into portable C and compi
 
 ## Status
 
-**Early Bring-Up (M2 complete, ready for M3).** The Windows x64 host executable builds and boots cleanly through engine renderer init (`Direct3DCreate9`); rendering (`Present()`), audio, and gameplay are **not implemented yet**.
+**Windows x64 Host Playable Bring-Up Complete (M3 complete, ready for M4 Android ARM64).** The statically recompiled Windows x64 host executable boots and runs *Final Fantasy XIII* live at 1280×720 through the Square Enix logo, interactive Title Screen, Settings, Chapter 1 Hanging Edge real-time 3D cutscenes, and live 3D ATB combat with XAudio2 audio and DirectInput8 keyboard/mouse controls.
 
 | Milestone | Scope | Status | Verified Result |
 |---|---|---|---|
 | **M0** | Binary census & workspace setup | Done | PE32 audit, ISA/shader/import census of `ffxiiiimg.exe` |
-| **M1** | Function discovery, C lifter & difftest | Done | `62,329` functions discovered (`99.817%` `.text`), `61,928` functions lifted to 64 C chunks (`0` user-mode `rt_unimpl()` traps), **`45/45` hardware x86-32 difftest pass** |
-| **M2** | Windows x64 host validation build | Done | Full 64-chunk `ff13_host.exe` (`82.05 MB`, `exit 0`), SHA-256 PE/TLS loader, VEH/ICALL diagnostics, all 271 static imports + `sgw.dll` + `IDxDiagProvider`; boots through CRT, `SQEX.CDev.Engine.Framework.MainWindow` (`1280x720`), 8 worker threads (`T2..T9`), and reaches engine `Direct3DCreate9 #2` (`0x00EB8D74`, `HOST_EXIT=0`) |
-| **M3** | Windows full bring-up | Planned | Native D3D9 bridge, `d3dx9_43`, XAudio2, DirectInput8, first `Present()` to 3D gameplay |
-| **M4** | Android ARM64 bring-up | Planned | NDK `arm64-v8a` cross-compile, DXVK-Native (Vulkan), SDL2/AAudio/gamepad/touch APK |
+| **M1** | Function discovery, C lifter & difftest | Done | `62,329` functions discovered (`99.817%` `.text`), `61,928` functions lifted to 64 C chunks (`0` user-mode `rt_unimpl()` traps), **`46/46` hardware x86-32 difftest pass** |
+| **M2** | Windows x64 host validation build | Done | Full 64-chunk `ff13_host.exe` (`exit 0`), SHA-256 PE/TLS loader, VEH/ICALL diagnostics, all 271 static imports + `sgw.dll` + `IDxDiagProvider`; `--stop-at-d3d9` regression gate passes cleanly (`exit 0`) |
+| **M3** | Windows full bring-up | Done | 297-method / 15-interface native D3D9 bridge, full `d3dx9_43` HLE (SM3.0 `CTAB`), XAudio2 2.7 COM HLE + software mixer (`waveOut`), `DINPUT8`, real Win32 `HWND`, O(1) page bitmap (~60 FPS); live verified through Title Screen, Chapter 1 3D Hanging Edge, and live 3D Manasvin Warmech battle (3,400 frames, 978 PS / 594 VS / 412 textures / 350,646 `DrawIndexedPrimitive`, `exit 0`) |
+| **M4** | Android ARM64 bring-up | Next | NDK `arm64-v8a` cross-compile, DXVK-Native (Vulkan), SDL2/AAudio/gamepad/touch APK |
 | **M5** | Profiling, optimization & Bink2 video | Planned | `simpleperf`/`Perfetto` profiling, hot-function NEON, 59.94 FPS pacing, FFmpeg Bink2 `.wmp` playback |
 
 ---
@@ -89,7 +89,10 @@ python tools/verify/difftest.py
 # 6. Build the Windows x64 host executable -> build/win/ff13_host.exe
 powershell -ExecutionPolicy Bypass -File tools/build/build_win.ps1
 
-# 7. Run the M2 host boot validation test (stops cleanly at engine Direct3DCreate9 #2)
+# 7. Run Final Fantasy XIII on Windows x64 (windowed 1280x720, isolated saves in generated/data/saves)
+.\build\win\ff13_host.exe -FullScreenMode=Disable -Width=1280 -Height=720
+
+# Optional: run the M2 regression gate (stops cleanly at engine Direct3DCreate9 #2)
 .\build\win\ff13_host.exe --log generated/logs/m2_boot.log --stop-at-d3d9 -FullScreenMode=Disable -Width=1280 -Height=720
 ```
 

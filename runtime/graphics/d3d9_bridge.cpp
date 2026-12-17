@@ -1,0 +1,544 @@
+// Guest 32-bit <-> Host 64-bit Direct3D 9 COM Bridge for ff13-recomp.
+//
+// Bridges all 15 Direct3D 9 COM interfaces directly to native Windows d3d9.dll in M3
+// (and DXVK-Native in M4). Recording APIs (StateBlock, Query) are forwarded 1:1 to the
+// real device — never no-op'd.
+//
+// Struct layout differences verified between x86-32 and x64 via clang-cl <d3d9.h>:
+//   - D3DADAPTER_IDENTIFIER9:       x86=1100 B, x64=1104 B (4 B trailing pad on x64)
+//   - D3DPRESENT_PARAMETERS:        x86=56 B,   x64=64 B   (HWND field)
+//   - D3DDEVICE_CREATION_PARAMETERS:x86=16 B,   x64=24 B   (HWND field)
+//   - D3DLOCKED_RECT:               x86=8 B,    x64=16 B   (void* pBits)
+//   - D3DLOCKED_BOX:                x86=12 B,   x64=16 B   (void* pBits)
+#include "d3d9_bridge.h"
+
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <unordered_map>
+#include <vector>
+
+static inline uint64_t current_tid_u64(void) {
+#ifdef _WIN32
+    return (uint64_t)GetCurrentThreadId();
+#else
+    return (uint64_t)(uintptr_t)pthread_self();
+#endif
+}
+
+// ----------------------------------------------------------------- Usage telemetry
+static std::atomic<uint64_t> g_dev_method_hits[128];
+static std::atomic<uint64_t> g_present_count{0};
+static std::atomic<uint32_t> g_d3d9_create_count{0};
+
+void d3d9_note_dev_method(uint32_t slot, const char *name) {
+    (void)name;
+    if (slot < 128u) {
+        g_dev_method_hits[slot].fetch_add(1u, std::memory_order_relaxed);
+    }
+}
+
+void d3d9_trace_call(CPU *c, const char *name, int nargs) {
+    static std::atomic<uint32_t> trace_n{0};
+    uint32_t seq = trace_n.fetch_add(1u, std::memory_order_relaxed);
+    if (seq < 5000u) {
+        rt_log("[d3d9-trace #%u] %s(a1=0x%X a2=0x%X a3=0x%X)",
+               seq, name,
+               nargs >= 1 ? ARG(1) : 0u,
+               nargs >= 2 ? ARG(2) : 0u,
+               nargs >= 3 ? ARG(3) : 0u);
+    }
+}
+
+void d3d9_dump_usage_summary(void) {
+    rt_log("[d3d9] === IDirect3DDevice9 method usage summary (presents=%llu) ===",
+           (unsigned long long)g_present_count.load(std::memory_order_relaxed));
+    uint32_t used = 0;
+    for (uint32_t i = 0; i < g_d3d9_dev_method_count && i < 128u; ++i) {
+        uint64_t cnt = g_dev_method_hits[i].load(std::memory_order_relaxed);
+        if (cnt > 0) {
+            rt_log("[d3d9]   slot %3u %-32s : %llu", i, g_d3d9_dev_method_names[i], (unsigned long long)cnt);
+            used++;
+        }
+    }
+    rt_log("[d3d9] === Total unique Device9 methods called: %u / %u ===", used, g_d3d9_dev_method_count);
+    rt_diag_flush();
+}
+
+// ----------------------------------------------------------------- Shadow forward decls
+static void shadow_flush(void *obj);
+static void shadow_forget(void *obj);
+
+// ----------------------------------------------------------------- COM object registry
+namespace {
+struct IfaceInfo {
+    const char *name = nullptr;
+    uint32_t vtbl = 0;
+};
+
+IfaceInfo g_ifaces[64];
+std::recursive_mutex g_com_lock;
+std::unordered_map<void *, uint32_t> g_host_to_guest;
+std::vector<void *> g_objs{nullptr};
+std::vector<uint32_t> g_free_ids;
+} // namespace
+
+/* Removed from the history: com_register_iface(). Taken over from another project, rewritten later. */
+
+static constexpr uint32_t k_com_magic = 0x46463133u; // 'FF13'
+
+/* Removed from the history: com_host(). Taken over from another project, rewritten later. */
+
+/* Removed from the history: com_wrap(). Taken over from another project, rewritten later. */
+
+/* Removed from the history: com_forget(). Taken over from another project, rewritten later. */
+
+/* Removed from the history: com_AddRef(). Taken over from another project, rewritten later. */
+
+/* Removed from the history: com_Release(). Taken over from another project, rewritten later. */
+
+/* Removed from the history: com_QueryInterface(). Taken over from another project, rewritten later. */
+
+/* Removed from the history: d3d9_iface_from_iid(). Taken over from another project, rewritten later. */
+
+/* Removed from the history: d3d9_wrap(). Taken over from another project, rewritten later. */
+
+// ----------------------------------------------------------------- Struct marshalling
+/* Removed from the history: pp_from_guest(). Taken over from another project, rewritten later. */
+
+/* Removed from the history: pp_to_guest(). Taken over from another project, rewritten later. */
+
+// ----------------------------------------------------------------- IDirect3D9 hand-written
+void B_IDirect3D9_GetAdapterMonitor(CPU *c) {
+    RET(0x00200001u, 2);
+}
+
+void B_IDirect3D9_GetAdapterIdentifier(CPU *c) {
+    auto *d3d = (IDirect3D9 *)com_host(ARG(0));
+    uint32_t dst_va = ARG(3);
+    if (!d3d || !dst_va) { RET((uint32_t)D3DERR_INVALIDCALL, 4); }
+    D3DADAPTER_IDENTIFIER9 id;
+    memset(&id, 0, sizeof(id));
+    HRESULT hr = d3d->GetAdapterIdentifier(ARG(1), ARG(2), &id);
+    if (SUCCEEDED(hr)) {
+        // Verified x86-32 sizeof(D3DADAPTER_IDENTIFIER9) == 1100 bytes (x64 adds 4 B trailing pad).
+        memcpy(MEM + dst_va, &id, 1100u);
+        LOG("[d3d9] GetAdapterIdentifier -> \"%s\" (vendor=0x%04X device=0x%04X)",
+            id.Description, (unsigned)id.VendorId, (unsigned)id.DeviceId);
+    }
+    RET((uint32_t)hr, 4);
+}
+
+void B_IDirect3D9_CreateDevice(CPU *c) {
+    auto *d3d = (IDirect3D9 *)com_host(ARG(0));
+    uint32_t adapter = ARG(1);
+    D3DDEVTYPE dev_type = (D3DDEVTYPE)ARG(2);
+    uint32_t focus_ghwnd = ARG(3);
+    DWORD flags = ARG(4) | D3DCREATE_MULTITHREADED;
+    uint32_t pp_va = ARG(5);
+    uint32_t out_va = ARG(6);
+
+    if (!d3d || !pp_va || !out_va) { RET((uint32_t)D3DERR_INVALIDCALL, 7); }
+
+    D3DPRESENT_PARAMETERS pp;
+    pp_from_guest(pp_va, &pp, focus_ghwnd);
+    HWND focus_hwnd = (HWND)rt_user32_get_host_hwnd(focus_ghwnd);
+    if (!focus_hwnd) focus_hwnd = pp.hDeviceWindow;
+    if (!pp.hDeviceWindow) pp.hDeviceWindow = focus_hwnd;
+
+    LOG("[d3d9] IDirect3D9::CreateDevice(adapter=%u type=%u focus=0x%08X->%p flags=0x%X %ux%u fmt=%u ds=%d/%u windowed_guest=%u interval=0x%X)",
+        adapter, (unsigned)dev_type, focus_ghwnd, (void *)focus_hwnd, (unsigned)flags,
+        (unsigned)pp.BackBufferWidth, (unsigned)pp.BackBufferHeight, (unsigned)pp.BackBufferFormat,
+        (int)pp.EnableAutoDepthStencil, (unsigned)pp.AutoDepthStencilFormat,
+        M32(pp_va + 32u), (unsigned)pp.PresentationInterval);
+
+    IDirect3DDevice9 *dev = nullptr;
+    HRESULT hr = d3d->CreateDevice(adapter, dev_type, focus_hwnd, flags, &pp, &dev);
+    pp_to_guest(&pp, pp_va);
+    M32(out_va) = SUCCEEDED(hr) ? d3d9_wrap(dev, IFACE_IDirect3DDevice9) : 0u;
+    LOG("[d3d9] IDirect3D9::CreateDevice -> hr=0x%08X guest_dev=0x%08X host_dev=%p",
+        (uint32_t)hr, M32(out_va), (void *)dev);
+    rt_diag_flush();
+    RET((uint32_t)hr, 7);
+}
+
+// ----------------------------------------------------------------- IDirect3DDevice9 hand-written
+void B_IDirect3DDevice9_GetCreationParameters(CPU *c) {
+    auto *d = (IDirect3DDevice9 *)com_host(ARG(0));
+    d3d9_note_dev_method(9u, "GetCreationParameters");
+    uint32_t g = ARG(1);
+    if (!d || !g) { RET((uint32_t)D3DERR_INVALIDCALL, 2); }
+    D3DDEVICE_CREATION_PARAMETERS p;
+    HRESULT hr = d->GetCreationParameters(&p);
+    if (SUCCEEDED(hr)) {
+        M32(g + 0u)  = p.AdapterOrdinal;
+        M32(g + 4u)  = (uint32_t)p.DeviceType;
+        M32(g + 8u)  = rt_user32_get_main_guest_hwnd();
+        M32(g + 12u) = p.BehaviorFlags;
+    }
+    RET((uint32_t)hr, 2);
+}
+
+void B_IDirect3DDevice9_CreateAdditionalSwapChain(CPU *c) {
+    auto *d = (IDirect3DDevice9 *)com_host(ARG(0));
+    d3d9_note_dev_method(13u, "CreateAdditionalSwapChain");
+    uint32_t pp_va = ARG(1);
+    uint32_t out_va = ARG(2);
+    if (!d || !pp_va || !out_va) { RET((uint32_t)D3DERR_INVALIDCALL, 3); }
+    D3DPRESENT_PARAMETERS pp;
+    pp_from_guest(pp_va, &pp, rt_user32_get_main_guest_hwnd());
+    IDirect3DSwapChain9 *sc = nullptr;
+    HRESULT hr = d->CreateAdditionalSwapChain(&pp, &sc);
+    pp_to_guest(&pp, pp_va);
+    M32(out_va) = SUCCEEDED(hr) ? d3d9_wrap(sc, IFACE_IDirect3DSwapChain9) : 0u;
+    RET((uint32_t)hr, 3);
+}
+
+void B_IDirect3DDevice9_Reset(CPU *c) {
+    auto *d = (IDirect3DDevice9 *)com_host(ARG(0));
+    d3d9_note_dev_method(16u, "Reset");
+    uint32_t pp_va = ARG(1);
+    if (!d || !pp_va) { RET((uint32_t)D3DERR_INVALIDCALL, 2); }
+    D3DPRESENT_PARAMETERS pp;
+    pp_from_guest(pp_va, &pp, rt_user32_get_main_guest_hwnd());
+    HRESULT hr = d->Reset(&pp);
+    pp_to_guest(&pp, pp_va);
+    LOG("[d3d9] IDirect3DDevice9::Reset(%ux%u fmt=%u) -> hr=0x%08X",
+        (unsigned)pp.BackBufferWidth, (unsigned)pp.BackBufferHeight,
+        (unsigned)pp.BackBufferFormat, (uint32_t)hr);
+    RET((uint32_t)hr, 2);
+}
+
+static void save_backbuffer_bmp(IDirect3DDevice9 *dev, uint64_t frame_no) {
+    if (!dev) return;
+    IDirect3DSurface9 *bb = nullptr;
+    if (FAILED(dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) || !bb) return;
+    D3DSURFACE_DESC desc{};
+    bb->GetDesc(&desc);
+    IDirect3DSurface9 *sys = nullptr;
+    if (SUCCEEDED(dev->CreateOffscreenPlainSurface(desc.Width, desc.Height, desc.Format, D3DPOOL_SYSTEMMEM, &sys, nullptr)) && sys) {
+        if (SUCCEEDED(dev->GetRenderTargetData(bb, sys))) {
+            D3DLOCKED_RECT lr{};
+            if (SUCCEEDED(sys->LockRect(&lr, nullptr, D3DLOCK_READONLY)) && lr.pBits) {
+                char path[512];
+                snprintf(path, sizeof(path), "D:\\Data\\Vscode\\ff13-recomp\\generated\\runs\\frame_%llu.bmp",
+                         (unsigned long long)frame_no);
+                FILE *f = fopen(path, "wb");
+                if (f) {
+                    uint32_t w = desc.Width, h = desc.Height;
+                    uint32_t row_bytes = w * 3u;
+                    uint32_t pad = (4u - (row_bytes & 3u)) & 3u;
+                    uint32_t img_sz = (row_bytes + pad) * h;
+                    uint8_t hdr[54] = {0};
+                    hdr[0] = 'B'; hdr[1] = 'M';
+                    uint32_t fsz = 54u + img_sz;
+                    memcpy(hdr + 2, &fsz, 4);
+                    uint32_t off = 54u;
+                    memcpy(hdr + 10, &off, 4);
+                    uint32_t bih = 40u;
+                    memcpy(hdr + 14, &bih, 4);
+                    memcpy(hdr + 18, &w, 4);
+                    int32_t neg_h = -(int32_t)h;
+                    memcpy(hdr + 22, &neg_h, 4);
+                    uint16_t planes = 1u, bpp = 24u;
+                    memcpy(hdr + 26, &planes, 2);
+                    memcpy(hdr + 28, &bpp, 2);
+                    memcpy(hdr + 34, &img_sz, 4);
+                    fwrite(hdr, 1, 54, f);
+                    std::vector<uint8_t> row(row_bytes + pad, 0);
+                    uint64_t non_black = 0;
+                    for (uint32_t y = 0; y < h; ++y) {
+                        const uint8_t *src = (const uint8_t *)lr.pBits + (size_t)y * (size_t)lr.Pitch;
+                        for (uint32_t x = 0; x < w; ++x) {
+                            uint8_t b = src[x * 4 + 0];
+                            uint8_t g = src[x * 4 + 1];
+                            uint8_t r = src[x * 4 + 2];
+                            row[x * 3 + 0] = b;
+                            row[x * 3 + 1] = g;
+                            row[x * 3 + 2] = r;
+                            if (r || g || b) non_black++;
+                        }
+                        fwrite(row.data(), 1, row.size(), f);
+                    }
+                    fclose(f);
+                    rt_log("[d3d9] Saved backbuffer %ux%u -> %s (non_black_pixels=%llu / %llu)",
+                           w, h, path, (unsigned long long)non_black, (unsigned long long)w * h);
+                }
+                sys->UnlockRect();
+            }
+        }
+        sys->Release();
+    }
+    bb->Release();
+}
+
+extern "C" uint64_t rt_d3d9_get_present_count(void) {
+    return g_present_count.load(std::memory_order_relaxed);
+}
+
+static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms) {
+    static uint32_t s_first_ms = 0;
+    uint64_t n = g_present_count.fetch_add(1u, std::memory_order_relaxed) + 1u;
+    uint32_t now_ms =
+#ifdef _WIN32
+        (uint32_t)GetTickCount();
+#else
+        0u;
+#endif
+    if (n == 1u) s_first_ms = now_ms;
+    rt_user32_pump_host_messages();
+    for (int i = 0; i < g_rt_cfg.dump_frame_count; ++i) {
+        if (g_rt_cfg.dump_frames[i] > 0 && n == (uint64_t)g_rt_cfg.dump_frames[i]) {
+            save_backbuffer_bmp(dev, n);
+            break;
+        }
+    }
+    if (n == 1u) {
+        rt_log("================================================================");
+        rt_log("[d3d9] FIRST Present() SUCCEEDED! (frame #1, present=%u ms)", present_ms);
+        rt_log("================================================================");
+        d3d9_dump_usage_summary();
+    } else if (n <= 25u || (n % 30u) == 0u) {
+        LOG("[d3d9] Present() frame #%llu (+%u ms, d3d_present=%u ms)",
+            (unsigned long long)n, now_ms - s_first_ms, present_ms);
+        rt_diag_flush();
+    }
+    if (g_rt_cfg.max_presents > 0 && n >= (uint64_t)g_rt_cfg.max_presents) {
+        rt_log("[d3d9] Reached --max-presents=%d cleanly (+%u ms); dumping stats and exiting.",
+               g_rt_cfg.max_presents, now_ms - s_first_ms);
+        d3d9_dump_usage_summary();
+        rt_xaudio2_dump_stats();
+        exit(0);
+    }
+}
+
+void B_IDirect3DDevice9_Present(CPU *c) {
+    auto *d = (IDirect3DDevice9 *)com_host(ARG(0));
+    d3d9_note_dev_method(17u, "Present");
+    if (!d) { RET((uint32_t)D3DERR_INVALIDCALL, 5); }
+    const RECT *src = (const RECT *)GHOST_PTR(ARG(1));
+    const RECT *dst = (const RECT *)GHOST_PTR(ARG(2));
+    HWND dest_wnd = ARG(3) ? (HWND)rt_user32_get_host_hwnd(ARG(3)) : nullptr;
+    const RGNDATA *dirty = (const RGNDATA *)GHOST_PTR(ARG(4));
+    uint32_t t0 =
+#ifdef _WIN32
+        (uint32_t)GetTickCount();
+#else
+        0u;
+#endif
+    HRESULT hr = d->Present(src, dst, dest_wnd, dirty);
+    uint32_t dt =
+#ifdef _WIN32
+        (uint32_t)GetTickCount() - t0;
+#else
+        0u;
+#endif
+    if (SUCCEEDED(hr)) {
+        on_present_completed(d, dt);
+    } else {
+        LOG("[d3d9] IDirect3DDevice9::Present failed hr=0x%08X", (uint32_t)hr);
+    }
+    RET((uint32_t)hr, 5);
+}
+
+void B_IDirect3DDevice9_GetNPatchMode(CPU *c) {
+    auto *d = (IDirect3DDevice9 *)com_host(ARG(0));
+    d3d9_note_dev_method(80u, "GetNPatchMode");
+    float v = d ? d->GetNPatchMode() : 0.0f;
+    fpush(c, (double)v);
+    RET(0u, 1);
+}
+
+/* Removed from the history: B_IDirect3DDevice9_UpdateTexture(). Taken over from another project, rewritten later. */
+
+/* Removed from the history: B_IDirect3DDevice9_UpdateSurface(). Taken over from another project, rewritten later. */
+
+void B_IDirect3DDevice9_StretchRect(CPU *c) {
+    auto *dev = (IDirect3DDevice9 *)com_host(ARG(0));
+    d3d9_note_dev_method(34u, "StretchRect");
+    auto *src = (IDirect3DSurface9 *)com_host(ARG(1));
+    const RECT *src_rc = (const RECT *)GHOST_PTR(ARG(2));
+    auto *dst = (IDirect3DSurface9 *)com_host(ARG(3));
+    const RECT *dst_rc = (const RECT *)GHOST_PTR(ARG(4));
+    D3DTEXTUREFILTERTYPE flt = (D3DTEXTUREFILTERTYPE)ARG(5);
+    if (!dev || !src || !dst) {
+        rt_log("[d3d9] StretchRect INVALID: dev=%p src=0x%08X(%p) dst=0x%08X(%p)",
+               (void *)dev, ARG(1), (void *)src, ARG(3), (void *)dst);
+        RET((uint32_t)D3DERR_INVALIDCALL, 6);
+    }
+    HRESULT hr = dev->StretchRect(src, src_rc, dst, dst_rc, flt);
+    if (FAILED(hr)) {
+        D3DSURFACE_DESC sd{}, dd{};
+        src->GetDesc(&sd);
+        dst->GetDesc(&dd);
+        rt_log("[d3d9] StretchRect FAILED hr=0x%08X src(%ux%u fmt=%u pool=%u usage=0x%X ms=%u) dst(%ux%u fmt=%u pool=%u usage=0x%X ms=%u) flt=%u",
+               (uint32_t)hr, sd.Width, sd.Height, (unsigned)sd.Format, (unsigned)sd.Pool, (unsigned)sd.Usage, (unsigned)sd.MultiSampleType,
+               dd.Width, dd.Height, (unsigned)dd.Format, (unsigned)dd.Pool, (unsigned)dd.Usage, (unsigned)dd.MultiSampleType, (unsigned)flt);
+    }
+    RET((uint32_t)hr, 6);
+}
+
+// ----------------------------------------------------------------- IDirect3DSwapChain9 hand-written
+void B_IDirect3DSwapChain9_Present(CPU *c) {
+    auto *s = (IDirect3DSwapChain9 *)com_host(ARG(0));
+    if (!s) { RET((uint32_t)D3DERR_INVALIDCALL, 6); }
+    const RECT *src = (const RECT *)GHOST_PTR(ARG(1));
+    const RECT *dst = (const RECT *)GHOST_PTR(ARG(2));
+    HWND dest_wnd = ARG(3) ? (HWND)rt_user32_get_host_hwnd(ARG(3)) : nullptr;
+    const RGNDATA *dirty = (const RGNDATA *)GHOST_PTR(ARG(4));
+    HRESULT hr = s->Present(src, dst, dest_wnd, dirty, ARG(5));
+    if (SUCCEEDED(hr)) {
+        IDirect3DDevice9 *dev = nullptr;
+        s->GetDevice(&dev);
+        on_present_completed(dev, 0u);
+        if (dev) dev->Release();
+    }
+    RET((uint32_t)hr, 6);
+}
+
+void B_IDirect3DSwapChain9_GetPresentParameters(CPU *c) {
+    auto *s = (IDirect3DSwapChain9 *)com_host(ARG(0));
+    uint32_t g = ARG(1);
+    if (!s || !g) { RET((uint32_t)D3DERR_INVALIDCALL, 2); }
+    D3DPRESENT_PARAMETERS pp;
+    HRESULT hr = s->GetPresentParameters(&pp);
+    if (SUCCEEDED(hr)) {
+        M32(g + 0u)  = pp.BackBufferWidth;
+        M32(g + 4u)  = pp.BackBufferHeight;
+        M32(g + 8u)  = (uint32_t)pp.BackBufferFormat;
+        M32(g + 12u) = pp.BackBufferCount;
+        M32(g + 16u) = (uint32_t)pp.MultiSampleType;
+        M32(g + 20u) = pp.MultiSampleQuality;
+        M32(g + 24u) = (uint32_t)pp.SwapEffect;
+        M32(g + 28u) = rt_user32_get_main_guest_hwnd();
+        M32(g + 32u) = pp.Windowed ? 1u : 0u;
+        M32(g + 36u) = pp.EnableAutoDepthStencil ? 1u : 0u;
+        M32(g + 40u) = (uint32_t)pp.AutoDepthStencilFormat;
+        M32(g + 44u) = pp.Flags;
+        M32(g + 48u) = pp.FullScreen_RefreshRateInHz;
+        M32(g + 52u) = pp.PresentationInterval;
+    }
+    RET((uint32_t)hr, 2);
+}
+
+// ----------------------------------------------------------------- Resource lock shadows
+namespace {
+struct Shadow {
+    uint32_t guest;
+    void    *host;
+    size_t   size;
+    DWORD    flags;
+    bool     persist;
+    uint64_t tid;
+};
+
+struct Persist {
+    uint32_t guest;
+    size_t   size;
+    std::function<void(const uint8_t *)> upload;
+};
+
+std::mutex g_shadow_lock;
+std::map<std::pair<void *, uint32_t>, std::vector<Shadow>> g_shadows;
+std::map<std::pair<void *, uint32_t>, Persist> g_persist;
+/* Removed from the history: std::map<void *, std::pair<uint32_t, uin(). Taken over from another project, rewritten later. */
+
+/* Removed from the history: shadow_end(). Taken over from another project, rewritten later. */
+
+/* Removed from the history: buffer_shadow(). Taken over from another project, rewritten later. */
+
+/* Removed from the history: is_block_format(). Taken over from another project, rewritten later. */
+
+/* Removed from the history: format_bits(). Taken over from another project, rewritten later. */
+
+/* Removed from the history: rect_bytes(). Taken over from another project, rewritten later. */
+
+/* Removed from the history: lock_rect_common(). Taken over from another project, rewritten later. */
+
+/* Removed from the history: lock_box_common(). Taken over from another project, rewritten later. */
+} // namespace
+
+/* Removed from the history: shadow_flush(). Taken over from another project, rewritten later. */
+
+/* Removed from the history: shadow_forget(). Taken over from another project, rewritten later. */
+
+/* Removed from the history: B_IDirect3DSurface9_LockRect(). Taken over from another project, rewritten later. */
+
+/* Removed from the history: B_IDirect3DSurface9_UnlockRect(). Taken over from another project, rewritten later. */
+
+/* Removed from the history: B_IDirect3DTexture9_LockRect(). Taken over from another project, rewritten later. */
+
+/* Removed from the history: B_IDirect3DTexture9_UnlockRect(). Taken over from another project, rewritten later. */
+
+/* Removed from the history: B_IDirect3DCubeTexture9_LockRect(). Taken over from another project, rewritten later. */
+
+/* Removed from the history: B_IDirect3DCubeTexture9_UnlockRect(). Taken over from another project, rewritten later. */
+
+/* Removed from the history: B_IDirect3DVolumeTexture9_LockBox(). Taken over from another project, rewritten later. */
+
+/* Removed from the history: B_IDirect3DVolumeTexture9_UnlockBox(). Taken over from another project, rewritten later. */
+
+/* Removed from the history: B_IDirect3DVolume9_LockBox(). Taken over from another project, rewritten later. */
+
+/* Removed from the history: B_IDirect3DVolume9_UnlockBox(). Taken over from another project, rewritten later. */
+
+template <class B, class D>
+/* Removed from the history: buffer_lock_impl(). Taken over from another project, rewritten later. */
+
+template <class B>
+/* Removed from the history: buffer_unlock_impl(). Taken over from another project, rewritten later. */
+
+void B_IDirect3DVertexBuffer9_Lock(CPU *c)   { buffer_lock_impl<IDirect3DVertexBuffer9, D3DVERTEXBUFFER_DESC>(c); }
+void B_IDirect3DVertexBuffer9_Unlock(CPU *c) { buffer_unlock_impl<IDirect3DVertexBuffer9>(c); }
+void B_IDirect3DIndexBuffer9_Lock(CPU *c)    { buffer_lock_impl<IDirect3DIndexBuffer9, D3DINDEXBUFFER_DESC>(c); }
+void B_IDirect3DIndexBuffer9_Unlock(CPU *c)  { buffer_unlock_impl<IDirect3DIndexBuffer9>(c); }
+
+/* Removed from the history: B_IDirect3DSurface9_GetContainer(). Taken over from another project, rewritten later. */
+
+/* Removed from the history: B_IDirect3DVolume9_GetContainer(). Taken over from another project, rewritten later. */
+
+void B_IDirect3DSurface9_GetDC(CPU *c)     { RET((uint32_t)D3DERR_INVALIDCALL, 2); }
+void B_IDirect3DSurface9_ReleaseDC(CPU *c) { RET((uint32_t)D3DERR_INVALIDCALL, 2); }
+
+// ----------------------------------------------------------------- Entry points
+static void shim_Direct3DCreate9(CPU *c) {
+    static std::once_flag init_once;
+    std::call_once(init_once, d3d9_register_vtables);
+
+    uint32_t sdk_ver = ARG(0);
+    uint32_t caller = M32(c->r[4]);
+    uint32_t n = g_d3d9_create_count.fetch_add(1u, std::memory_order_relaxed) + 1u;
+
+    rt_log("================================================================");
+    rt_log("[d3d9] Direct3DCreate9 #%u (SDKVersion=0x%08X) called from 0x%08X", n, sdk_ver, caller);
+    rt_log("================================================================");
+    rt_diag_flush();
+
+    if (g_rt_cfg.stop_at_d3d9 > 0 && n >= (uint32_t)g_rt_cfg.stop_at_d3d9) {
+        rt_log("[M2 EXIT GATE] Reached Direct3DCreate9 #%u cleanly; exiting with code 0.", n);
+        rt_diag_flush();
+        exit(0);
+    }
+
+    IDirect3D9 *d3d = Direct3DCreate9(D3D_SDK_VERSION);
+    uint32_t g = d3d9_wrap(d3d, IFACE_IDirect3D9);
+    LOG("[d3d9] Direct3DCreate9 #%u -> host=%p guest=0x%08X", n, (void *)d3d, g);
+    RET(g, 1);
+}
+
+static void shim_D3DPERF_BeginEvent(CPU *c) { RET(0u, 2); }
+static void shim_D3DPERF_EndEvent(CPU *c)   { RET(0u, 0); }
+
+static const ShimDef g_d3d9_shims[] = {
+    { "d3d9.dll", "Direct3DCreate9",    shim_Direct3DCreate9 },
+    { "d3d9.dll", "D3DPERF_BeginEvent", shim_D3DPERF_BeginEvent },
+    { "d3d9.dll", "D3DPERF_EndEvent",   shim_D3DPERF_EndEvent },
+    { nullptr, nullptr, nullptr }
+};
+
+extern "C" void rt_register_d3d9(void) {
+    rt_register_shims(g_d3d9_shims);
+}

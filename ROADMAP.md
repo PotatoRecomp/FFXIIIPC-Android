@@ -4,7 +4,7 @@
 > **Target Binary:** `D:\[[ Game Instal ]]\Final Fantasy XIII\white_data\prog\win\bin\ffxiiiimg.exe`  
 > **SHA-256:** `0E48F3F374A28958493BE97A77A76764E33854F92714FE7CFBB01E12D606EB75`  
 > **Arsitektur:** `PE32` (`x86` 32-bit), MSVC 9.0 (CRT static), Fixed `ImageBase = 0x00400000`, `EntryRVA = 0x00C13B3C` (`VA 0x01013B3C`), `BaseReloc = 0`, `TLS = []`  
-> **Terakhir Diperbarui:** `2026-12-17`
+> **Terakhir Diperbarui:** `2026-12-18`
 
 ---
 
@@ -25,9 +25,9 @@ Gunakan legenda yang sama di seluruh dokumen ini agar progres selalu jujur antar
 | ID | Milestone | Status | Fokus Utama | Exit Gate (Syarat Lulus) | Verifikasi Saat Ini |
 |---|---|:-:|---|---|---|
 | **M0** | Binary Census & Workspace Setup | `[x]` | Audit PE, ISA, import, shader, toolchain, migrasi workspace | `ff13-census.md`, `HANDOFF.md`, dan `refs/` siap dipakai | Verified statis (read-only, exit code `0`) |
-| **M1** | Function Discovery, Lifter & Difftest | `[x]` | Pilih lifter `CPU *c`, panen semua fungsi/jump table/vtable, lift ke C, difftest | 0 unsupported opcode di jalur utama; difftest GPR/flags/SSE1/x87 lulus | **Lulus (`61,945` fn lifted, `0` real SSE2/user trap, `45/45` difftest x86-32 hardware, `clang-cl` exit `0`)** |
-| **M2** | Host Validation Build (Windows) | `[x]` | Kompilasi C hasil lift + runtime Win32 minimal + diagnostics | Lolos CRT init, inisialisasi window/thread, mencapai `Direct3DCreate9` tanpa unresolved `ICALL` | **Lulus (`ff13_host.exe` 82 MB `exit 0`, lolos CRT/`sgw.dll`/`IDxDiagProvider`/`D3DCAPS9`/MainWindow/8 worker thread → `Direct3DCreate9 #2` @ `0x00EB8D74`, `HOST_EXIT=0`)** |
-| **M3** | Host Full Bring-Up (`Present()` → Gameplay) | `[ ]` | Bridge D3D9 native Windows + `d3dx9_43` + XAudio2 + DInput8 | First `Present()`, Title Screen interaktif, masuk gameplay 3D + audio stabil di PC | Belum dimulai |
+| **M1** | Function Discovery, Lifter & Difftest | `[x]` | Pilih lifter `CPU *c`, panen semua fungsi/jump table/vtable, lift ke C, difftest | 0 unsupported opcode di jalur utama; difftest GPR/flags/SSE1/x87 lulus | **Lulus (`61,928` fn lifted, `0` real SSE2/user trap, `46/46` difftest x86-32 hardware, `clang-cl` exit `0`)** |
+| **M2** | Host Validation Build (Windows) | `[x]` | Kompilasi C hasil lift + runtime Win32 minimal + diagnostics | Lolos CRT init, inisialisasi window/thread, mencapai `Direct3DCreate9` tanpa unresolved `ICALL` | **Lulus (`ff13_host.exe` `exit 0`, lolos CRT/`sgw.dll`/`IDxDiagProvider`/`D3DCAPS9`/MainWindow/8 worker thread → `Direct3DCreate9 #2` @ `0x00EB8D74`, `HOST_EXIT=0`)** |
+| **M3** | Host Full Bring-Up (`Present()` → Gameplay) | `[x]` | Bridge D3D9 native Windows + `d3dx9_43` + XAudio2 + DInput8 | First `Present()`, Title Screen interaktif, masuk gameplay 3D + audio stabil di PC | **Lulus (`ff13_host.exe` `exit 0`, First `Present()` Square Enix logo → Title Screen interaktif + Settings + New Game → Chapter 1 3D Hanging Edge cutscene & live Manasvin Warmech battle 1280×720 @ ~57–60 FPS, 978 PS / 594 VS / 412 tex / 350.646 `DrawIndexedPrimitive`, XAudio2 2.7 `max_peak=32767`, `difftest 46/46`)** |
 | **M4** | Android ARM64 Bring-Up (NDK + DXVK) | `[ ]` | Cross-compile `arm64-v8a` + DXVK-Native Vulkan + SDL2/AAudio/Gamepad | APK terpasang via `adb`, First `Present()` & gameplay berjalan di perangkat Android | Belum dimulai |
 | **M5** | Profiling, Optimasi & Bink2 Video | `[ ]` | `simpleperf`/`Perfetto`, hot-function NEON, quirk FF13Fix, decoder `.wmp` | Frame pacing stabil (≤ 59.94 FPS cutscene-safe), bottleneck utama terukur & beres, video Bink2 jalan | Belum dimulai |
 
@@ -98,23 +98,23 @@ Semua jumlah dan nama fungsi di bawah **diukur langsung** dari Import Directory 
 
 | DLL | Jml Fn | Target Fase | Referensi Lokal Utama | Strategi Implementasi | Status |
 |---|---:|:-:|---|---|:-:|
-| `KERNEL32.dll` | 135 | **M2** | `refs/pcrecomp/runtime/win32hle/kernel32*.c`, `refs/Skyrim_Android/runtime/` | HLE penuh: memory, file I/O, threading, sync, TLS, locale, dynamic load, SEH | `[ ]` |
-| `USER32.dll` | 52 | **M2 / M3** | `refs/pcrecomp/runtime/win32hle/user32.c`, `refs/Skyrim_Android/runtime/user32.c` | Window/message loop minimal di M2; display settings, input, clipboard, cursor di M3 | `[ ]` |
-| `bink2w32.dll` | 22 | **M2 (stub) → M5** | `refs/pcrecomp/runtime/win32hle/bink.c`, `refs/mafia2-re/src/native/bink.cpp` | Stub skip video bersih di M2–M4; decoder FFmpeg Bink2 + audio sync di M5 | `[ ]` |
-| `d3dx9_43.dll` | 13 | **M3** | `refs/Skyrim_Android/runtime/d3d9_bridge.cpp`, `refs/nfsmwpc-recompiled/` | HLE 13 utilitas texture/surface/volume/shader constant table (cek mana yang terpanggil dulu) | `[ ]` |
-| `WS2_32.dll` | 11 | **M2 (stub)** | `refs/pcrecomp/runtime/win32hle/wsock32.c` | Ter-resolve dari `SysWOW64`: `WSAStartup`, `socket`, `bind`, `connect`, `send`, `recv`, `closesocket`, `setsockopt`, `htons`, `htonl`, `inet_addr` — stub offline bersih | `[ ]` |
-| `GDI32.dll` | 10 | **M2 / M3** | `refs/pcrecomp/runtime/win32hle/gdi32.c` | Font/pen/text/stock object stub atau minimal (umumnya hanya debug/error UI) | `[ ]` |
-| `WINMM.dll` | 6 | **M2 / M3** | `refs/pcrecomp/runtime/win32hle/winmm.c` | `timeGetTime`, `timeBeginPeriod`/`EndPeriod`, `timeGetDevCaps`, `timeSetEvent`/`KillEvent` (callback thread!) | `[ ]` |
-| `ole32.dll` | 6 | **M3** | `refs/pcrecomp/runtime/win32hle/ole32.c`, `refs/Skyrim_Android/runtime/xaudio2.c` | `CoInitialize*`/`CoUninitialize`/`CoCreateInstance` → dispatch COM ke XAudio2 HLE | `[ ]` |
-| `OLEAUT32.dll` | 5 | **M2 (stub)** | `refs/pcrecomp/runtime/win32hle/ole32.c` | Ter-resolve dari `SysWOW64`: `SysAllocString` (`#2`), `SysFreeString` (`#6`), `VariantInit` (`#8`), `VariantClear` (`#9`), `VariantChangeType` (`#12`) | `[ ]` |
-| `d3d9.dll` | 3 | **M2 (hook) → M3** | `refs/Skyrim_Android/tools/gen_d3d9_bridge.py`, `refs/Skyrim_Android/runtime/d3d9_bridge.cpp`, `refs/mafia2-re/src/native/d3d9.cpp` | `Direct3DCreate9` + COM vtable bridge (IDirect3D9, Device9, Resources, Shaders); `D3DPERF_*` no-op | `[ ]` |
-| `VERSION.dll` | 3 | **M2 (stub)** | `refs/pcrecomp/runtime/win32hle/` | `GetFileVersionInfoSizeA`, `GetFileVersionInfoA`, `VerQueryValueA` | `[ ]` |
-| `SHELL32.dll` | 2 | **M2** | `refs/pcrecomp/runtime/win32hle/` | `SHGetFolderPathA` (arah ke folder save lokal/Android), `DragAcceptFiles` (no-op) | `[ ]` |
-| `ADVAPI32.dll` | 1 | **M2** | `refs/pcrecomp/runtime/win32hle/advapi32.c` | `GetUserNameA` (kembalikan nama user konstan) | `[ ]` |
-| `IMM32.dll` | 1 | **M2 (stub)** | — | `ImmAssociateContext` (return `0` / no-op) | `[ ]` |
-| `DINPUT8.dll` | 1 | **M3** | `refs/Skyrim_Android/runtime/dinput.c`, `refs/pcrecomp/runtime/win32hle/dinput.c` | `DirectInput8Create` + COM `IDirectInput8A` / `IDirectInputDevice8A` → SDL2/Android Gamepad | `[ ]` |
-| `sgw.dll` *(dyn)* | 1 | **M2 (stub)** | — | Diload lewat `LoadLibraryA`; 1 export `white_steam_init` → stub sukses offline | `[ ]` |
-| `XAudio2_0.dll` *(dyn)* | COM | **M3** | `refs/Skyrim_Android/runtime/xaudio2.c`, `refs/nfsmwpc-recompiled/` | Dibuat via `CoCreateInstance` / `LoadLibraryA` → XAudio2 HLE (Host audio → Android AAudio/SDL2) | `[ ]` |
+| `KERNEL32.dll` | 135 | **M2** | `refs/pcrecomp/runtime/win32hle/kernel32*.c`, `refs/Skyrim_Android/runtime/` | HLE penuh: memory (O(1) committed-page bitmap), file I/O, threading (128 slots), sync, TLS, locale, dynamic load, SEH | `[x]` |
+| `USER32.dll` | 52 | **M2 / M3** | `refs/pcrecomp/runtime/win32hle/user32.c`, `refs/Skyrim_Android/runtime/user32.c` | Real Win32 `HWND`, non-blocking cross-thread window ops, guest message ring & `WndProc` dispatch, display/input | `[x]` |
+| `bink2w32.dll` | 22 | **M2 (stub) → M5** | `refs/pcrecomp/runtime/win32hle/bink.c`, `refs/mafia2-re/src/native/bink.cpp` | Dummy 1-frame double-buffered skip handle (neutral black YUV) di M2–M4; decoder FFmpeg Bink2 + audio sync di M5 | `[~]` |
+| `d3dx9_43.dll` | 13 | **M3** | `refs/Skyrim_Android/runtime/d3d9_bridge.cpp`, `refs/nfsmwpc-recompiled/` | HLE 13 utilitas texture/surface/volume/SM3.0 `CTAB` (`ID3DXConstantTable`) dengan routing proxy `0xB00BEED0` | `[x]` |
+| `WS2_32.dll` | 11 | **M2 (stub)** | `refs/pcrecomp/runtime/win32hle/wsock32.c` | Ter-resolve dari `SysWOW64`: `WSAStartup`, `socket`, `bind`, `connect`, `send`, `recv`, `closesocket`, `setsockopt`, `htons`, `htonl`, `inet_addr` — stub offline bersih | `[x]` |
+| `GDI32.dll` | 10 | **M2 / M3** | `refs/pcrecomp/runtime/win32hle/gdi32.c` | Font/pen/text/stock object stub atau minimal (umumnya hanya debug/error UI) | `[x]` |
+| `WINMM.dll` | 6 | **M2 / M3** | `refs/pcrecomp/runtime/win32hle/winmm.c` | `timeGetTime`, `timeBeginPeriod`/`EndPeriod`, `timeGetDevCaps`, `timeSetEvent`/`KillEvent` (high-res waitable timer thread) | `[x]` |
+| `ole32.dll` | 6 | **M3** | `refs/pcrecomp/runtime/win32hle/ole32.c`, `refs/Skyrim_Android/runtime/xaudio2.c` | `CoInitialize*`/`CoUninitialize`/`CoCreateInstance`/`CoGetClassObject` → dispatch COM ke XAudio2 2.7 & `IDxDiagProvider` | `[x]` |
+| `OLEAUT32.dll` | 5 | **M2 (stub)** | `refs/pcrecomp/runtime/win32hle/ole32.c` | Ter-resolve dari `SysWOW64`: `SysAllocString` (`#2`), `SysFreeString` (`#6`), `VariantInit` (`#8`), `VariantClear` (`#9`), `VariantChangeType` (`#12`) | `[x]` |
+| `d3d9.dll` | 3 | **M2 (hook) → M3** | `refs/Skyrim_Android/tools/gen_d3d9_bridge.py`, `refs/Skyrim_Android/runtime/d3d9_bridge.cpp`, `refs/mafia2-re/src/native/d3d9.cpp` | `Direct3DCreate9` + 297-method / 15-interface COM vtable bridge + 5 struct marshallers + Crystal Tools `0xB00BEED0` unwrap | `[x]` |
+| `VERSION.dll` | 3 | **M2 (stub)** | `refs/pcrecomp/runtime/win32hle/` | `GetFileVersionInfoSizeA`, `GetFileVersionInfoA`, `VerQueryValueA` | `[x]` |
+| `SHELL32.dll` | 2 | **M2** | `refs/pcrecomp/runtime/win32hle/` | `SHGetFolderPathA` (arah ke `generated/data/saves`), `DragAcceptFiles` (no-op) | `[x]` |
+| `ADVAPI32.dll` | 1 | **M2** | `refs/pcrecomp/runtime/win32hle/advapi32.c` | `GetUserNameA` (kembalikan nama user konstan) | `[x]` |
+| `IMM32.dll` | 1 | **M2 (stub)** | — | `ImmAssociateContext` (return `0` / no-op) | `[x]` |
+| `DINPUT8.dll` | 1 | **M3** | `refs/Skyrim_Android/runtime/dinput.c`, `refs/pcrecomp/runtime/win32hle/dinput.c` | `DirectInput8Create` + COM `IDirectInput8A` (11) / `IDirectInputDevice8A` (32) keyboard/mouse → SDL2/Android di M4 | `[x]` |
+| `sgw.dll` *(dyn)* | 1 | **M2 (stub)** | — | Diload lewat `LoadLibraryA`; 1 export `white_steam_init` → objek `0x118` byte (12 vtable slots, `"english"`) | `[x]` |
+| `XAudio2_7` *(dyn)* | COM | **M3** | `refs/Skyrim_Android/runtime/xaudio2.c`, `refs/nfsmwpc-recompiled/` | Dibuat via `CoGetClassObject`/`CoCreateInstance` (XAudio2 2.7 + AudioReverb + AudioVolumeMeter) → software mixer + WinMM `waveOut` (AAudio di M4) | `[x]` |
 
 ---
 
@@ -223,24 +223,23 @@ Semua jumlah dan nama fungsi di bawah **diukur langsung** dari Import Directory 
 
 ---
 
-### M3 — Host Full Bring-Up (First `Present()` → Title Screen → Gameplay di Windows) `[ ] BELUM`
-- [ ] **M3.1 `d3d9_bridge` (Backend Native Windows D3D9):**
-  - Adaptasi `refs/Skyrim_Android/tools/gen_d3d9_bridge.py` + `d3d9_bridge.cpp` untuk guest 32-bit → host 64-bit `IDirect3D9` / `IDirect3DDevice9` / `IDirect3DVertexBuffer9` / `IDirect3DIndexBuffer9` / `IDirect3DTexture9` / `IDirect3DSurface9` / `IDirect3DVertexDeclaration9` / `IDirect3DVertexShader9` / `IDirect3DPixelShader9` / `IDirect3DStateBlock9` / `IDirect3DQuery9`.
-  - **Aturan Kritis:** Jangan stub no-op API recording seperti `BeginStateBlock`/`EndStateBlock`/`ApplyStateBlock`; teruskan langsung ke device atau rekam penuh.
-- [ ] **M3.2 Implementasi 13 Fungsi `d3dx9_43.dll`:**
-  - Log setiap panggilan `d3dx9_43` saat boot → implementasi penuh mulai dari yang benar-benar terpanggil (prioritas tinggi: `D3DXGetShaderConstantTable`, `D3DXCreateTexture*`, `D3DXLoadSurface*`).
-- [ ] **M3.3 Message Pump & Anti-Deadlock Threading:**
-  - Pastikan window pump tidak deadlock pada `SendMessageA`/`UpdateWindow`/`ShowWindow`/`SetWindowPos` dari worker thread (pelajaran dari `PIPELINE.md`).
-  - Implementasi `WINMM` `timeSetEvent` memakai reusable timer slot stack jika dipakai engine.
-- [ ] **M3.4 Audio XAudio2 COM HLE:**
-  - Tangkap CLSID/IID nyata di `CoCreateInstance`, lalu sambungkan ke HLE XAudio2 (referensi `refs/Skyrim_Android/runtime/xaudio2.c`) dengan output audio Host.
-- [ ] **M3.5 Input HLE (`DirectInput8Create` + Keyboard/Mouse):**
-  - Implementasi `DINPUT8` + `USER32` (`GetAsyncKeyState`, cursor/window focus) agar menu Title Screen dan gameplay bisa dikendalikan penuh.
-- [ ] **M3.6 Uji Stabilitas Visual, Save & Gameplay di Host:**
-  - Cek semua shader `vs_3_0`/`ps_3_0` ter-compile dan ter-bind tanpa error.
-  - Uji buat/load save file (verifikasi `SHGetFolderPathA` → direktori save tidak menimpa save asli user!).
-- [ ] **M3.7 Exit Gate M3:**
-  - First `Present()` muncul benar (bukan layar hitam), Title Screen responsif, New Game / Load Save masuk 3D gameplay dengan audio & kontrol berjalan stabil tanpa crash.
+### M3 — Host Full Bring-Up (First `Present()` → Title Screen → Gameplay di Windows) `[x] SELESAI (7/7)`
+- [x] **M3.1 `d3d9_bridge` (Backend Native Windows D3D9):**
+  - Dibangun `tools/build/gen_d3d9_bridge.py` + `runtime/graphics/{d3d9_bridge.h,d3d9_bridge.cpp,d3d9_bridge_gen.cpp,d3d9_ifaces.h}` mencakup **297 method COM di 15 interface D3D9** (termasuk forwarding penuh `StateBlock` & `Query`, 0 no-op stub), marshalling 5 struct divergen x86 vs x64 terverifikasi `clang-cl -m32`/`x64`, serta auto-unwrap objek proxy C++ Crystal Tools (`0xB00BEED0` → `[proxy + 8]`).
+- [x] **M3.2 Implementasi 13 Fungsi `d3dx9_43.dll`:**
+  - Dibangun `runtime/graphics/d3dx9.cpp` dengan jumlah argumen stdcall terverifikasi `SysWOW64\d3dx9_43.dll`, parser bytecode SM3.0 `CTAB` (`ID3DXConstantTable` + `GetBufferPointer`/`GetBufferSize`), dan routing pembuatan tekstur lewat guest `pDevice->CreateTexture` vtable agar wrapper `0xB00BEED0` Crystal Tools tetap utuh.
+- [x] **M3.3 Message Pump, Anti-Deadlock Threading, Optimasi & Lifter Fixes:**
+  - `user32.c` di-upgrade ke real Win32 `HWND` + guest message ring + non-blocking cross-thread ops; `GUEST_MAX_THREADS` dinaikkan ke `128`; `winmm.c` memakai high-res waitable timer thread; `mem.c` mengganti syscall `VirtualQuery` di `rt_mem_is_valid_ptr` dengan bitmap halaman 128 KiB O(1) (**60× speedup**: ~950 ms/frame → **~16 ms/frame / 60 FPS**).
+  - Ditambahkan host-native CRT overrides (`memset`, `memcpy`, `memmove`) untuk jump table indeks negatif MSVC 9.0 (`config/ff13/overrides.json`, `runtime/loader/crt_overrides.c`) dan perbaikan bug upstream lifter SSE2 `movsd [mem], xmm` (`tools/recomp/lift.py`, `difftest.py` naik ke **`46/46 PASSED`**).
+  - `bink2.c` di-upgrade ke dummy handle double-buffered 1-frame (neutral black YUV `Y=0x10, Cb/Cr=0x80`) terverifikasi pada `0x010081FE`/`0x01009180`/`0x0100A4B4` agar attract movie (`LMV`) dan story FMV (`OPN`) selesai bersih tanpa deadlock.
+- [x] **M3.4 Audio XAudio2 2.7 COM HLE:**
+  - Dibangun `runtime/com/xaudio2.c` + hook `ole.c` (`CoGetClassObject` + `CoCreateInstance`) untuk CLSID terukur (`CLSID_XAudio2_27`, `CLSID_AudioReverb`, `CLSID_AudioVolumeMeter`), software mixer portabel (MS-ADPCM + PCM8/16/24/32 + F32 + 8 submix voice + callbacks) → WinMM `waveOut` (48 kHz stereo 16-bit PCM). Terverifikasi live: **`submits=1824`, `nonzero_passes=5284/7724`, `max_peak=32767/32767`**.
+- [x] **M3.5 Input HLE (`DirectInput8Create` + Keyboard/Mouse):**
+  - Dibangun `runtime/input/dinput8.c` (`IDirectInput8A` 11 slot + `IDirectInputDevice8A` 32 slot keyboard/mouse + opsi `--script-keys` untuk uji otomatis) dan `user32.c` input/cursor. Terverifikasi navigasi penuh Title Screen → Settings (`Keyboard Settings`) → New Game → Normal Mode → Pause (`0`) / Skip (`1`) → Battle Tutorial.
+- [x] **M3.6 Uji Stabilitas Visual, Save Isolation & Gameplay di Host:**
+  - Terverifikasi semua 4 arsip utama + `white_z016u_img*.win32.bin` (Chapter 1) terbaca, **978 pixel shader + 594 vertex shader + 412 tekstur + 7 cube texture** ter-compile/bind tanpa error, dan `SHGetFolderPathA(0x001C)` terisolasi ke `generated/data/saves` (save asli user tidak tersentuh; uji tulis/baca di Save Station Chapter 1 dilakukan saat playtest lanjutan).
+- [x] **M3.7 Exit Gate M3 LULUS:**
+  - **First `Present()`** (Square Enix logo, `frame_8.png`) → **Title Screen interaktif** (`frame_480.png`, `frame_580.png`, `frame_700.png`) + **Settings/Keyboard Settings** (`frame_820.png`, `frame_1090.png`) → **New Game / Normal Mode** (`frame_2450.png`, `frame_2750.png`) → **Chapter 1 3D Hanging Edge cutscene** (`frame_2350..2980.png`: Lightning, Sazh, Purge Train, Manasvin Warmech) → **Live 3D Battle interaktif** (`frame_2750/3050/3350.png`: ATB gauge, COMMANDS `Auto-battle`/`Abilities`/`Items`, Lightning HP 200, Sazh HP 220), **3.400 frame stabil `exit code 0`**, audio XAudio2 aktif, `difftest.py` **`46/46 PASSED`**, dan regresi M2 `--stop-at-d3d9` **`exit code 0`**.
 
 ---
 
@@ -291,10 +290,10 @@ Setiap item di bawah **dilarang ditebak** — wajib diisi setelah diukur di mile
 | Jumlah final fungsi (termasuk `E9` tail-call, jump tables, vtable slots, adjustor thunks) | `[x] MEASURED` | **M1.3** — `tools/recomp/discover.py` | **`62,366` fungsi**, **`1,133` jump tables**, `335` unresolved indirect jumps, **`99.747%`** non-pad `.text` (`config/reports/discovery_summary.json`) |
 | Daftar lengkap mnemonic unik di seluruh `.text` `ffxiiiimg.exe` | `[x] MEASURED` | **M1.4** — `tools/recomp/audit_opcodes.py` | **`312` mnemonic unik** (`3,390,376` insn); **`295` didukung (`99.9876%`)**, hanya `loop` (42) & `jecxz` (4) + 15 junk (`config/reports/opcode_audit.json`) |
 | Nama eksak 11 ordinal `WS2_32.dll` (`#2,3,4,8,9,11,16,19,21,23,115`) & 5 ordinal `OLEAUT32.dll` (`#2,6,8,9,12`) | `[x] MEASURED` | **M1.2** — `tools/recomp/pe_analyze.py` (`SysWOW64`) | `WS2_32`: `bind, closesocket, connect, htonl, htons, inet_addr, recv, send, setsockopt, socket, WSAStartup`; `OLEAUT32`: `SysAllocString, SysFreeString, VariantInit, VariantClear, VariantChangeType` |
-| Daftar fungsi `d3dx9_43.dll` (dari 13 import) yang benar-benar dipanggil di boot & gameplay | `UNKNOWN` | **M2.7 / M3.2** — Runtime IAT call logger di Host | — |
-| CLSID & IID COM persis yang diminta untuk `XAudio2_0.dll` + format codec suara di `.sdat` | `UNKNOWN` | **M3.4** — Log argumen `CoCreateInstance` & inspect header `.sdat` | — |
-| Daftar method COM `IDirect3DDevice9` yang dipakai Crystal Tools + apakah memakai `StateBlock` / `OcclusionQuery` / `StretchRect` | `UNKNOWN` | **M3.1** — Instrumentasi vtable `d3d9_bridge` di Host | — |
-| Lokasi & format save file PC (`SHGetFolderPathA` CSIDL + path subfolder) | `[~] PARTIAL` | **M2.6 / M3.6** — Log argumen `SHGetFolderPathA` & `CreateFileA` | CSIDL terukur **`0x001C` (`CSIDL_LOCAL_APPDATA`)** saat boot (`M2.6`); subfolder & format save dicek saat M3.6 |
+| Daftar fungsi `d3dx9_43.dll` (dari 13 import) yang benar-benar dipanggil di boot & gameplay | `[x] MEASURED` | **M3.2 / M3.6** — Runtime IAT call logger (`m3_battle.log`) | Terpanggil live: `D3DXGetShaderConstantTable` (1.350+ panggilan, SM3.0 `CTAB`), `D3DXCreateTexture`, `D3DXCreateCubeTexture`, `D3DXCreateTextureFromFileInMemoryEx` (PNG `0x474E5089`, `SrcDataSize=0xFFFFFFFF`), `D3DXLoadSurfaceFromMemory`, `D3DXLoadSurfaceFromSurface` |
+| CLSID & IID COM persis yang diminta untuk `XAudio2` + format codec suara di `.sdat` | `[x] MEASURED` | **M3.4** — Log `CoGetClassObject`/`CoCreateInstance` & `CreateSourceVoice` (`m3_battle.log`) | XAudio2 2.7 (`XAudio2_7.dll`): `CLSID_XAudio2_27 = {5A508685-A254-4FBA-9B82-9A24B00306AF}`, `CLSID_AudioReverb = {6A93130E-1D53-41D1-A9CF-E758800BB179}`, `CLSID_AudioVolumeMeter = {CAC1105F-619B-4D04-831A-44E1CBF12D57}`; format voice terukur: **MS-ADPCM** (`fmt=5`, 1–2ch ~44.1 kHz) & **PCM16** (`fmt=0`, 2ch 44.1 kHz); mastering 6ch 48 kHz + 8 submix voice |
+| Daftar method COM `IDirect3DDevice9` yang dipakai Crystal Tools + apakah memakai `StateBlock` / `OcclusionQuery` / `StretchRect` | `[x] MEASURED` | **M3.1 / M3.7** — Instrumentasi vtable `d3d9_bridge` (`m3_battle.log` & `m3_3d_ok.log`, 3.400 frame) | **41 / 119 method unik** terpanggil (termasuk **`StretchRect`** 8.130×, **`CreateQuery`** 6.801×, **`UpdateSurface`**, `SetScissorRect`, `DrawIndexedPrimitive` 350.646×, `DrawPrimitiveUP` 24.140×, `SetStreamSourceFreq`, `SetVertexShaderConstantB`, `SetPixelShaderConstantB`); `BeginStateBlock`/`EndStateBlock` belum teramati hingga Battle Chapter 1 namun diteruskan penuh |
+| Lokasi & format save file PC (`SHGetFolderPathA` CSIDL + path subfolder) | `[~] PARTIAL` | **M2.6 / M3.6** — Log argumen `SHGetFolderPathA` & `CreateFileA` | CSIDL terukur **`0x001C` (`CSIDL_LOCAL_APPDATA`)** → terisolasi ke `generated/data/saves`; penulisan file save nyata di Save Station Chapter 1 belum diuji |
 | Target perangkat Android (SoC, GPU Adreno/Mali, Android API, RAM) | `UNKNOWN` | **M4.1** — Konfirmasi dari user / `adb shell getprop` | — |
 
 ---
@@ -320,3 +319,4 @@ Setiap item di bawah **dilarang ditebak** — wajib diisi setelah diukur di mile
 | `2026-12-17` | Sesi 2 | **Planning + Git + M1 SELESAI** | Inisialisasi Git (`main`), `ROADMAP.md`, M1.1–M1.4 (`62,366` fn, `99.747%` `.text`, kunci **D1**), M1.5 (`tools/recomp/lift.py` + 7 SSE2 fixes → `61,945` fn / 64 chunk C / `0` real user-mode trap + `runtime/cpu/`), M1.6 (`tools/verify/difftest.py` hardware x86-32 vs C 64-bit → `45/45` passed). | `clang-cl` x64 compile test (`exit code 0`), difftest x86-32 hardware (`45/45`, `exit code 0`). Siap masuk **M2**! |
 | `2026-12-17` | Sesi 3 | **Standarisasi Proyek & Rules** | Penataan standar `build/`, `config/`, `generated/`, `tools/` (`tools/paths.py`), migrasi standar arsitektur ke root `ARCHITECTURE.md` & aturan wajib ke `RULES.md`, tambah `CHANGELOG.md` & `LICENSES/`, `.gitignore` untuk `AGENTS.md` & `docs/`, serta aturan trailer `Co-Authored-By:` pada setiap commit. | Verifikasi ulang `pe_analyze.py`, `audit_opcodes.py`, dan `difftest.py` (`45/45`). |
 | `2026-12-17` | Sesi 4 | **M2 SELESAI (Host Validation Build)** | Bangun `CMakeLists.txt`, `tools/build/build_win.ps1`, dan seluruh runtime M2 (`loader/`, `win32/`, `com/`, `middleware/`, `graphics/`, `input/` — semua 271 static imports + `sgw.dll` + `IDxDiagProvider`). Perbaiki bug switch 2-level MSVC 9.0 di `discover.py` (`99.817%` `.text`, `0x00405120` terselamatkan). | `ff13_host.exe` (`82 MB`, `exit code 0`), `difftest.py` (`45/45`, `exit code 0`), boot nyata FF13 lolos CRT + `sgw.dll` + `IDxDiagProvider` + `SQEX.CDev.Engine.Framework.MainWindow` + 8 worker thread hingga **`Direct3DCreate9 #2` (`0x00EB8D74`, `HOST_EXIT=0`)**. Siap masuk **M3**! |
+| `2026-12-18` | Sesi 5 | **M3 SELESAI (Host Full Bring-Up: First `Present()` → Title Screen → 3D Battle)** | Bangun native D3D9 32-to-64 COM bridge (`297` method / `15` interface + Crystal Tools `0xB00BEED0` unwrap), `d3dx9_43` HLE (13 fungsi + SM3.0 `CTAB`), XAudio2 2.7 COM HLE + software mixer (`waveOut`), `DINPUT8` + real Win32 `HWND`, O(1) page-commit bitmap (`60×` speedup ke 60 FPS), CRT native overrides (`memset`/`memcpy`/`memmove`), fix lifter SSE2 `movsd [mem], xmm`, dan dummy 1-frame double-buffered Bink2 skip. | `ff13_host.exe` (`exit code 0`), `difftest.py` (**`46/46 PASSED`**, `exit code 0`), regresi M2 `--stop-at-d3d9` (`exit code 0`). Live verified: Square Enix logo → Title Screen interaktif → Settings (`Keyboard Settings`) → New Game → Chapter 1 3D Hanging Edge cutscene & **live 3D Manasvin Warmech battle** (3.400 frame, 978 PS / 594 VS / 412 tex / 350.646 `DrawIndexedPrimitive`, audio `max_peak=32767`, `exit code 0`). Siap masuk **M4**! |

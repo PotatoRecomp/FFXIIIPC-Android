@@ -126,10 +126,27 @@ def main() -> int:
     import lift as sky_lift  # noqa: E402
     from capstone import x86 as cs_x86  # noqa: E402
 
-    sky_lift.HOST_OVERRIDES = {}
+    overrides_path = Path(args.config).parent / "overrides.json"
+    host_override_vas: set[int] = set()
+    if overrides_path.is_file():
+        ov = json.loads(overrides_path.read_text(encoding="utf-8"))
+        for va_hex in ov.get("host_overrides", {}).keys():
+            host_override_vas.add(int(va_hex, 16))
+    sky_lift.HOST_OVERRIDES = {"ff13": host_override_vas}
 
     class FF13Lifter(sky_lift.Lifter):
-        """Extends Skyrim_Android's Lifter with the 7 SSE2 ops used by ffxiiiimg.exe."""
+        """Extends Skyrim_Android's Lifter with SSE2 ops & movsd/cmpsd dispatch fixes."""
+
+        def lift_string(self, i):
+            ops = i.operands
+            if i.mnemonic == "movsd" and len(ops) == 2 and any(
+                op.type == cs_x86.X86_OP_REG and cs_x86.X86_REG_XMM0 <= op.reg <= cs_x86.X86_REG_XMM7
+                for op in ops
+            ):
+                return self.lift_sse(i)
+            if i.mnemonic == "cmpsd" and len(ops) == 3 and ops[0].type == cs_x86.X86_OP_REG:
+                return self.lift_sse(i)
+            return super().lift_string(i)
 
         def lift_sse(self, i):
             mn = i.mnemonic

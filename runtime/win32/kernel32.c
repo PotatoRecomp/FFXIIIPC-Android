@@ -516,18 +516,28 @@ SHIM(WaitForSingleObject) {
     }
 
 #ifdef _WIN32
-    ULONGLONG deadline = (ms == 0xFFFFFFFFu) ? 0 : (GetTickCount64() + ms);
+    ULONGLONG t_start = GetTickCount64();
+    ULONGLONG deadline = (ms == 0xFFFFFFFFu) ? 0 : (t_start + ms);
     while (!waitable_ready(w, tid)) {
         uint32_t rem = 0xFFFFFFFFu;
         if (ms != 0xFFFFFFFFu) {
             ULONGLONG now = GetTickCount64();
             if (now >= deadline) {
                 rt_mutex_unlock(&g_wlock);
+                if (ms >= 50u) {
+                    TRACE("[k32] WaitForSingleObject TIMEOUT h=0x%X type=%d ms=%u caller=0x%08X tid=%u",
+                          h, s->type, ms, M32(c->r[4]), tid);
+                }
                 RET(W32_WAIT_TIMEOUT, 2);
             }
             rem = (uint32_t)(deadline - now);
         }
         rt_cond_wait_ms(&g_wcond, &g_wlock, rem);
+    }
+    ULONGLONG elapsed = GetTickCount64() - t_start;
+    if (elapsed >= 100u) {
+        TRACE("[k32] WaitForSingleObject SLOW h=0x%X type=%d ms=%u elapsed=%llu caller=0x%08X tid=%u",
+              h, s->type, ms, (unsigned long long)elapsed, M32(c->r[4]), tid);
     }
 #endif
     waitable_acquire(w, tid);
@@ -646,6 +656,9 @@ SHIM(SetThreadIdealProcessor) { RET(0, 2); }
 
 SHIM(Sleep) {
     uint32_t ms = ARG(0);
+    if (ms >= 50u) {
+        TRACE("[k32] Sleep(%u ms) caller=0x%08X tid=%u", ms, M32(c->r[4]), cur_guest_tid(c));
+    }
 #ifdef _WIN32
     Sleep(ms);
 #endif

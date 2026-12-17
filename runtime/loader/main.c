@@ -11,6 +11,7 @@
 
 #ifdef _WIN32
 #include <direct.h>
+#include <process.h>
 #endif
 
 uint32_t g_guest_peb_va = 0;
@@ -90,7 +91,8 @@ static void init_guest_peb_and_env(void) {
 int rt_main(int argc, char **argv) {
     memset(&g_rt_cfg, 0, sizeof(g_rt_cfg));
     g_rt_cfg.log_level = 1;
-    g_rt_cfg.stop_at_d3d9 = 2; /* M2 exit gate default: pass DxDiag probe #1, stop at engine #2 */
+    g_rt_cfg.stop_at_d3d9 = 0; /* M3 default: run full native D3D9 bridge (pass --stop-at-d3d9 for M2 gate) */
+    g_rt_cfg.max_presents = 0;
 
     const char *env_exe = getenv("FF13_EXE");
     if (env_exe && env_exe[0]) {
@@ -121,6 +123,44 @@ int rt_main(int argc, char **argv) {
             g_rt_cfg.firsthit_hi = (uint32_t)strtoul(argv[++i], NULL, 0);
         } else if (strcmp(argv[i], "--trace-imports") == 0) {
             g_rt_cfg.trace_imports = 1;
+        } else if (strcmp(argv[i], "--trace-d3d") == 0) {
+            g_rt_cfg.trace_d3d = 1;
+        } else if (strcmp(argv[i], "--max-presents") == 0 && i + 1 < argc) {
+            g_rt_cfg.max_presents = atoi(argv[++i]);
+        } else if (strncmp(argv[i], "--max-presents=", 15) == 0) {
+            g_rt_cfg.max_presents = atoi(argv[i] + 15);
+        } else if (strcmp(argv[i], "--timeout") == 0 && i + 1 < argc) {
+            g_rt_cfg.timeout_sec = atoi(argv[++i]);
+        } else if (strncmp(argv[i], "--timeout=", 10) == 0) {
+            g_rt_cfg.timeout_sec = atoi(argv[i] + 10);
+        } else if (strcmp(argv[i], "--dump-frame") == 0 && i + 1 < argc) {
+            const char *p = argv[++i];
+            while (*p && g_rt_cfg.dump_frame_count < 16) {
+                int fn = atoi(p);
+                if (fn > 0) {
+                    g_rt_cfg.dump_frames[g_rt_cfg.dump_frame_count++] = fn;
+                    if (g_rt_cfg.dump_frame == 0) g_rt_cfg.dump_frame = fn;
+                }
+                const char *comma = strchr(p, ',');
+                if (!comma) break;
+                p = comma + 1;
+            }
+        } else if (strncmp(argv[i], "--dump-frame=", 13) == 0) {
+            const char *p = argv[i] + 13;
+            while (*p && g_rt_cfg.dump_frame_count < 16) {
+                int fn = atoi(p);
+                if (fn > 0) {
+                    g_rt_cfg.dump_frames[g_rt_cfg.dump_frame_count++] = fn;
+                    if (g_rt_cfg.dump_frame == 0) g_rt_cfg.dump_frame = fn;
+                }
+                const char *comma = strchr(p, ',');
+                if (!comma) break;
+                p = comma + 1;
+            }
+        } else if (strcmp(argv[i], "--script-keys") == 0 && i + 1 < argc) {
+            snprintf(g_rt_cfg.script_keys, sizeof(g_rt_cfg.script_keys), "%s", argv[++i]);
+        } else if (strncmp(argv[i], "--script-keys=", 14) == 0) {
+            snprintf(g_rt_cfg.script_keys, sizeof(g_rt_cfg.script_keys), "%s", argv[i] + 14);
         } else if (strcmp(argv[i], "--verbose") == 0) {
             g_rt_cfg.log_level = 2;
         } else if (strcmp(argv[i], "--quiet") == 0) {
@@ -154,13 +194,13 @@ int rt_main(int argc, char **argv) {
     _chdir(g_rt_cfg.bin_dir);
 #endif
 
-    LOG("[main] ff13-recomp host validation runtime (M2)");
+    LOG("[main] ff13-recomp host runtime (M3)");
     LOG("[main] exe_path      = %s", g_rt_cfg.exe_path);
     LOG("[main] bin_dir       = %s", g_rt_cfg.bin_dir);
     LOG("[main] game_dir      = %s", g_rt_cfg.game_dir);
     LOG("[main] save_dir      = %s", g_rt_cfg.save_dir);
     LOG("[main] guest_cmdline = %s", g_rt_cfg.guest_cmdline);
-    LOG("[main] stop_at_d3d9  = %d", g_rt_cfg.stop_at_d3d9);
+    LOG("[main] stop_at_d3d9  = %d, max_presents = %d", g_rt_cfg.stop_at_d3d9, g_rt_cfg.max_presents);
 
     rt_mem_init();
 
@@ -173,14 +213,23 @@ int rt_main(int argc, char **argv) {
     rt_register_ole();
     rt_register_bink2();
     rt_register_sgw();
-    rt_register_d3d9_boot();
-    rt_register_dinput8_stub();
+    rt_register_d3d9();
+    rt_register_d3dx9();
+    rt_register_dinput8();
 
     rt_load_ff13_pe(g_rt_cfg.exe_path);
     init_guest_peb_and_env();
 
     GuestThread *main_gt = rt_thread_alloc(1u);
     rt_set_current_thread(main_gt);
+
+#ifdef _WIN32
+    if (g_rt_cfg.timeout_sec > 0) {
+        /* Launch a lightweight diagnostic watchdog thread if --timeout is requested. */
+        extern void rt_start_watchdog_win(GuestThread *gt, int sec);
+        rt_start_watchdog_win(main_gt, g_rt_cfg.timeout_sec);
+    }
+#endif
 
     /* Push sentinel return address for WinMainCRTStartup. */
     main_gt->cpu.r[4] -= 4u;

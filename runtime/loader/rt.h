@@ -31,16 +31,16 @@ extern "C" {
 #define FF13_ENTRY_VA        0x01013B3Cu
 
 /* ---- Guest 32-bit virtual address map inside the 4 GiB MEM window ---- */
-#define GUEST_STACK_BASE     0x10000000u  /* 32 slots x 4 MiB = 128 MiB */
-#define GUEST_STACK_SIZE     0x00400000u  /* 4 MiB per thread */
+#define GUEST_STACK_BASE     0x10000000u  /* 128 slots x 1 MiB = 128 MiB */
+#define GUEST_STACK_SIZE     0x00100000u  /* 1 MiB per thread */
 #define GUEST_STACK_GUARD    0x00010000u  /* 64 KiB uncommitted guard at bottom */
-#define GUEST_MAX_THREADS    32u
+#define GUEST_MAX_THREADS    128u
 
-#define GUEST_TEB_BASE       0x18000000u  /* 32 slots x 16 KiB = 512 KiB (TEB + static TLS) */
+#define GUEST_TEB_BASE       0x18000000u  /* 128 slots x 16 KiB = 2 MiB (TEB + static TLS) */
 #define GUEST_TEB_STRIDE     0x00004000u  /* 16 KiB per thread */
 
-#define GUEST_MISC_BASE      0x18100000u  /* 15 MiB bump arena for PEB/env/strings/COM */
-#define GUEST_MISC_SIZE      0x00F00000u
+#define GUEST_MISC_BASE      0x18200000u  /* 14 MiB bump arena for PEB/env/strings/COM */
+#define GUEST_MISC_SIZE      0x00E00000u
 
 #define GUEST_HEAP_BASE      0x20000000u  /* 1 GiB guest heap */
 #define GUEST_HEAP_END       0x60000000u
@@ -99,7 +99,14 @@ typedef struct {
     uint32_t firsthit_hi;
     int log_level;              /* 0=errors, 1=normal, 2=verbose imports */
     int trace_imports;
-    int stop_at_d3d9;           /* M2 exit gate: clean exit(0) upon Direct3DCreate9 */
+    int trace_d3d;              /* Log D3D9 / D3DX9 calls */
+    int stop_at_d3d9;           /* M2 exit gate: clean exit(0) upon Direct3DCreate9 #N (0=disabled) */
+    int max_presents;           /* Optional M3 validation gate: clean exit(0) after N Present() calls */
+    int timeout_sec;            /* Optional bring-up watchdog: dump state & exit after N seconds */
+    int dump_frame;             /* Optional: save backbuffer BMP at Present() #N to generated/runs/ */
+    int dump_frames[16];        /* Optional comma-separated frames to dump */
+    int dump_frame_count;
+    char script_keys[512];      /* Optional automated test input: "frame:dik:dur,..." */
 } RtConfig;
 
 extern RtConfig g_rt_cfg;
@@ -232,6 +239,13 @@ int      h_type(uint32_t h);
 int      h_close(uint32_t h);
 int      rt_host_path(const char *guest_path, char *out, size_t outsz);
 
+/* ---- Windowing bridge (user32.c -> d3d9_bridge / dinput8) ---- */
+void    *rt_user32_get_host_hwnd(uint32_t guest_hwnd);
+uint32_t rt_user32_get_main_guest_hwnd(void);
+void     rt_user32_get_client_size(uint32_t guest_hwnd, uint32_t *w, uint32_t *h);
+void     rt_user32_pump_host_messages(void);
+int      rt_user32_quit_requested(void);
+
 /* ---- Subsystem shim registration ---- */
 void rt_register_kernel32(void);
 void rt_register_user32(void);
@@ -241,8 +255,17 @@ void rt_register_misc_win32(void);
 void rt_register_ole(void);
 void rt_register_bink2(void);
 void rt_register_sgw(void);
-void rt_register_d3d9_boot(void);
-void rt_register_dinput8_stub(void);
+void rt_register_d3d9(void);
+void rt_register_d3dx9(void);
+void rt_register_dinput8(void);
+
+/* ---- COM / XAudio2 dispatch hook (ole.c -> xaudio2.c) ---- */
+int rt_xaudio2_cocreate(uint32_t rclsid_va, uint32_t riid_va, uint32_t ppv_va, uint32_t *out_hr);
+int rt_xaudio2_get_class_object(uint32_t rclsid_va, uint32_t riid_va, uint32_t ppv_va, uint32_t *out_hr);
+void rt_xaudio2_dump_stats(void);
+
+/* ---- D3D9 frame telemetry ---- */
+uint64_t rt_d3d9_get_present_count(void);
 
 /* ---- Dynamic module lookup hooks (sgw.dll, etc.) ---- */
 uint32_t rt_dynamic_get_proc(const char *dll_name, const char *proc_name);

@@ -10,6 +10,33 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 
 ---
 
+## [M3] — 2026-12-18
+
+### Added
+- Native Windows x64 Direct3D 9 32-to-64 COM bridge: [tools/build/gen_d3d9_bridge.py](tools/build/gen_d3d9_bridge.py), [runtime/graphics/d3d9_bridge.h](runtime/graphics/d3d9_bridge.h), [runtime/graphics/d3d9_bridge.cpp](runtime/graphics/d3d9_bridge.cpp), [runtime/graphics/d3d9_bridge_gen.cpp](runtime/graphics/d3d9_bridge_gen.cpp), and [runtime/graphics/d3d9_ifaces.h](runtime/graphics/d3d9_ifaces.h) covering **297 COM methods across 15 D3D9 interfaces** (including full forwarding of `StateBlock` and `Query` APIs), hand-marshalling for all 5 layout-divergent x86-vs-x64 D3D9 structs, automatic unwrapping of Crystal Tools's `0xB00BEED0` C++ COM proxies (`[proxy + 8]`), method usage telemetry, `--max-presents`, multi-frame `--dump-frame`, `--trace-d3d`, and `--timeout` watchdog.
+- Complete `d3dx9_43.dll` HLE ([runtime/graphics/d3dx9.cpp](runtime/graphics/d3dx9.cpp)) covering all 13 imports with exact `SysWOW64\d3dx9_43.dll` stdcall arg counts, portable SM3.0 `CTAB` shader constant table parser (`ID3DXConstantTable` with guest `GetBufferPointer`/`GetBufferSize`), and guest `pDevice->CreateTexture` vtable routing so Crystal Tools's `0xB00BEED0` texture proxy wrapper remains intact.
+- Portable XAudio2 2.7 COM HLE + software mixer ([runtime/com/xaudio2.c](runtime/com/xaudio2.c), hooked via [runtime/com/ole.c](runtime/com/ole.c) `CoGetClassObject`/`CoCreateInstance`) handling measured `CLSID_XAudio2_27`, `CLSID_AudioReverb`, and `CLSID_AudioVolumeMeter`, decoding MS-ADPCM and PCM8/16/24/32/F32 through submix/mastering voices to 48 kHz stereo 16-bit PCM via WinMM `waveOut`.
+- DirectInput8 HLE ([runtime/input/dinput8.c](runtime/input/dinput8.c)) implementing `DirectInput8Create`, `IDirectInput8A` (11 slots), and `IDirectInputDevice8A` (32 slots) backed by Win32 keyboard/mouse state, plus optional `--script-keys` automated bring-up input driver.
+- Host-native MSVC 9.0 static CRT overrides ([runtime/loader/crt_overrides.c](runtime/loader/crt_overrides.c), [config/ff13/overrides.json](config/ff13/overrides.json), `host_overrides` support in [tools/recomp/lift.py](tools/recomp/lift.py)) for `memset` (`0x0100DF80`), `memcpy` (`0x0100F9D0`), and `memmove` (`0x01010CE0`).
+
+### Changed
+- Upgraded [runtime/win32/user32.c](runtime/win32/user32.c) to real Win32 `HWND` creation (`FF13RecompHostWindow`), thread-safe guest message ring (`DispatchMessageA` -> guest `WndProc`), non-blocking cross-thread window updates, and real Win32 keyboard/cursor queries.
+- Upgraded [runtime/win32/winmm.c](runtime/win32/winmm.c) `timeSetEvent`/`timeKillEvent` to real high-resolution waitable timer threads (`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`).
+- Replaced per-call `VirtualQuery()` kernel syscalls in [runtime/loader/mem.c](runtime/loader/mem.c) `rt_mem_is_valid_ptr()` with a lock-free 128 KiB committed-page bitmap (**60x speedup**: ~950 ms/frame -> ~16 ms/frame / 60 FPS).
+- Raised `GUEST_MAX_THREADS` from `32` to `128` in [runtime/loader/rt.h](runtime/loader/rt.h) to accommodate Crystal Tools worker thread pools.
+- Upgraded [runtime/middleware/bink2.c](runtime/middleware/bink2.c) to a verified double-buffered 1-frame neutral-black YUV dummy handle (`TotalFrames=2`, `Frames=2`) so attract movies (`LMV`) and story FMVs (`OPN`) complete cleanly through Crystal Tools's movie state machine (`0x010081FE`, `0x01009180`, `0x0100A4B4`).
+
+### Fixed
+- [tools/recomp/lift.py](tools/recomp/lift.py): fixed upstream `Skyrim_Android` lifter bug where SSE2 `movsd [mem], xmm` (1,022 occurrences in `ffxiiiimg.exe`) and `cmpsd xmm, ...` were mis-dispatched to x86 string `lift_string()`. Added `sse2_movsd_load_store` regression test to [tools/verify/difftest.py](tools/verify/difftest.py).
+
+### Verified
+- Full re-lift (`61,928` functions, `0` user-mode traps) and Windows x64 build (`powershell -ExecutionPolicy Bypass -File tools/build/build_win.ps1`, `exit code 0`).
+- Hardware x86-32 difftest (`python tools/verify/difftest.py`): **`46/46 PASSED, 0 FAILED`** (`exit code 0`).
+- M2 regression gate (`ff13_host.exe --stop-at-d3d9`): exited cleanly at `Direct3DCreate9 #2` (`exit code 0`).
+- Live Windows x64 gameplay verification (`ff13_host.exe`, 1280x720, 3,400 frames, `exit code 0`): verified First `Present()` (Square Enix logo), interactive Title Screen, `Settings` / `Keyboard Settings`, `New Game` (`Normal Mode`), Chapter 1 Hanging Edge real-time 3D cutscene (Lightning, Sazh, Purge Train, Manasvin Warmech), and **live interactive 3D Manasvin Warmech battle** (ATB gauge, `Auto-battle`/`Abilities`/`Items` HUD, 978 pixel shaders, 594 vertex shaders, 412 textures, 7 cube textures, 350,646 `DrawIndexedPrimitive` calls, 40 unique `IDirect3DDevice9` methods), XAudio2 2.7 audio mixing (`submits=1824`, `nonzero_passes=5284/7724`, `max_peak=32767/32767`), and save directory isolation (`SHGetFolderPathA(0x001C)` -> `generated/data/saves`).
+
+---
+
 ## [M2] — 2026-12-17
 
 ### Added

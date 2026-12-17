@@ -90,6 +90,7 @@ SYNTHETIC_TESTS: list[tuple[str, bytes, int]] = [
     ("sse2_psubusw_reg", bytes.fromhex("66 0F D9 C1 C3"), FLAG_NONE),                     # psubusw xmm0, xmm1; ret
     ("sse2_psubusw_mem", bytes.fromhex("66 0F D9 06 C3"), FLAG_NONE),                     # psubusw xmm0, [esi]; ret
     ("sse2_movmskpd", bytes.fromhex("66 0F 50 C0 66 0F 50 CB C3"), FLAG_NONE),            # movmskpd eax,xmm0; movmskpd ecx,xmm3; ret
+    ("sse2_movsd_load_store", bytes.fromhex("F2 0F 10 06 F2 0F 11 46 20 C3"), FLAG_NONE), # movsd xmm0,[esi]; movsd [esi+32],xmm0; ret
     # --- SSE2 core packed int & double ---
     ("sse2_double_arith", bytes.fromhex("F2 0F 58 C1 F2 0F 59 C2 66 0F 58 D3 66 0F 59 DC C3"), FLAG_NONE),  # addsd/mulsd/addpd/mulpd
     ("sse2_int_packed", bytes.fromhex("66 0F FE C1 66 0F FA C2 66 0F 76 C3 66 0F 70 C0 1B C3"), FLAG_NONE), # paddd/psubd/pcmpeqd/pshufd
@@ -385,6 +386,17 @@ def build_and_run_dut64(work: Path, cases: list[tuple[str, bytes, int]], inp: di
     sky_lift.HOST_OVERRIDES = {}
 
     class FF13DiffLifter(sky_lift.Lifter):
+        def lift_string(self, i):
+            ops = i.operands
+            if i.mnemonic == "movsd" and len(ops) == 2 and any(
+                op.type == cs_x86.X86_OP_REG and cs_x86.X86_REG_XMM0 <= op.reg <= cs_x86.X86_REG_XMM7
+                for op in ops
+            ):
+                return self.lift_sse(i)
+            if i.mnemonic == "cmpsd" and len(ops) == 3 and ops[0].type == cs_x86.X86_OP_REG:
+                return self.lift_sse(i)
+            return super().lift_string(i)
+
         def lift_sse(self, i):
             mn = i.mnemonic
             ops = i.operands

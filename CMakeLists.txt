@@ -73,6 +73,7 @@ set(FF13_RUNTIME_SOURCES
     runtime/loader/mem.c
     runtime/loader/dispatch.c
     runtime/loader/loader.c
+    runtime/loader/crt_overrides.c
     runtime/loader/main.c
     runtime/win32/kernel32.c
     runtime/win32/user32.c
@@ -80,10 +81,13 @@ set(FF13_RUNTIME_SOURCES
     runtime/win32/winmm.c
     runtime/win32/misc_win32.c
     runtime/com/ole.c
+    runtime/com/xaudio2.c
     runtime/middleware/bink2.c
     runtime/middleware/sgw.c
-    runtime/graphics/d3d9_boot.c
-    runtime/input/dinput8_stub.c
+    runtime/graphics/d3d9_bridge.cpp
+    runtime/graphics/d3d9_bridge_gen.cpp
+    runtime/graphics/d3dx9.cpp
+    runtime/input/dinput8.c
 )
 
 if(WIN32)
@@ -123,6 +127,7 @@ if(WIN32)
     target_link_libraries(ff13_host PRIVATE
         ff13_runtime
         ff13_lifted
+        d3d9
         dbghelp
         winmm
         user32

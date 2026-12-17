@@ -103,4 +103,29 @@ void rt_diag_install_crash_handler(void) {
     AddVectoredExceptionHandler(1, ff13_veh_handler);
 }
 
+typedef struct {
+    GuestThread *gt;
+    int sec;
+} WatchdogArgs;
+
+static DWORD WINAPI watchdog_thread_proc(LPVOID p) {
+    WatchdogArgs *wa = (WatchdogArgs *)p;
+    Sleep((DWORD)(wa->sec * 1000));
+    rt_log("[watchdog] Timeout %ds reached; dumping main thread state and exiting.", wa->sec);
+    rt_diag_dump_state(wa->gt, "watchdog timeout", 0u, 0);
+    extern void d3d9_dump_usage_summary(void);
+    d3d9_dump_usage_summary();
+    ExitProcess(124);
+    return 0;
+}
+
+void rt_start_watchdog_win(GuestThread *gt, int sec) {
+    WatchdogArgs *wa = (WatchdogArgs *)malloc(sizeof(WatchdogArgs));
+    if (!wa) return;
+    wa->gt = gt;
+    wa->sec = sec;
+    HANDLE h = CreateThread(NULL, 0, watchdog_thread_proc, wa, 0, NULL);
+    if (h) CloseHandle(h);
+}
+
 #endif /* _WIN32 */
