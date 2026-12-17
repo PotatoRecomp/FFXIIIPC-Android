@@ -1,0 +1,319 @@
+# ROADMAP & MAPPING — Final Fantasy XIII Static Recompilation (`ff13-recomp`)
+
+> **Dokumen Tracking Bersama (User & Agent)**  
+> **Target Binary:** `D:\[[ Game Instal ]]\Final Fantasy XIII\white_data\prog\win\bin\ffxiiiimg.exe`  
+> **SHA-256:** `0E48F3F374A28958493BE97A77A76764E33854F92714FE7CFBB01E12D606EB75`  
+> **Arsitektur:** `PE32` (`x86` 32-bit), MSVC 9.0 (CRT static), Fixed `ImageBase = 0x00400000`, `EntryRVA = 0x00C13B3C` (`VA 0x01013B3C`), `BaseReloc = 0`, `TLS = []`  
+> **Terakhir Diperbarui:** `2026-12-17`
+
+---
+
+## Cara Pakai & Konvensi Status
+
+Gunakan legenda yang sama di seluruh dokumen ini agar progres selalu jujur antara analisis, build, tes terisolasi, dan verifikasi di game nyata:
+
+- `[x]` **Selesai & Terverifikasi** (sertakan bukti: file, exit code, atau hasil observasi)
+- `[~]` **Sedang Dikerjakan**
+- `[ ]` **Belum Dikerjakan**
+- `[!]` **Blocked / Butuh Keputusan atau Data Runtime**
+- `UNKNOWN` **Belum Diukur** (dilarang menebak; wajib diukur pada binary/runtime nyata)
+
+---
+
+## 1. Dashboard Milestone Global
+
+| ID | Milestone | Status | Fokus Utama | Exit Gate (Syarat Lulus) | Verifikasi Saat Ini |
+|---|---|:-:|---|---|---|
+| **M0** | Binary Census & Workspace Setup | `[x]` | Audit PE, ISA, import, shader, toolchain, migrasi workspace | `ff13-census.md`, `HANDOFF.md`, dan `refs/` siap dipakai | Verified statis (read-only, exit code `0`) |
+| **M1** | Function Discovery, Lifter & Difftest | `[ ]` | Pilih lifter `CPU *c`, panen semua fungsi/jump table/vtable, lift ke C, difftest | 0 unsupported opcode di jalur utama; difftest GPR/flags/SSE1/x87 lulus | Belum dimulai |
+| **M2** | Host Validation Build (Windows) | `[ ]` | Kompilasi C hasil lift + runtime Win32 minimal + diagnostics | Lolos CRT init, baca `white_data`, mencapai `Direct3DCreate9` tanpa unresolved `ICALL` | Belum dimulai |
+| **M3** | Host Full Bring-Up (`Present()` → Gameplay) | `[ ]` | Bridge D3D9 native Windows + `d3dx9_43` + XAudio2 + DInput8 | First `Present()`, Title Screen interaktif, masuk gameplay 3D + audio stabil di PC | Belum dimulai |
+| **M4** | Android ARM64 Bring-Up (NDK + DXVK) | `[ ]` | Cross-compile `arm64-v8a` + DXVK-Native Vulkan + SDL2/AAudio/Gamepad | APK terpasang via `adb`, First `Present()` & gameplay berjalan di perangkat Android | Belum dimulai |
+| **M5** | Profiling, Optimasi & Bink2 Video | `[ ]` | `simpleperf`/`Perfetto`, hot-function NEON, quirk FF13Fix, decoder `.wmp` | Frame pacing stabil (≤ 59.94 FPS cutscene-safe), bottleneck utama terukur & beres, video Bink2 jalan | Belum dimulai |
+
+---
+
+## 2. Peta Arsitektur & Pipeline Porting
+
+```mermaid
+flowchart LR
+    A["ffxiiiimg.exe (PE32 x86-32, 34.99 MB)"] --> B["M1: Function Discovery (E8/E9, Jump Tables, VTables)"]
+    B --> C["M1: Static Lifter -> C (CPU *c, Reentrant)"]
+    C --> D["Lifted C Chunks + Dispatch Table + IAT Shims"]
+    D --> E["Runtime HLE (Win32 / COM / DInput8 / XAudio2 / Bink2)"]
+    E --> F["D3D9 + D3DX9_43 Bridge"]
+    F --> G["M2/M3 Host: Windows Native D3D9 (Validasi 1:1)"]
+    F --> H["M4/M5 Target: Android ARM64 + DXVK-Native (Vulkan)"]
+```
+
+### 2.1 Rencana Struktur Folder Proyek (`D:\Data\Vscode\ff13-recomp\`)
+
+Folder yang sudah ada ditandai `(ada)`; sisanya dibuat bertahap mulai **M1**:
+
+```text
+D:\Data\Vscode\ff13-recomp\
+├── AGENTS.md                  (ada) Aturan kerja & verifikasi
+├── HANDOFF.md                 (ada) Ringkasan status antar sesi
+├── ROADMAP.md                 (ada) Dokumen planning & tracking ini
+├── docs/                      (ada) ff13-census.md, starting-playbook.md, base-comparison.md, performance-analysis.md
+├── refs/                      (ada) pcrecomp/, Skyrim_Android/, mafia2-re/, nfsmwpc-recompiled/
+├── config/                    (M1)  ff13_config.json (SHA-256 binary, ImageBase, entry, manual overrides, jump tables, vtable seeds)
+├── tools/                     (M1)  Wrapper script discovery, lifter, difftest, d3d9 bridge generator khusus FF13
+├── generated/                 (M1)  Output C chunks, dispatch table, forward decls, IAT table (di-ignore jika git aktif)
+├── runtime/                   (M2)  Host/Android runtime C/C++:
+│   ├── cpu/                         CPU state struct, flags, x87, SSE1/SSE2, simulated TIB (FS:[0])
+│   ├── loader/                      PE image mapper, stack, thread/TIB manager, VEH/signal crash & ICALL trace
+│   ├── win32/                       KERNEL32, USER32, GDI32, WINMM, ADVAPI32, VERSION, SHELL32, IMM32, WS2_32
+│   ├── com/                         ole32, OLEAUT32, XAudio2 HLE
+│   ├── graphics/                    d3d9_bridge (Host D3D9 / Android DXVK-Native) + d3dx9_43 HLE
+│   ├── input/                       DirectInput8 + keyboard/mouse -> SDL2 / Android Gamepad / Touch
+│   └── middleware/                  bink2w32 (stub M2/M3 -> FFmpeg M5) + sgw.dll offline stub
+├── android/                   (M4)  Gradle/NDK CMake project, JNI/SDL2 glue, DXVK-Native build, libadrenotools
+├── CMakeLists.txt             (M2)  Build Host Windows (Ninja + MSVC/Clang-CL) & cross-compile switch
+└── build/                     (M2)  Output build lokal (Host & Android)
+```
+
+---
+
+## 3. Decision Log (Keputusan Arsitektur Kunci)
+
+| ID | Topik | Status | Pilihan / Opsi | Alasan & Catatan Fakta |
+|---|---|---|---|---|
+| **D1** | Model Lifter x86-32 → C | `[OPEN - M1.1]` | **Wajib model `CPU *c` (reentrant):** pilih antara `refs/pcrecomp/tools/lift/lift32_cpu.py` (+ `lift32_sse.py`) **atau** `refs/Skyrim_Android/tools/lift.py` | **Dilarang** pakai `pcrecomp/tools/lift/lift32.py` (global register `g_eax` tidak thread-safe). `ffxiiiimg.exe` memakai `CreateThread`, `TlsAlloc`, `EnterCriticalSection`, `Interlocked*`, dan `timeSetEvent`. `Skyrim_Android/tools/lift.py` menyimpan register ke local C (sangat ramah optimizer Clang ARM64) dan sudah menyatu dengan `discover.py` + `d3d9_bridge` + `xaudio2.c`; `pcrecomp/lift32_cpu.py` punya model `FS_RD*`/`FS_WR*` eksplisit. Putuskan di **M1.1** setelah uji keduanya pada fungsi nyata FF13. |
+| **D2** | Model Memori Guest (32-bit VA di Host 64-bit) | `[DECIDED]` | Base-offset `g_mem_base` (alokasi window 4 GB / reservasi VA contiguous) dengan terjemahan `MEM32(va)` | Menjamin kode yang sama jalan di Windows x64 (Host M2/M3) dan Android ARM64 (M4/M5) tanpa bergantung pada peta alamat rendah OS. |
+| **D3** | Strategi Grafis M2/M3 vs M4 | `[DECIDED]` | **M2/M3:** bridge ke native Windows `d3d9.dll` dulu → **M4:** ganti backend ke **DXVK-Native (D3D9 → Vulkan)** | Memisahkan bug lifter/HLE dari bug driver Vulkan/DXVK. Debug di PC Windows jauh lebih cepat. |
+| **D4** | Penanganan Video Bink2 (`.wmp`, 20.36 GB) | `[DECIDED]` | **M2/M3/M4 awal:** Stub `bink2w32.dll` (22 fungsi, skip bersih) → **M5:** FFmpeg `libavcodec` Bink2 | Memotong waktu ke *first playable* dan menghemat ~20 GB saat iterasi awal deploy ke Android. |
+| **D5** | Binary & Proxy yang Dipakai | `[DECIDED]` | Target **hanya** `ffxiiiimg.exe` (SHA-256 terverifikasi). Abaikan `untouched.exe` (SteamStub `.bind`) dan `d3d9.dll` (FF13Fix) | Quirk dari `FF13Fix.ini` (frame pacer 59.94 FPS & dynamic UI VB discard) dijadikan referensi desain di M3/M5, bukan di-recompile. |
+
+---
+
+## 4. Peta Lengkap Permukaan HLE (15 Static DLL / 271 Fungsi + 2 Dynamic DLL)
+
+Semua jumlah dan nama fungsi di bawah **diukur langsung** dari Import Directory `ffxiiiimg.exe` (0 delay-load DLL, CRT linked statis).
+
+### 4.1 Ringkasan Modul HLE
+
+| DLL | Jml Fn | Target Fase | Referensi Lokal Utama | Strategi Implementasi | Status |
+|---|---:|:-:|---|---|:-:|
+| `KERNEL32.dll` | 135 | **M2** | `refs/pcrecomp/runtime/win32hle/kernel32*.c`, `refs/Skyrim_Android/runtime/` | HLE penuh: memory, file I/O, threading, sync, TLS, locale, dynamic load, SEH | `[ ]` |
+| `USER32.dll` | 52 | **M2 / M3** | `refs/pcrecomp/runtime/win32hle/user32.c`, `refs/Skyrim_Android/runtime/user32.c` | Window/message loop minimal di M2; display settings, input, clipboard, cursor di M3 | `[ ]` |
+| `bink2w32.dll` | 22 | **M2 (stub) → M5** | `refs/pcrecomp/runtime/win32hle/bink.c`, `refs/mafia2-re/src/native/bink.cpp` | Stub skip video bersih di M2–M4; decoder FFmpeg Bink2 + audio sync di M5 | `[ ]` |
+| `d3dx9_43.dll` | 13 | **M3** | `refs/Skyrim_Android/runtime/d3d9_bridge.cpp`, `refs/nfsmwpc-recompiled/` | HLE 13 utilitas texture/surface/volume/shader constant table (cek mana yang terpanggil dulu) | `[ ]` |
+| `WS2_32.dll` | 11 | **M2 (stub)** | `refs/pcrecomp/runtime/win32hle/wsock32.c` | 11 fungsi via ordinal (`#2,3,4,8,9,11,16,19,21,23,115`) — stub offline bersih | `[ ]` |
+| `GDI32.dll` | 10 | **M2 / M3** | `refs/pcrecomp/runtime/win32hle/gdi32.c` | Font/pen/text/stock object stub atau minimal (umumnya hanya debug/error UI) | `[ ]` |
+| `WINMM.dll` | 6 | **M2 / M3** | `refs/pcrecomp/runtime/win32hle/winmm.c` | `timeGetTime`, `timeBeginPeriod`/`EndPeriod`, `timeGetDevCaps`, `timeSetEvent`/`KillEvent` (callback thread!) | `[ ]` |
+| `ole32.dll` | 6 | **M3** | `refs/pcrecomp/runtime/win32hle/ole32.c`, `refs/Skyrim_Android/runtime/xaudio2.c` | `CoInitialize*`/`CoUninitialize`/`CoCreateInstance` → dispatch COM ke XAudio2 HLE | `[ ]` |
+| `OLEAUT32.dll` | 5 | **M2 (stub)** | `refs/pcrecomp/runtime/win32hle/ole32.c` | 5 fungsi via ordinal (`#2,6,8,9,12` — umumnya `SysAllocString`/`SysFreeString`/`Variant*`, konfirmasi di M2) | `[ ]` |
+| `d3d9.dll` | 3 | **M2 (hook) → M3** | `refs/Skyrim_Android/tools/gen_d3d9_bridge.py`, `refs/Skyrim_Android/runtime/d3d9_bridge.cpp`, `refs/mafia2-re/src/native/d3d9.cpp` | `Direct3DCreate9` + COM vtable bridge (IDirect3D9, Device9, Resources, Shaders); `D3DPERF_*` no-op | `[ ]` |
+| `VERSION.dll` | 3 | **M2 (stub)** | `refs/pcrecomp/runtime/win32hle/` | `GetFileVersionInfoSizeA`, `GetFileVersionInfoA`, `VerQueryValueA` | `[ ]` |
+| `SHELL32.dll` | 2 | **M2** | `refs/pcrecomp/runtime/win32hle/` | `SHGetFolderPathA` (arah ke folder save lokal/Android), `DragAcceptFiles` (no-op) | `[ ]` |
+| `ADVAPI32.dll` | 1 | **M2** | `refs/pcrecomp/runtime/win32hle/advapi32.c` | `GetUserNameA` (kembalikan nama user konstan) | `[ ]` |
+| `IMM32.dll` | 1 | **M2 (stub)** | — | `ImmAssociateContext` (return `0` / no-op) | `[ ]` |
+| `DINPUT8.dll` | 1 | **M3** | `refs/Skyrim_Android/runtime/dinput.c`, `refs/pcrecomp/runtime/win32hle/dinput.c` | `DirectInput8Create` + COM `IDirectInput8A` / `IDirectInputDevice8A` → SDL2/Android Gamepad | `[ ]` |
+| `sgw.dll` *(dyn)* | 1 | **M2 (stub)** | — | Diload lewat `LoadLibraryA`; 1 export `white_steam_init` → stub sukses offline | `[ ]` |
+| `XAudio2_0.dll` *(dyn)* | COM | **M3** | `refs/Skyrim_Android/runtime/xaudio2.c`, `refs/nfsmwpc-recompiled/` | Dibuat via `CoCreateInstance` / `LoadLibraryA` → XAudio2 HLE (Host audio → Android AAudio/SDL2) | `[ ]` |
+
+---
+
+### 4.2 Checklist Detail Fungsi Kritis per Subsistem
+
+#### A. Grafis (`d3d9.dll` — 3 fn & `d3dx9_43.dll` — 13 fn)
+- [ ] `d3d9.dll`: `Direct3DCreate9` (COM bridge `IDirect3D9` + `IDirect3DDevice9` + textures/surfaces/buffers/shaders/stateblocks)
+- [ ] `d3d9.dll`: `D3DPERF_BeginEvent`, `D3DPERF_EndEvent` (no-op return `0`)
+- [ ] `d3dx9_43.dll` — Texture & Surface Creation/Copy:
+  - [ ] `D3DXCreateTexture`
+  - [ ] `D3DXCreateVolumeTexture`
+  - [ ] `D3DXCreateCubeTexture`
+  - [ ] `D3DXCreateTextureFromFileInMemoryEx`
+  - [ ] `D3DXLoadSurfaceFromMemory`
+  - [ ] `D3DXLoadSurfaceFromSurface`
+  - [ ] `D3DXLoadVolumeFromMemory`
+  - [ ] `D3DXSaveSurfaceToFileInMemory`
+- [ ] `d3dx9_43.dll` — Shader & Constant Table:
+  - [ ] `D3DXGetVertexShaderProfile` (return `"vs_3_0"`)
+  - [ ] `D3DXGetPixelShaderProfile` (return `"ps_3_0"`)
+  - [ ] `D3DXGetShaderConstantTable` (parser bytecode SM3.0 CTAB — krusial untuk 124 `vs_3_0` + 180 `ps_3_0`!)
+  - [ ] `D3DXCompileShader`
+  - [ ] `D3DXCompileShaderFromFileA`
+
+#### B. Video Bink2 (`bink2w32.dll` — 22 fn)
+- [ ] **Fase Stub (M2/M3):** Semua 22 fungsi terhubung ke shim aman (video langsung selesai / tidak hang):
+  - Core lifecycle: `_BinkOpen@8`, `_BinkClose@4`, `_BinkNextFrame@4`, `_BinkWait@4`, `_BinkShouldSkip@4`, `_BinkPause@8`, `_BinkGetRealtime@12`
+  - Async & Frame Buffers: `_BinkStartAsyncThread@8`, `_BinkRequestStopAsyncThread@4`, `_BinkWaitStopAsyncThread@4`, `_BinkDoFrameAsync@12`, `_BinkDoFrameAsyncWait@8`, `_BinkGetFrameBuffersInfo@8`, `_BinkRegisterFrameBuffers@8`
+  - Audio & I/O & Memory: `_BinkOpenXAudio2@4`, `_BinkSetSoundSystem@8`, `_BinkSetSoundTrack@8`, `_BinkSetSpeakerVolumes@20`, `_BinkSetIO@4`, `_BinkSetIOSize@4`, `_BinkSetMemory@8`, `_RADTimerRead@0`
+- [ ] **Fase Playback Nyata (M5):** Sambungkan ke FFmpeg `libavcodec` (Bink2 `.wmp`) + upload YUV/YUVA ke D3D9/DXVK + kirim PCM ke XAudio2 HLE.
+
+#### C. Audio & COM (`ole32.dll` — 6 fn, `OLEAUT32.dll` — 5 ordinal, `XAudio2_0.dll`)
+- [ ] `ole32.dll`: `CoInitialize`, `CoInitializeEx`, `CoUninitialize`, `CoCreateInstance`, `CoGetClassObject`, `CoSetProxyBlanket`
+- [ ] `OLEAUT32.dll`: Resolve & verifikasi arti ordinal `#2`, `#6`, `#8`, `#9`, `#12` pada Windows SDK / import table (M2)
+- [ ] `XAudio2`: Identifikasi CLSID/IID nyata saat `CoCreateInstance` dipanggil → implementasi `IXAudio2`, `IXAudio2MasteringVoice`, `IXAudio2SourceVoice` (XMA/PCM/ADPCM cek format `.sdat`!)
+
+#### D. Input (`DINPUT8.dll` — 1 fn + `USER32` input)
+- [ ] `DINPUT8.dll`: `DirectInput8Create` → COM `IDirectInput8A` (`EnumDevices`, `CreateDevice`) + `IDirectInputDevice8A` (`SetDataFormat`, `SetCooperativeLevel`, `Acquire`, `Poll`, `GetDeviceState`, `GetDeviceData`)
+- [ ] `USER32.dll` input: `GetAsyncKeyState`, `GetCursorPos`, `SetCursorPos`, `ScreenToClient`, `ShowCursor`, `ClipCursor`, `SetCapture`, `PeekMessageA`/`TranslateMessage`/`DispatchMessageA`
+
+#### E. Win32 Core (`KERNEL32` — 135 fn, `USER32` — 52 fn, `WINMM` — 6 fn, `GDI32` — 10 fn, `WS2_32` — 11 ordinal, dll.)
+- [ ] **CRT & Process/Module (M2):** `GetCommandLineA`, `GetStartupInfoA`, `GetEnvironmentStrings*`/`FreeEnvironmentStrings*`, `SetEnvironmentVariableA`, `GetModuleHandleA/W`, `GetModuleFileNameA/W`, `LoadLibraryA/W`, `GetProcAddress`, `FreeLibrary`, `ExitProcess`, `TerminateProcess`, `GetCurrentProcess`, `GetCurrentProcessId`, `GetProcessAffinityMask`, `SetHandleCount`, `GetStdHandle`, `SetStdHandle`, `GetFileType`, `GetConsole*`, `WriteConsoleA/W`, `OutputDebugStringA`, `IsDebuggerPresent`, `GetSystemDirectoryA`
+- [ ] **Memory & Heap (M2):** `VirtualAlloc`, `VirtualFree`, `HeapCreate`, `GetProcessHeap`, `HeapAlloc`, `HeapReAlloc`, `HeapFree`, `HeapSize`, `LocalAlloc`, `LocalFree`, `GlobalLock`, `GlobalUnlock`, `GlobalMemoryStatus`, `GlobalMemoryStatusEx`, `IsBadReadPtr`
+- [ ] **File I/O & Memory-Mapped Files (M2):** `CreateFileA`, `ReadFile`, `WriteFile`, `SetFilePointer`, `SetFilePointerEx`, `SetEndOfFile`, `FlushFileBuffers`, `CloseHandle`, `DeleteFileA`, `CreateDirectoryA`, `GetFileAttributesA`, `GetFullPathNameA`, `GetCurrentDirectoryA`, `SetCurrentDirectoryA`, `FindFirstFileA`, `FindNextFileA`, `FindClose`, `GetFileTime`, `FileTimeToLocalFileTime`, `FileTimeToSystemTime`, `GetDiskFreeSpaceExA`, `GetDriveTypeA`, `CreateFileMappingA`, `MapViewOfFile`, `UnmapViewOfFile`
+- [ ] **Threading, Sync & TLS (M2):** `CreateThread`, `ExitThread`, `OpenThread`, `GetCurrentThread`, `GetCurrentThreadId`, `SetThreadPriority`, `GetThreadPriority`, `SetThreadIdealProcessor`, `Sleep`, `SleepEx`, `InitializeCriticalSection`, `InitializeCriticalSectionAndSpinCount`, `EnterCriticalSection`, `TryEnterCriticalSection`, `LeaveCriticalSection`, `DeleteCriticalSection`, `CreateMutexA`, `ReleaseMutex`, `CreateSemaphoreA`, `ReleaseSemaphore`, `CreateEventA`, `SetEvent`, `ResetEvent`, `WaitForSingleObject`, `InterlockedIncrement`, `InterlockedDecrement`, `InterlockedExchange`, `InterlockedExchangeAdd`, `InterlockedCompareExchange`, `TlsAlloc`, `TlsGetValue`, `TlsSetValue`, `TlsFree`
+- [ ] **Time & Multimedia Timer (M2/M3):** `QueryPerformanceCounter`, `QueryPerformanceFrequency`, `GetTickCount`, `GetSystemTimeAsFileTime`, `GetTimeZoneInformation`, `WINMM`: `timeGetTime`, `timeBeginPeriod`, `timeEndPeriod`, `timeGetDevCaps`, `timeSetEvent`, `timeKillEvent`
+- [ ] **SEH & Exception (M2):** `RaiseException`, `RtlUnwind`, `SetUnhandledExceptionFilter`, `UnhandledExceptionFilter`, `GetLastError`, `SetLastError`
+- [ ] **Locale & Strings (M2):** `MultiByteToWideChar`, `WideCharToMultiByte`, `LCMapStringA/W`, `CompareStringA/W`, `GetStringTypeA/W`, `GetLocaleInfoA/W`, `EnumSystemLocalesA`, `GetUserDefaultLCID`, `IsValidLocale`, `IsValidCodePage`, `GetACP`, `GetOEMCP`, `GetCPInfo`, `lstrcpyA`, `lstrcatA`
+- [ ] **Windowing & Display (`USER32`, M2/M3):** `RegisterClassExA`, `CreateWindowExA`, `DestroyWindow`, `DefWindowProcA`, `ShowWindow`, `UpdateWindow`, `IsWindow`, `IsWindowVisible`, `IsIconic`, `GetClientRect`, `GetWindowRect`, `AdjustWindowRectEx`, `SetRect`, `SetWindowPos`, `GetWindowPlacement`, `SetWindowPlacement`, `GetWindowLongA`, `SetWindowLongA`, `SetClassLongA`, `SetWindowTextA`, `GetParent`, `EnumWindows`, `EnumDisplaySettingsA`, `EnumDisplayDevicesA`, `ChangeDisplaySettingsExA`, `MonitorFromWindow`, `GetMonitorInfoA`, `InvalidateRect`, `LoadIconA`, `LoadCursorA`, `PostMessageA`, `SendMessageA`, `PostQuitMessage`, `WaitMessage`, `GetGUIThreadInfo`, `MessageBoxA`, `MessageBoxW`, `wsprintfA`, clipboard (`IsClipboardFormatAvailable`, `OpenClipboard`, `GetClipboardData`, `CloseClipboard`)
+- [ ] **Lainnya (`GDI32`, `WS2_32`, `VERSION`, `SHELL32`, `ADVAPI32`, `IMM32`, `sgw.dll`):**
+  - [ ] `GDI32` (10 fn): `CreatePen`, `CreateFontIndirectA`, `SelectObject`, `DeleteObject`, `GetStockObject`, `MoveToEx`, `LineTo`, `Ellipse`, `TextOutA`, `GetTextExtentPoint32A`
+  - [ ] `WS2_32` (11 ordinal `#2,3,4,8,9,11,16,19,21,23,115`): resolve nama ordinal & buat offline stub
+  - [ ] `VERSION` (3 fn), `SHELL32` (2 fn), `ADVAPI32` (1 fn), `IMM32` (1 fn), `sgw.dll` (`white_steam_init`)
+
+---
+
+## 5. Checklist Eksekusi Detail per Milestone
+
+### M0 — Binary Census & Workspace Setup `[x] SELESAI`
+- [x] **M0.1** Audit PE penuh terhadap 14 binary di folder instalasi FF13 (`ffxiiiimg.exe` terkonfirmasi bersih unpacked, SHA-256 tercatat).
+- [x] **M0.2** Scan `.text` (12.57 MB), `.rdata` (22.04 MB, 124 `vs_3_0` + 180 `ps_3_0` + 3 `ps_2_0`), sampling Capstone 253,035 instruksi (0 AVX, 0 RTTI, 5 SEH, SSE1 8.53%, x87 1.12%, SSE2 0.41%, MMX 0.02%).
+- [x] **M0.3** Dump lengkap 15 static DLL (271 fungsi), 0 delay-load DLL, CLI flags di `.rdata`, dan catatan quirk `FF13Fix.ini`.
+- [x] **M0.4** Migrasi bersih ke `D:\Data\Vscode\ff13-recomp`, salin 4 repo referensi (`pcrecomp`, `Skyrim_Android`, `mafia2-re`, `nfsmwpc-recompiled`), dan verifikasi toolchain lokal (VS 2022/18, CMake, Ninja, Python 3.14 + Capstone, Android SDK/NDK/ADB).
+
+---
+
+### M1 — Function Discovery, Lifter Evaluation & Differential Testing `[ ] BELUM`
+- [ ] **M1.1 Evaluasi & Pilih Lifter (`D1`):**
+  - Inspect dukungan SSE1/SSE2/x87/MMX/CPUID/RDTSC/FS:[0] pada `refs/pcrecomp/tools/lift/lift32_cpu.py` (+ `lift32_sse.py`) vs `refs/Skyrim_Android/tools/lift.py`.
+  - Buat keputusan final `D1` dan catat di tabel Decision Log.
+- [ ] **M1.2 PE Metadata & Config (`config/ff13_config.json`):**
+  - Jalankan `refs/pcrecomp/tools/pe/pe_analyze.py` pada `ffxiiiimg.exe` → simpan output metadata terverifikasi (ImageBase, sections, IAT RVA→DLL!Func, entry point, SHA-256).
+- [ ] **M1.3 Full Function Discovery (Bukan `E8` Saja):**
+  - Seed dari entry point (`0x01013B3C`), seluruh direct `call` (`E8`), **tail-call `jmp` (`E9`)**, prologue patterns, **jump tables**, dan **data/vtable pointers** di `.rdata`/`.data` (termasuk adjustor thunks 8-byte `sub ecx, [ecx-4]; jmp target` dengan bound ketat).
+  - Catat hasil terukur: total fungsi, total jump tables, total vtable slots, dan persentase cakupan `.text`.
+- [ ] **M1.4 Audit Cakupan Opcode pada Seluruh `.text`:**
+  - Scan seluruh fungsi hasil discovery untuk daftar lengkap mnemonic unik yang dipakai `ffxiiiimg.exe`.
+  - Pastikan setiap mnemonic (khususnya SSE1, x87, SSE2, MMX, `LOCK`/atomic, `CPUID`, `RDTSC`, `FS:[0]`) didukung lifter — target **`0` unsupported/unimplemented trap** di jalur kode nyata.
+- [ ] **M1.5 Generate Lifted C + Dispatch Table + IAT Stubs:**
+  - Lift seluruh fungsi ke chunk C (`generated/`, mis. 64–100 file agar parallel build cepat).
+  - Generate dispatch table terurut berdasarkan VA guest (binary search / direct table) dan tabel thunk IAT untuk 271 static imports.
+- [ ] **M1.6 Differential Testing (Terisolasi, Tanpa Game):**
+  - Jalankan `difftest` (Unicorn atau native x86 oracle) + `cpu_selftest` / `flags_selftest` / `sse_selftest` / `mmx_selftest` pada sampel fungsi leaf & instruksi kritis FF13 (terutama flags, `shufps`/`movss`/`mulps`/`rcpss`/`rsqrtss`, x87 convert, bitops).
+  - **Exit Gate M1:** Semua chunk C lolos syntax/compile test awal dan 0 mismatch tak terjelaskan di difftest.
+
+---
+
+### M2 — Host Validation Build (Windows PC: Boot → CRT → File I/O → `Direct3DCreate9`) `[ ] BELUM`
+- [ ] **M2.1 Scaffold Build System (`CMakeLists.txt`):**
+  - Setup CMake + Ninja + MSVC / Clang-CL (`x64` Host, C++20/C11, warning suppression khusus `generated/`, stack besar 8 MB).
+- [ ] **M2.2 Guest Memory, Image Loader & Thread/TIB Runtime:**
+  - Map seluruh section `ffxiiiimg.exe` (`.text`, `.rdata`, `.data`, `.bss`, `.rsrc`) ke ruang memori guest (`0x00400000` + `g_mem_base`), validasi SHA-256 file saat start.
+  - Setup stack guest per thread + simulated TIB (`FS:[0]` SEH chain, `FS:[0x18]` self, `FS:[0x24]` TID, `FS:[0x2C]`/`TLS` array).
+- [ ] **M2.3 Bring-Up Diagnostics (Wajib dari Hari Pertama):**
+  - VEH crash handler (dump guest EIP, 8 GPR, flags, guest stack trace, host stack).
+  - ICALL ring buffer (32–64 entri terakhir) + log eksplisit setiap unresolved VA.
+  - Unconditional logging untuk setiap `CreateFileA` / `FindFirstFileA` yang gagal.
+  - Flag debug seperti `--firsthit` / `--calltrace` (referensi `pcrecomp/runtime/recomp32/recomp_trace.c`).
+- [ ] **M2.4 Win32 Core HLE (Fase Boot):**
+  - Implementasi subset `KERNEL32` (memory, heap, file I/O, threading/TLS/sync, locale, dynamic load `LoadLibrary`/`GetProcAddress`), `USER32` dasar, `ADVAPI32`, `VERSION`, `SHELL32`, `IMM32`, `WINMM` timer dasar.
+- [ ] **M2.5 Stub Middleware Awal:**
+  - `sgw.dll` (`white_steam_init` → sukses offline), `bink2w32.dll` (22 fungsi stub), `WS2_32.dll` (11 ordinal stub), `OLEAUT32.dll` (5 ordinal).
+- [ ] **M2.6 Boot Test dengan CLI Flags Terukur:**
+  - Jalankan executable Host dengan argumen `-FullScreenMode=Disable -Width=1280 -Height=720` menunjuk ke folder instalasi `D:\[[ Game Instal ]]\Final Fantasy XIII\white_data\`.
+  - Tangani missing vtable / indirect call yang muncul lewat rediscovery (update `config/ff13_config.json` & re-lift).
+- [ ] **M2.7 Exit Gate M2:**
+  - Build bersih (`exit code 0`), lolos `__security_init_cookie` & `__tmainCRTStartup`, sukses membuka dan membaca arsip `white_*.win32.bin`, lolos inisialisasi window awal, dan berhenti terkontrol tepat di panggilan **`Direct3DCreate9`** (tercatat di log).
+
+---
+
+### M3 — Host Full Bring-Up (First `Present()` → Title Screen → Gameplay di Windows) `[ ] BELUM`
+- [ ] **M3.1 `d3d9_bridge` (Backend Native Windows D3D9):**
+  - Adaptasi `refs/Skyrim_Android/tools/gen_d3d9_bridge.py` + `d3d9_bridge.cpp` untuk guest 32-bit → host 64-bit `IDirect3D9` / `IDirect3DDevice9` / `IDirect3DVertexBuffer9` / `IDirect3DIndexBuffer9` / `IDirect3DTexture9` / `IDirect3DSurface9` / `IDirect3DVertexDeclaration9` / `IDirect3DVertexShader9` / `IDirect3DPixelShader9` / `IDirect3DStateBlock9` / `IDirect3DQuery9`.
+  - **Aturan Kritis:** Jangan stub no-op API recording seperti `BeginStateBlock`/`EndStateBlock`/`ApplyStateBlock`; teruskan langsung ke device atau rekam penuh.
+- [ ] **M3.2 Implementasi 13 Fungsi `d3dx9_43.dll`:**
+  - Log setiap panggilan `d3dx9_43` saat boot → implementasi penuh mulai dari yang benar-benar terpanggil (prioritas tinggi: `D3DXGetShaderConstantTable`, `D3DXCreateTexture*`, `D3DXLoadSurface*`).
+- [ ] **M3.3 Message Pump & Anti-Deadlock Threading:**
+  - Pastikan window pump tidak deadlock pada `SendMessageA`/`UpdateWindow`/`ShowWindow`/`SetWindowPos` dari worker thread (pelajaran dari `PIPELINE.md`).
+  - Implementasi `WINMM` `timeSetEvent` memakai reusable timer slot stack jika dipakai engine.
+- [ ] **M3.4 Audio XAudio2 COM HLE:**
+  - Tangkap CLSID/IID nyata di `CoCreateInstance`, lalu sambungkan ke HLE XAudio2 (referensi `refs/Skyrim_Android/runtime/xaudio2.c`) dengan output audio Host.
+- [ ] **M3.5 Input HLE (`DirectInput8Create` + Keyboard/Mouse):**
+  - Implementasi `DINPUT8` + `USER32` (`GetAsyncKeyState`, cursor/window focus) agar menu Title Screen dan gameplay bisa dikendalikan penuh.
+- [ ] **M3.6 Uji Stabilitas Visual, Save & Gameplay di Host:**
+  - Cek semua shader `vs_3_0`/`ps_3_0` ter-compile dan ter-bind tanpa error.
+  - Uji buat/load save file (verifikasi `SHGetFolderPathA` → direktori save tidak menimpa save asli user!).
+- [ ] **M3.7 Exit Gate M3:**
+  - First `Present()` muncul benar (bukan layar hitam), Title Screen responsif, New Game / Load Save masuk 3D gameplay dengan audio & kontrol berjalan stabil tanpa crash.
+
+---
+
+### M4 — Android ARM64 Bring-Up (NDK + DXVK-Native Vulkan + APK) `[ ] BELUM`
+- [ ] **M4.1 Portabilitas 64-bit ARM64 & Cross-Compile (`arm64-v8a`):**
+  - Setup CMake Android NDK toolchain (`arm64-v8a`, Clang `-O3` + LTO), audit seluruh asumsi x86/Windows (alignment, `long` 64-bit di LP64 vs 32-bit di LLP64, `wchar_t` 4-byte di Linux/Android vs 2-byte UTF-16 di Windows!).
+  - Jalankan unit/difftest ARM64 (via `adb shell` binary CLI kecil) untuk memastikan lifted CPU + SSE1/x87 menghasilkan bit yang sama di ARM64.
+- [ ] **M4.2 Integrasi DXVK-Native (D3D9 → Vulkan):**
+  - Build DXVK-Native D3D9 untuk Android ARM64 (referensi `refs/Skyrim_Android` & `refs/mafia2-re/android/patches/dxvk19-native-android.patch`).
+  - Integrasikan `libadrenotools` untuk opsi driver Turnip (Adreno) maupun System Vulkan.
+  - Sambungkan `d3d9_bridge` dari native D3D9 ke DXVK-Native `ANativeWindow`.
+- [ ] **M4.3 Platform Layer Android:**
+  - Window & Lifecycle: SDL2 / NativeActivity (`ANativeWindow`, pause/resume, surface recreate).
+  - Audio: XAudio2 HLE → **AAudio** / SDL2 Audio.
+  - Input: Android Gamepad + Touch Overlay (referensi `refs/Skyrim_Android/runtime/touch.cpp`) → `DirectInput8` + keyboard bridge.
+  - Storage: Mapping path aset `white_data` (uji awal tanpa folder `.wmp` 20.36 GB untuk iterasi cepat; hanya 8.61 GB `white_*.win32.bin` + 697 MB `.sdat`).
+- [ ] **M4.4 Packaging APK & Deploy via `adb`:**
+  - Build APK debug/release, deploy via `adb install`, verifikasi log boot via `adb logcat`.
+- [ ] **M4.5 Exit Gate M4:**
+  - APK berjalan di perangkat Android ARM64 nyata sampai First `Present()`, Title Screen, dan masuk gameplay 3D.
+
+---
+
+### M5 — Profiling, Optimasi Performa & Bink2 Video Playback `[ ] BELUM`
+- [ ] **M5.1 Profiling Nyata di Perangkat Target:**
+  - Ambil trace CPU (`simpleperf`), frame timeline (`Perfetto`), dan GPU counters; catat baseline FPS & frame time di beberapa adegan (Title, Field, Battle).
+- [ ] **M5.2 Perbaikan Bottleneck Sistemik & Quirk FF13Fix:**
+  - Eliminasi busy-spin `Sleep(0)` / spin-wait CPU.
+  - Minimalkan lock contention & overhead syscall/TLS.
+  - Optimasi dynamic UI vertex buffer discard pada DXVK (mencegah stall GPU sesuai temuan `FF13Fix.ini`).
+  - Terapkan frame pacer stabil (hormati batas 59.94 FPS / cutscene facial animation safety).
+  - Aktifkan Vulkan pipeline cache & audit TBDR render-pass split pada GPU mobile.
+- [ ] **M5.3 Optimasi Hot Function CPU (SSE1 → ARM64 NEON):**
+  - Berdasarkan hasil `simpleperf`, identifikasi 10–30 fungsi terpanas di `.text` (skinning, math matriks, decompression arsip, audio mixing) dan ganti/optimalkan dengan C++ NEON intrinsics.
+- [ ] **M5.4 Integrasi Bink2 Video Playback (`.wmp`):**
+  - Ganti stub `bink2w32.dll` (22 fungsi) dengan decoder Bink2 berbasis FFmpeg `libavcodec`, upload frame YUV ke texture D3D9/DXVK, dan sinkronisasi audio ke XAudio2.
+- [ ] **M5.5 Exit Gate M5:**
+  - Gameplay berjalan mulus dengan FPS terukur & stabil, cutscene `.wmp` terputar tersinkronisasi, tidak ada memory leak pada sesi main panjang.
+
+---
+
+## 6. Unknowns & Data yang Masih Harus Diukur (Ground Truth Tracker)
+
+Setiap item di bawah **dilarang ditebak** — wajib diisi setelah diukur di milestone terkait:
+
+| Item | Status | Rencana Pengukuran | Nilai Terukur |
+|---|---|---|---|
+| Jumlah final fungsi (termasuk `E9` tail-call, jump tables, vtable slots, adjustor thunks) | `UNKNOWN` | **M1.3** — Function discovery penuh | — |
+| Daftar lengkap mnemonic unik di seluruh `.text` `ffxiiiimg.exe` | `UNKNOWN` | **M1.4** — Full `.text` opcode census | — |
+| Nama eksak 11 ordinal `WS2_32.dll` (`#2,3,4,8,9,11,16,19,21,23,115`) & 5 ordinal `OLEAUT32.dll` (`#2,6,8,9,12`) | `UNKNOWN` | **M2.5** — Dump export table `ws2_32.dll` & `oleaut32.dll` sistem Windows | — |
+| Daftar fungsi `d3dx9_43.dll` (dari 13 import) yang benar-benar dipanggil di boot & gameplay | `UNKNOWN` | **M2.7 / M3.2** — Runtime IAT call logger di Host | — |
+| CLSID & IID COM persis yang diminta untuk `XAudio2_0.dll` + format codec suara di `.sdat` | `UNKNOWN` | **M3.4** — Log argumen `CoCreateInstance` & inspect header `.sdat` | — |
+| Daftar method COM `IDirect3DDevice9` yang dipakai Crystal Tools + apakah memakai `StateBlock` / `OcclusionQuery` / `StretchRect` | `UNKNOWN` | **M3.1** — Instrumentasi vtable `d3d9_bridge` di Host | — |
+| Lokasi & format save file PC (`SHGetFolderPathA` CSIDL + path subfolder) | `UNKNOWN` | **M2.6 / M3.6** — Log argumen `SHGetFolderPathA` & `CreateFileA` | — |
+| Target perangkat Android (SoC, GPU Adreno/Mali, Android API, RAM) | `UNKNOWN` | **M4.1** — Konfirmasi dari user / `adb shell getprop` | — |
+
+---
+
+## 7. Risiko Teknis Utama & Mitigasi
+
+| Risiko | Dampak | Mitigasi |
+|---|---|---|
+| **Multi-threading Crystal Tools** (`CreateThread`, `TlsAlloc`, `Interlocked*`) | Race condition / corrupt state jika pakai global register | Wajib pakai lifter model `CPU *c` per thread + TIB terisolasi (`D1`). |
+| **Vtable adjustor thunks terlewat** (`sub ecx, [ecx-4]; jmp real`) | `ICALL unresolved` → return `0` → crash telat ratusan instruksi kemudian | Panen seluruh pointer `.rdata`/`.data` ke `.text` di **M1.3** dengan bound ketat + crash-fast pada unresolved `ICALL` saat bring-up. |
+| **Perbedaan `wchar_t` & `long` di Android ARM64 (LP64)** | Struct Win32 rusak saat cross-compile dari Windows LLP64 | Pakai tipe ukuran eksplisit (`uint32_t`, `uint16_t` untuk UTF-16 guest) di seluruh runtime HLE sejak **M2**. |
+| **Deadlock cross-thread `SendMessage`/`UpdateWindow`/`ShowWindow`** | Hang diam saat boot atau first `Flip`/`Present` | Jalankan message pump di thread pemilik window; hindari blocking send antar thread (catatan `PIPELINE.md`). |
+| **No-op stub pada Recording API (D3D9 StateBlock)** | Visual korup (render 3D memakai state 2D) | Jangan no-op `BeginStateBlock`/`EndStateBlock`/`ApplyStateBlock`; teruskan ke D3D9/DXVK atau rekam penuh. |
+| **Quirk PC FF13 (59.94 FPS & dynamic UI VB)** | Cutscene facial anim rusak / stutter berat di DXVK | Terapkan temuan `FF13Fix.ini` pada frame pacer & buffer discard strategy di **M3/M5**. |
+
+---
+
+## 8. Log Progres & Sesi
+
+| Tanggal | Sesi | Milestone | Ringkasan Progres | Status Build / Uji |
+|---|---|---|---|---|
+| `2026-12-17` | Sesi 1 | **M0** | Binary census penuh `ffxiiiimg.exe` (`docs/ff13-census.md`), deteksi toolchain lokal, migrasi bersih ke `D:\Data\Vscode\ff13-recomp`, pembuatan `HANDOFF.md`. | Read-only census script (`exit code 0`), belum ada build. |
+| `2026-12-17` | Sesi 2 | **Planning** | Dump ulang 271 static imports eksak dari `ffxiiiimg.exe`, audit struktur `refs/pcrecomp/` + `refs/Skyrim_Android/`, pembuatan tracker lengkap `ROADMAP.md`. | Read-only PE import script (`exit code 0`), belum ada build. |

@@ -1,0 +1,40 @@
+# Build & generated artifacts
+build/
+out/
+generated/
+*.obj
+*.o
+*.lib
+*.a
+*.so
+*.dll
+*.exe
+*.pdb
+*.ilk
+*.exp
+*.apk
+*.aab
+*.dex
+
+# Game assets & dumps (never commit copyrighted game files)
+*.bin
+*.wmp
+*.sdat
+*.img
+*.iso
+
+# Large external reference repos (kept locally in refs/)
+refs/
+
+# Python / IDE / OS
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.vs/
+.vscode/
+.idea/
+*.log
+*.tmp
+Thumbs.db
+Desktop.ini
