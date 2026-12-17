@@ -243,23 +243,20 @@ Semua jumlah dan nama fungsi di bawah **diukur langsung** dari Import Directory 
 
 ---
 
-### M4 — Android ARM64 Bring-Up (NDK + DXVK-Native Vulkan + APK) `[ ] BELUM`
-- [ ] **M4.1 Portabilitas 64-bit ARM64 & Cross-Compile (`arm64-v8a`):**
-  - Setup CMake Android NDK toolchain (`arm64-v8a`, Clang `-O3` + LTO), audit seluruh asumsi x86/Windows (alignment, `long` 64-bit di LP64 vs 32-bit di LLP64, `wchar_t` 4-byte di Linux/Android vs 2-byte UTF-16 di Windows!).
-  - Jalankan unit/difftest ARM64 (via `adb shell` binary CLI kecil) untuk memastikan lifted CPU + SSE1/x87 menghasilkan bit yang sama di ARM64.
-- [ ] **M4.2 Integrasi DXVK-Native (D3D9 → Vulkan):**
-  - Build DXVK-Native D3D9 untuk Android ARM64 (referensi `refs/Skyrim_Android` & `refs/mafia2-re/android/patches/dxvk19-native-android.patch`).
-  - Integrasikan `libadrenotools` untuk opsi driver Turnip (Adreno) maupun System Vulkan.
-  - Sambungkan `d3d9_bridge` dari native D3D9 ke DXVK-Native `ANativeWindow`.
-- [ ] **M4.3 Platform Layer Android:**
-  - Window & Lifecycle: SDL2 / NativeActivity (`ANativeWindow`, pause/resume, surface recreate).
-  - Audio: XAudio2 HLE → **AAudio** / SDL2 Audio.
-  - Input: Android Gamepad + Touch Overlay (referensi `refs/Skyrim_Android/runtime/touch.cpp`) → `DirectInput8` + keyboard bridge.
-  - Storage: Mapping path aset `white_data` (uji awal tanpa folder `.wmp` 20.36 GB untuk iterasi cepat; hanya 8.61 GB `white_*.win32.bin` + 697 MB `.sdat`).
-- [ ] **M4.4 Packaging APK & Deploy via `adb`:**
-  - Build APK debug/release, deploy via `adb install`, verifikasi log boot via `adb logcat`.
-- [ ] **M4.5 Exit Gate M4:**
-  - APK berjalan di perangkat Android ARM64 nyata sampai First `Present()`, Title Screen, dan masuk gameplay 3D.
+### M4 — Android ARM64 Bring-Up (NDK + DXVK-Native Vulkan + APK) `[~] BUILD & SILICON DIFFTEST LULUS (4/5 — TINGGAL VERIFIKASI LIVE APK DI PERANGKAT)`
+- [x] **M4.1 Portabilitas 64-bit ARM64 & Cross-Compile (`arm64-v8a`):**
+  - Dibangun `android/jni/CMakeLists.txt` dan `tools/build/build_android.ps1` (NDK `28.2.13676358`, Clang 19.0.1, `aarch64-linux-android28`). Seluruh 64 chunk C ter-lift (`61.928` fungsi) dan runtime HLE di-cross-compile bersih ke `libmain.so` (`84.83 MB`, `exit code 0`).
+  - Uji difftest ARM64 nyata pada CPU Snapdragon 732G (`2209116AG` / `sm6150`, `dut_arm64` via `adb shell`) melawan oracle hardware x86-32: **`45/46` identik bit-per-bit**; satu-satunya selisih 1 bit pada `sse1_minmax_sqrt` adalah sign bit default quiet NaN IEEE-754 untuk `sqrtf(-4.125f)` (`0xFFC00000` pada x86-32 vs `0x7FC00000` pada AArch64).
+- [x] **M4.2 Integrasi DXVK-Native (D3D9 → Vulkan):**
+  - `libdxvk_d3d9.so` (`24.63 MB`) dibangun out-of-tree dari `refs/Skyrim_Android/android/app/jni/dxvk` (DXVK-Native 1.9.2b dengan tipe LP64 fixed-width `LONG=int32_t`, `HRESULT=int32_t`) dan disambungkan langsung ke `d3d9_bridge.cpp` + `d3d9_bridge_gen.cpp` (`-DDXVK_NATIVE`) dengan `DXVK_WSI_SDL2`. *(Integrasi opsional `libadrenotools` / Turnip dijadwalkan di M4.5/M5 bila driver Vulkan bawaan Adreno memerlukan override.)*
+- [x] **M4.3 Platform Layer Android:**
+  - Window, Input & Lifecycle: `runtime/platform/platform_sdl.c` (SDL2 Vulkan window, `SDL_GameController` hotplug + pemetaan DIK penuh, zona sentuh multi-touch), `runtime/loader/entry_android.c`, `android/app/src/main/java/com/ff13recomp/app/{FF13Activity.java,LauncherActivity.java}`.
+  - Audio: `runtime/com/xaudio2.c` jalur `#ifdef FF13_USE_SDL2` (`SDL_OpenAudioDevice` 48 kHz stereo S16, backend AAudio pada Android API 28+).
+  - POSIX Core & Graphics: `runtime/loader/diag_posix.c` (signal crash handler + logcat), `runtime/win32/kernel32.c` (resolusi path case-insensitive, POSIX file I/O, `pthread_create`, `FindFirstFileA`/`fnmatch`, `MapViewOfFile`, `WaitForSingleObject`), `runtime/win32/winmm.c` & `bink2.c` POSIX timers, `runtime/graphics/d3dx9.cpp` decoder PNG portabel berbasis `zlib` (`-lz`), serta perbaikan `runtime/middleware/sgw.c` (`IsCloudEnabled() -> 0`) agar save game lokal bekerja di Windows & Android.
+- [x] **M4.4 Packaging APK & Verifikasi Signature:**
+  - `build/android/ff13-recomp-debug.apk` (`118.85 MB`, memuat `classes.dex`, `libmain.so`, `libdxvk_d3d9.so`, `libSDL2.so`, `libc++_shared.so`) dibangun offline dengan Android SDK Build-Tools (`aapt2`, `javac`, `d8`, `zipalign`, `apksigner`) dan lulus `apksigner verify --verbose` (`v3 scheme: true`, `exit code 0`).
+- [~] **M4.5 Exit Gate M4 (Verifikasi Live di Perangkat Android):**
+  - Perangkat terdeteksi via ADB (`2209116AG` / `sweet`, `sm6150`, Adreno Vulkan, Android 13 API 33, RAM 6 GB). Instalasi APK (`adb install`), transfer `white_data` ke `/sdcard/ff13`, serta verifikasi live First `Present()` / Title Screen / Gameplay 3D di perangkat menunggu persetujuan user.
 
 ---
 
@@ -294,7 +291,7 @@ Setiap item di bawah **dilarang ditebak** — wajib diisi setelah diukur di mile
 | CLSID & IID COM persis yang diminta untuk `XAudio2` + format codec suara di `.sdat` | `[x] MEASURED` | **M3.4** — Log `CoGetClassObject`/`CoCreateInstance` & `CreateSourceVoice` (`m3_battle.log`) | XAudio2 2.7 (`XAudio2_7.dll`): `CLSID_XAudio2_27 = {5A508685-A254-4FBA-9B82-9A24B00306AF}`, `CLSID_AudioReverb = {6A93130E-1D53-41D1-A9CF-E758800BB179}`, `CLSID_AudioVolumeMeter = {CAC1105F-619B-4D04-831A-44E1CBF12D57}`; format voice terukur: **MS-ADPCM** (`fmt=5`, 1–2ch ~44.1 kHz) & **PCM16** (`fmt=0`, 2ch 44.1 kHz); mastering 6ch 48 kHz + 8 submix voice |
 | Daftar method COM `IDirect3DDevice9` yang dipakai Crystal Tools + apakah memakai `StateBlock` / `OcclusionQuery` / `StretchRect` | `[x] MEASURED` | **M3.1 / M3.7** — Instrumentasi vtable `d3d9_bridge` (`m3_battle.log` & `m3_3d_ok.log`, 3.400 frame) | **41 / 119 method unik** terpanggil (termasuk **`StretchRect`** 8.130×, **`CreateQuery`** 6.801×, **`UpdateSurface`**, `SetScissorRect`, `DrawIndexedPrimitive` 350.646×, `DrawPrimitiveUP` 24.140×, `SetStreamSourceFreq`, `SetVertexShaderConstantB`, `SetPixelShaderConstantB`); `BeginStateBlock`/`EndStateBlock` belum teramati hingga Battle Chapter 1 namun diteruskan penuh |
 | Lokasi & format save file PC (`SHGetFolderPathA` CSIDL + path subfolder) | `[~] PARTIAL` | **M2.6 / M3.6** — Log argumen `SHGetFolderPathA` & `CreateFileA` | CSIDL terukur **`0x001C` (`CSIDL_LOCAL_APPDATA`)** → terisolasi ke `generated/data/saves`; penulisan file save nyata di Save Station Chapter 1 belum diuji |
-| Target perangkat Android (SoC, GPU Adreno/Mali, Android API, RAM) | `UNKNOWN` | **M4.1** — Konfirmasi dari user / `adb shell getprop` | — |
+| Target perangkat Android (SoC, GPU Adreno/Mali, Android API, RAM) | `[x] MEASURED` | **M4.1** — `adb shell getprop` & `/proc/meminfo` | **`2209116AG` (`sweet_id2`)**, SoC **`sm6150`** (Snapdragon 732G), GPU **`adreno`** Vulkan, **Android 13 (API 33)**, ABI `arm64-v8a`, RAM **`5,701,476 kB`** (~6 GB) |
 
 ---
 
@@ -320,3 +317,4 @@ Setiap item di bawah **dilarang ditebak** — wajib diisi setelah diukur di mile
 | `2026-12-17` | Sesi 3 | **Standarisasi Proyek & Rules** | Penataan standar `build/`, `config/`, `generated/`, `tools/` (`tools/paths.py`), migrasi standar arsitektur ke root `ARCHITECTURE.md` & aturan wajib ke `RULES.md`, tambah `CHANGELOG.md` & `LICENSES/`, `.gitignore` untuk `AGENTS.md` & `docs/`, serta aturan trailer `Co-Authored-By:` pada setiap commit. | Verifikasi ulang `pe_analyze.py`, `audit_opcodes.py`, dan `difftest.py` (`45/45`). |
 | `2026-12-17` | Sesi 4 | **M2 SELESAI (Host Validation Build)** | Bangun `CMakeLists.txt`, `tools/build/build_win.ps1`, dan seluruh runtime M2 (`loader/`, `win32/`, `com/`, `middleware/`, `graphics/`, `input/` — semua 271 static imports + `sgw.dll` + `IDxDiagProvider`). Perbaiki bug switch 2-level MSVC 9.0 di `discover.py` (`99.817%` `.text`, `0x00405120` terselamatkan). | `ff13_host.exe` (`82 MB`, `exit code 0`), `difftest.py` (`45/45`, `exit code 0`), boot nyata FF13 lolos CRT + `sgw.dll` + `IDxDiagProvider` + `SQEX.CDev.Engine.Framework.MainWindow` + 8 worker thread hingga **`Direct3DCreate9 #2` (`0x00EB8D74`, `HOST_EXIT=0`)**. Siap masuk **M3**! |
 | `2026-12-18` | Sesi 5 | **M3 SELESAI (Host Full Bring-Up: First `Present()` → Title Screen → 3D Battle)** | Bangun native D3D9 32-to-64 COM bridge (`297` method / `15` interface + Crystal Tools `0xB00BEED0` unwrap), `d3dx9_43` HLE (13 fungsi + SM3.0 `CTAB`), XAudio2 2.7 COM HLE + software mixer (`waveOut`), `DINPUT8` + real Win32 `HWND`, O(1) page-commit bitmap (`60×` speedup ke 60 FPS), CRT native overrides (`memset`/`memcpy`/`memmove`), fix lifter SSE2 `movsd [mem], xmm`, dan dummy 1-frame double-buffered Bink2 skip. | `ff13_host.exe` (`exit code 0`), `difftest.py` (**`46/46 PASSED`**, `exit code 0`), regresi M2 `--stop-at-d3d9` (`exit code 0`). Live verified: Square Enix logo → Title Screen interaktif → Settings (`Keyboard Settings`) → New Game → Chapter 1 3D Hanging Edge cutscene & **live 3D Manasvin Warmech battle** (3.400 frame, 978 PS / 594 VS / 412 tex / 350.646 `DrawIndexedPrimitive`, audio `max_peak=32767`, `exit code 0`). Siap masuk **M4**! |
+| `2026-12-18` | Sesi 6 | **M4.1–M4.4 Android ARM64 Build + Local Save Fix** | Porting penuh runtime POSIX/Android (`diag_posix.c`, `kernel32.c`, `winmm.c`, `bink2.c`, `d3dx9.cpp` zlib PNG), platform layer SDL2/Vulkan/AAudio/Gamepad/Touch (`platform_sdl.c`, `entry_android.c`, `FF13Activity`, `LauncherActivity`), build out-of-tree `libSDL2.so` + `libdxvk_d3d9.so` + 64 chunk ARM64 `libmain.so` (`android/jni/CMakeLists.txt`, `tools/build/build_android.ps1`), dan fix local save di `sgw.c` (`IsCloudEnabled() -> 0`). | `ff13-recomp-debug.apk` (`118.85 MB`, `apksigner verify` `exit code 0`), `build_win.ps1` + `--stop-at-d3d9` (`exit code 0`), x86-32 difftest (`46/46 PASSED`), real ARM64 silicon difftest di `2209116AG` (`45/46` identik + 1 sign bit default NaN IEEE-754 pada `sqrtf(-4.125f)`). Menunggu persetujuan user untuk `adb install` & uji live di perangkat (M4.5). |

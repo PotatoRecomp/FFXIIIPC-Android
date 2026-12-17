@@ -21,6 +21,20 @@
 #include <unordered_map>
 #include <vector>
 
+#ifndef _WIN32
+#include <time.h>
+#endif
+
+static inline uint32_t d3d_now_ms(void) {
+#ifdef _WIN32
+    return (uint32_t)GetTickCount();
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint32_t)((uint64_t)ts.tv_sec * 1000ull + (uint64_t)ts.tv_nsec / 1000000ull);
+#endif
+}
+
 static inline uint64_t current_tid_u64(void) {
 #ifdef _WIN32
     return (uint64_t)GetCurrentThreadId();
@@ -282,12 +296,7 @@ extern "C" uint64_t rt_d3d9_get_present_count(void) {
 static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms) {
     static uint32_t s_first_ms = 0;
     uint64_t n = g_present_count.fetch_add(1u, std::memory_order_relaxed) + 1u;
-    uint32_t now_ms =
-#ifdef _WIN32
-        (uint32_t)GetTickCount();
-#else
-        0u;
-#endif
+    uint32_t now_ms = d3d_now_ms();
     if (n == 1u) s_first_ms = now_ms;
     rt_user32_pump_host_messages();
     for (int i = 0; i < g_rt_cfg.dump_frame_count; ++i) {
@@ -323,19 +332,9 @@ void B_IDirect3DDevice9_Present(CPU *c) {
     const RECT *dst = (const RECT *)GHOST_PTR(ARG(2));
     HWND dest_wnd = ARG(3) ? (HWND)rt_user32_get_host_hwnd(ARG(3)) : nullptr;
     const RGNDATA *dirty = (const RGNDATA *)GHOST_PTR(ARG(4));
-    uint32_t t0 =
-#ifdef _WIN32
-        (uint32_t)GetTickCount();
-#else
-        0u;
-#endif
+    uint32_t t0 = d3d_now_ms();
     HRESULT hr = d->Present(src, dst, dest_wnd, dirty);
-    uint32_t dt =
-#ifdef _WIN32
-        (uint32_t)GetTickCount() - t0;
-#else
-        0u;
-#endif
+    uint32_t dt = d3d_now_ms() - t0;
     if (SUCCEEDED(hr)) {
         on_present_completed(d, dt);
     } else {

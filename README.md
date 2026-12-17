@@ -15,7 +15,7 @@ The game's x86-32 machine code is lifted ahead of time into portable C and compi
 
 ## Status
 
-**Windows x64 Host Playable Bring-Up Complete (M3 complete, ready for M4 Android ARM64).** The statically recompiled Windows x64 host executable boots and runs *Final Fantasy XIII* live at 1280×720 through the Square Enix logo, interactive Title Screen, Settings, Chapter 1 Hanging Edge real-time 3D cutscenes, and live 3D ATB combat with XAudio2 audio and DirectInput8 keyboard/mouse controls.
+**Windows x64 Host Playable Bring-Up Complete (M3 complete) and Android ARM64 APK Build Complete (M4.1–M4.4 complete, on-device M4.5 launch pending).** The Windows x64 host executable runs *Final Fantasy XIII* live at 1280×720 through the Square Enix logo, Title Screen, Settings, Chapter 1 Hanging Edge 3D cutscenes, and live 3D ATB combat; the Android `arm64-v8a` APK (`libmain.so` + `libdxvk_d3d9.so` + `libSDL2.so`) cross-compiles and passes `apksigner verify` and real ARM64 silicon CPU difftesting.
 
 | Milestone | Scope | Status | Verified Result |
 |---|---|---|---|
@@ -23,7 +23,7 @@ The game's x86-32 machine code is lifted ahead of time into portable C and compi
 | **M1** | Function discovery, C lifter & difftest | Done | `62,329` functions discovered (`99.817%` `.text`), `61,928` functions lifted to 64 C chunks (`0` user-mode `rt_unimpl()` traps), **`46/46` hardware x86-32 difftest pass** |
 | **M2** | Windows x64 host validation build | Done | Full 64-chunk `ff13_host.exe` (`exit 0`), SHA-256 PE/TLS loader, VEH/ICALL diagnostics, all 271 static imports + `sgw.dll` + `IDxDiagProvider`; `--stop-at-d3d9` regression gate passes cleanly (`exit 0`) |
 | **M3** | Windows full bring-up | Done | 297-method / 15-interface native D3D9 bridge, full `d3dx9_43` HLE (SM3.0 `CTAB`), XAudio2 2.7 COM HLE + software mixer (`waveOut`), `DINPUT8`, real Win32 `HWND`, O(1) page bitmap (~60 FPS); live verified through Title Screen, Chapter 1 3D Hanging Edge, and live 3D Manasvin Warmech battle (3,400 frames, 978 PS / 594 VS / 412 textures / 350,646 `DrawIndexedPrimitive`, `exit 0`) |
-| **M4** | Android ARM64 bring-up | Next | NDK `arm64-v8a` cross-compile, DXVK-Native (Vulkan), SDL2/AAudio/gamepad/touch APK |
+| **M4** | Android ARM64 bring-up | In Progress (4/5) | NDK `arm64-v8a` cross-compile of all 64 chunks (`libmain.so` 84.8 MB) + `libdxvk_d3d9.so` + `libSDL2.so`, signed & verified `ff13-recomp-debug.apk` (118.9 MB, `exit 0`), real Snapdragon 732G ARM64 CPU difftest (`45/46` exact + 1 IEEE-754 qNaN sign bit); live on-device APK launch pending |
 | **M5** | Profiling, optimization & Bink2 video | Planned | `simpleperf`/`Perfetto` profiling, hot-function NEON, 59.94 FPS pacing, FFmpeg Bink2 `.wmp` playback |
 
 ---
@@ -94,6 +94,13 @@ powershell -ExecutionPolicy Bypass -File tools/build/build_win.ps1
 
 # Optional: run the M2 regression gate (stops cleanly at engine Direct3DCreate9 #2)
 .\build\win\ff13_host.exe --log generated/logs/m2_boot.log --stop-at-d3d9 -FullScreenMode=Disable -Width=1280 -Height=720
+
+# 8. Build and verify the Android ARM64 debug APK -> build/android/ff13-recomp-debug.apk
+#    Requires Android SDK (platforms/android-34, build-tools/34.0.0), Android NDK 28+, JDK 17, CMake, and Ninja
+powershell -ExecutionPolicy Bypass -File tools/build/build_android.ps1 -LiftedOpt -O1 -LiftedJobs 3
+
+# 9. Install on an ARM64 Android device (Vulkan 1.1+, API 28+) after copying white_data to /sdcard/ff13
+adb install -r build/android/ff13-recomp-debug.apk
 ```
 
 ---

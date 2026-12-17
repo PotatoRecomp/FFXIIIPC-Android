@@ -20,7 +20,9 @@ static uint32_t g_sgw_obj_va = 0;
 
 SHIM(sgw_slot0_get_lang)      { RET(c->r[1] + 0x0Cu, 0); }
 SHIM(sgw_slot1_ret4)          { LOG("[sgw] vtable[1] (1 arg)"); RET(0, 1); }
-SHIM(sgw_slot2_ret0)          { LOG("[sgw] vtable[2] (0 args)"); RET(1, 0); }
+/* Verified from sgw.dll RVA 0x11D0: IsCloudEnabledForAccount() && IsCloudEnabledForApp() && quota > 0.
+ * Returning 0 disables Steam Cloud so FF13 uses local disk saves under SHGetFolderPathA(). */
+SHIM(sgw_slot2_is_cloud)      { LOG("[sgw] vtable[2] IsCloudEnabled() -> 0 (local saves)"); RET(0, 0); }
 SHIM(sgw_slot3_ret0)          { LOG("[sgw] vtable[3] (0 args)"); RET(0, 0); }
 SHIM(sgw_slot4_get_status)    { RET(M32(c->r[1] + 0x114u), 0); }
 SHIM(sgw_slot5_ret8)          { LOG("[sgw] vtable[5] (2 args)"); RET(0, 2); }
@@ -36,7 +38,7 @@ SHIM(white_steam_init) {
         uint32_t vt = gmisc_alloc(12u * 4u, 16u);
         M32(vt + 0x00u) = rt_thunk(shim_sgw_slot0_get_lang,   "sgw::GetLanguage");
         M32(vt + 0x04u) = rt_thunk(shim_sgw_slot1_ret4,       "sgw::slot1");
-        M32(vt + 0x08u) = rt_thunk(shim_sgw_slot2_ret0,       "sgw::slot2");
+        M32(vt + 0x08u) = rt_thunk(shim_sgw_slot2_is_cloud,   "sgw::IsCloudEnabled");
         M32(vt + 0x0Cu) = rt_thunk(shim_sgw_slot3_ret0,       "sgw::slot3");
         M32(vt + 0x10u) = rt_thunk(shim_sgw_slot4_get_status, "sgw::slot4");
         M32(vt + 0x14u) = rt_thunk(shim_sgw_slot5_ret8,       "sgw::slot5");

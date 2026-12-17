@@ -12,6 +12,9 @@
 #ifdef _WIN32
 #include <direct.h>
 #include <process.h>
+#else
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 uint32_t g_guest_peb_va = 0;
@@ -187,11 +190,17 @@ int rt_main(int argc, char **argv) {
              "\"%s\"%s%s", g_rt_cfg.exe_path, guest_args[0] ? " " : "", guest_args);
 
     rt_diag_init();
-#ifdef _WIN32
     rt_diag_install_crash_handler();
+#ifdef _WIN32
     /* Ensure save directory exists and set working directory to bin_dir (matches Steam launch). */
     _mkdir(g_rt_cfg.save_dir);
     _chdir(g_rt_cfg.bin_dir);
+#else
+    mkdir(g_rt_cfg.save_dir, 0755);
+    if (g_rt_cfg.bin_dir[0]) (void)chdir(g_rt_cfg.bin_dir);
+#endif
+#ifdef FF13_USE_SDL2
+    rt_platform_init();
 #endif
 
     LOG("[main] ff13-recomp host runtime (M3)");
@@ -228,6 +237,11 @@ int rt_main(int argc, char **argv) {
         /* Launch a lightweight diagnostic watchdog thread if --timeout is requested. */
         extern void rt_start_watchdog_win(GuestThread *gt, int sec);
         rt_start_watchdog_win(main_gt, g_rt_cfg.timeout_sec);
+    }
+#else
+    if (g_rt_cfg.timeout_sec > 0) {
+        extern void rt_start_watchdog_posix(GuestThread *gt, int sec);
+        rt_start_watchdog_posix(main_gt, g_rt_cfg.timeout_sec);
     }
 #endif
 

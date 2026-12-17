@@ -11,8 +11,28 @@
 #ifdef _WIN32
 #define strcasecmp _stricmp
 #else
+#include <errno.h>
 #include <strings.h>
 #include <time.h>
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
+
+int rt_cond_wait_ms(rt_cond_t *cv, rt_mutex_t *m, uint32_t ms) {
+    if (ms == 0xFFFFFFFFu) {
+        return pthread_cond_wait(cv, m) == 0 ? 1 : 0;
+    }
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_sec += (time_t)(ms / 1000u);
+    ts.tv_nsec += (long)(ms % 1000u) * 1000000L;
+    if (ts.tv_nsec >= 1000000000L) {
+        ts.tv_sec += 1;
+        ts.tv_nsec -= 1000000000L;
+    }
+    int r = pthread_cond_timedwait(cv, m, &ts);
+    return (r == 0 || r == ETIMEDOUT) ? 1 : 0;
+}
 #endif
 
 /* ---- Logging ---- */
@@ -28,7 +48,28 @@ static void ensure_log_lock(void) {
     }
 }
 
-/* Removed from the history: rt_log(). Taken over from another project, rewritten later. */
+void rt_log(const char *fmt, ...) {
+    ensure_log_lock();
+    rt_mutex_lock(&g_log_lock);
+    va_list ap;
+#ifdef __ANDROID__
+    va_start(ap, fmt);
+    __android_log_vprint(ANDROID_LOG_INFO, "ff13", fmt, ap);
+    va_end(ap);
+#endif
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    fputc('\n', stderr);
+    va_end(ap);
+
+    if (g_log_file) {
+        va_start(ap, fmt);
+        vfprintf(g_log_file, fmt, ap);
+        fputc('\n', g_log_file);
+        va_end(ap);
+    }
+    rt_mutex_unlock(&g_log_lock);
+}
 
 void rt_log_flush(void) {
     fflush(stderr);
@@ -387,7 +428,11 @@ uint32_t rt_import_opt(const char *dll, const char *name) {
         return existing;
     }
 
+#ifdef _WIN32
     char *label = (probe == stack_label) ? _strdup(probe) : probe;
+#else
+    char *label = (probe == stack_label) ? strdup(probe) : probe;
+#endif
     return rt_thunk(fn, label);
 }
 

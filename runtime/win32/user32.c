@@ -262,6 +262,9 @@ void *rt_user32_get_host_hwnd(uint32_t guest_hwnd) {
     }
     rt_mutex_unlock(&g_u32_lock);
     return (void *)res;
+#elif defined(FF13_USE_SDL2)
+    (void)guest_hwnd;
+    return rt_platform_window();
 #else
     (void)guest_hwnd;
     return NULL;
@@ -286,6 +289,13 @@ void rt_user32_get_client_size(uint32_t guest_hwnd, uint32_t *w, uint32_t *h) {
                 gw->h = (int32_t)rc.bottom;
             }
         }
+#elif defined(FF13_USE_SDL2)
+        uint32_t pw = 0, ph = 0;
+        rt_platform_get_size(&pw, &ph);
+        if (pw > 0 && ph > 0) {
+            gw->w = (int32_t)pw;
+            gw->h = (int32_t)ph;
+        }
 #endif
         if (gw->w > 0) rw = (uint32_t)gw->w;
         if (gw->h > 0) rh = (uint32_t)gw->h;
@@ -298,6 +308,9 @@ void rt_user32_get_client_size(uint32_t guest_hwnd, uint32_t *w, uint32_t *h) {
 void rt_user32_pump_host_messages(void) {
 #ifdef _WIN32
     pump_host_queue_current_thread();
+#elif defined(FF13_USE_SDL2)
+    rt_platform_pump();
+    if (rt_platform_quit_requested()) g_quit_posted = 1;
 #endif
 }
 
@@ -910,6 +923,9 @@ SHIM(GetAsyncKeyState) {
 #ifdef _WIN32
     SHORT st = GetAsyncKeyState((int)(int32_t)ARG(0));
     RET((uint32_t)(uint16_t)st, 1);
+#elif defined(FF13_USE_SDL2)
+    int down = rt_platform_vk_down((int)(int32_t)ARG(0));
+    RET(down ? 0x8000u : 0u, 1);
 #else
     RET(0, 1);
 #endif

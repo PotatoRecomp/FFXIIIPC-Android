@@ -17,6 +17,10 @@
 #define strcasecmp _stricmp
 #define strncasecmp _strnicmp
 #else
+#include <dirent.h>
+#include <fcntl.h>
+#include <fnmatch.h>
+#include <pthread.h>
 #include <strings.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -107,21 +111,118 @@ static void w16_to_ascii(const uint16_t *src, char *dst, size_t dstsz) {
 /* =========================================================================
  * Path Mapping
  * ========================================================================= */
+#ifndef _WIN32
+static uint64_t posix_mono_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000ull + (uint64_t)ts.tv_nsec / 1000000ull;
+}
+
+static uint32_t errno_to_w32(int e) {
+    switch (e) {
+    case ENOENT:  return W32_ERROR_FILE_NOT_FOUND;
+    case ENOTDIR: return W32_ERROR_PATH_NOT_FOUND;
+    case EACCES:  return W32_ERROR_ACCESS_DENIED;
+    case EEXIST:  return W32_ERROR_ALREADY_EXISTS;
+    case ENOMEM:  return W32_ERROR_NOT_ENOUGH_MEM;
+    default:      return W32_ERROR_INVALID_PARAM;
+    }
+}
+
+/* Case-insensitive component-wise resolution on POSIX/Android filesystems. */
+static void posix_resolve_icase(char *path, size_t cap) {
+    struct stat st;
+    if (stat(path, &st) == 0) return;
+
+    char tmp[1024];
+    snprintf(tmp, sizeof(tmp), "%s", path);
+    char cur[1024];
+    size_t pos = 0;
+    const char *p = tmp;
+    if (*p == '/') {
+        cur[pos++] = '/';
+        cur[pos] = '\0';
+        while (*p == '/') p++;
+    } else {
+        cur[0] = '\0';
+    }
+
+    while (*p) {
+        const char *slash = strchr(p, '/');
+        size_t len = slash ? (size_t)(slash - p) : strlen(p);
+        char comp[256];
+        if (len >= sizeof(comp)) len = sizeof(comp) - 1u;
+        memcpy(comp, p, len);
+        comp[len] = '\0';
+
+        char cand[1024];
+        if (pos == 0) snprintf(cand, sizeof(cand), "%s", comp);
+        else if (cur[pos - 1] == '/') snprintf(cand, sizeof(cand), "%s%s", cur, comp);
+        else snprintf(cand, sizeof(cand), "%s/%s", cur, comp);
+
+        if (stat(cand, &st) == 0 || strcmp(comp, ".") == 0 || strcmp(comp, "..") == 0) {
+            snprintf(cur, sizeof(cur), "%s", cand);
+            pos = strlen(cur);
+        } else {
+            const char *dirp = pos ? cur : ".";
+            DIR *d = opendir(dirp);
+            int matched = 0;
+            if (d) {
+                struct dirent *de;
+                while ((de = readdir(d)) != NULL) {
+                    if (strcasecmp(de->d_name, comp) == 0) {
+                        if (pos == 0) snprintf(cur, sizeof(cur), "%s", de->d_name);
+                        else if (cur[pos - 1] == '/') snprintf(cur, sizeof(cur), "%s%s", cur, de->d_name);
+                        else snprintf(cur, sizeof(cur), "%s/%s", cur, de->d_name);
+                        pos = strlen(cur);
+                        matched = 1;
+                        break;
+                    }
+                }
+                closedir(d);
+            }
+            if (!matched) {
+                snprintf(cur, sizeof(cur), "%s", cand);
+                pos = strlen(cur);
+            }
+        }
+        if (!slash) break;
+        p = slash + 1;
+        while (*p == '/') p++;
+    }
+    snprintf(path, cap, "%s", cur);
+}
+#endif
+
 int rt_host_path(const char *guest_path, char *out, size_t outsz) {
     if (!guest_path || !guest_path[0] || !outsz) return 0;
 
     /* Strip leading \\?\ if present. */
     if (strncmp(guest_path, "\\\\?\\", 4) == 0) guest_path += 4;
 
+#ifdef _WIN32
     /* If already an absolute drive path (e.g. D:\...), pass through cleanly. */
     if (isalpha((unsigned char)guest_path[0]) && guest_path[1] == ':') {
         snprintf(out, outsz, "%s", guest_path);
         return 1;
     }
-
     /* Relative path: resolve against current working dir (starts in bin_dir). */
     snprintf(out, outsz, "%s", guest_path);
     return 1;
+#else
+    /* Strip optional Windows drive letter prefix (e.g. C:\ or Z:\) on POSIX/Android. */
+    if (isalpha((unsigned char)guest_path[0]) && guest_path[1] == ':') {
+        guest_path += 2;
+    }
+    size_t j = 0;
+    for (size_t i = 0; guest_path[i] && j + 1u < outsz; ++i) {
+        char ch = (guest_path[i] == '\\') ? '/' : guest_path[i];
+        out[j++] = ch;
+    }
+    out[j] = '\0';
+    posix_resolve_icase(out, outsz);
+    return 1;
+#endif
 }
 
 /* =========================================================================
@@ -203,7 +304,9 @@ typedef struct {
     WIN32_FIND_DATAA data;
     int have_first;
 #else
-    void *dir;
+    DIR *dir;
+    char dir_path[1024];
+    char pattern[256];
 #endif
 } GuestFind;
 
@@ -239,6 +342,8 @@ int h_close(uint32_t h) {
         if (gf) {
 #ifdef _WIN32
             if (gf->h && gf->h != INVALID_HANDLE_VALUE) CloseHandle(gf->h);
+#else
+            if (gf->fd >= 0) close(gf->fd);
 #endif
             free(gf);
         }
@@ -249,6 +354,8 @@ int h_close(uint32_t h) {
         if (f) {
 #ifdef _WIN32
             if (f->h && f->h != INVALID_HANDLE_VALUE) FindClose(f->h);
+#else
+            if (f->dir) closedir(f->dir);
 #endif
             free(f);
         }
@@ -539,6 +646,21 @@ SHIM(WaitForSingleObject) {
         TRACE("[k32] WaitForSingleObject SLOW h=0x%X type=%d ms=%u elapsed=%llu caller=0x%08X tid=%u",
               h, s->type, ms, (unsigned long long)elapsed, M32(c->r[4]), tid);
     }
+#else
+    uint64_t t_start = posix_mono_ms();
+    uint64_t deadline = (ms == 0xFFFFFFFFu) ? 0ull : (t_start + (uint64_t)ms);
+    while (!waitable_ready(w, tid)) {
+        uint32_t rem = 0xFFFFFFFFu;
+        if (ms != 0xFFFFFFFFu) {
+            uint64_t now = posix_mono_ms();
+            if (now >= deadline) {
+                rt_mutex_unlock(&g_wlock);
+                RET(W32_WAIT_TIMEOUT, 2);
+            }
+            rem = (uint32_t)(deadline - now);
+        }
+        rt_cond_wait_ms(&g_wcond, &g_wlock, rem);
+    }
 #endif
     waitable_acquire(w, tid);
     rt_mutex_unlock(&g_wlock);
@@ -595,6 +717,30 @@ static unsigned __stdcall guest_thread_trampoline(void *arg) {
     rt_thread_free(gt);
     return (unsigned)ret;
 }
+#else
+static void *guest_thread_trampoline_posix(void *arg) {
+    ThreadStartArgs *ta = (ThreadStartArgs *)arg;
+    GuestThread *gt = ta->gt;
+    uint32_t entry = ta->entry_va;
+    uint32_t param = ta->param;
+    Waitable *w = ta->waitable;
+    free(ta);
+
+    rt_set_current_thread(gt);
+    LOG("[thread] T%u started entry=0x%08X param=0x%08X", gt->guest_tid, entry, param);
+    uint32_t ret = rt_invoke(&gt->cpu, entry, 1, &param);
+    LOG("[thread] T%u exited code=0x%08X", gt->guest_tid, ret);
+
+    ensure_wlock();
+    rt_mutex_lock(&g_wlock);
+    w->signaled = 1;
+    rt_cond_broadcast(&g_wcond);
+    rt_mutex_unlock(&g_wlock);
+    waitable_release(w);
+
+    rt_thread_free(gt);
+    return (void *)(uintptr_t)ret;
+}
 #endif
 
 SHIM(CreateThread) {
@@ -628,6 +774,21 @@ SHIM(CreateThread) {
         RET(0, 6);
     }
     CloseHandle((HANDLE)hth);
+#else
+    pthread_t th;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 8u * 1024u * 1024u);
+    int rc = pthread_create(&th, &attr, guest_thread_trampoline_posix, ta);
+    pthread_attr_destroy(&attr);
+    if (rc != 0) {
+        free(ta);
+        waitable_release(w);
+        waitable_release(w);
+        rt_thread_free(gt);
+        RET(0, 6);
+    }
+    pthread_detach(th);
 #endif
     if (tid_ptr) M32(tid_ptr) = tid;
     RET(h_new(H_THREAD, w), 6);
@@ -638,6 +799,8 @@ SHIM(ExitThread) {
     LOG("[thread] T%u called ExitThread(%u)", cur_guest_tid(c), code);
 #ifdef _WIN32
     _endthreadex(code);
+#else
+    pthread_exit((void *)(uintptr_t)code);
 #endif
     RET(0, 1);
 }
@@ -661,6 +824,13 @@ SHIM(Sleep) {
     }
 #ifdef _WIN32
     Sleep(ms);
+#else
+    if (ms == 0u) {
+        sched_yield();
+    } else {
+        struct timespec req = { (time_t)(ms / 1000u), (long)(ms % 1000u) * 1000000L };
+        nanosleep(&req, NULL);
+    }
 #endif
     RET(0, 1);
 }
@@ -669,6 +839,13 @@ SHIM(SleepEx) {
     uint32_t ms = ARG(0);
 #ifdef _WIN32
     Sleep(ms);
+#else
+    if (ms == 0u) {
+        sched_yield();
+    } else {
+        struct timespec req = { (time_t)(ms / 1000u), (long)(ms % 1000u) * 1000000L };
+        nanosleep(&req, NULL);
+    }
 #endif
     RET(0, 2);
 }
@@ -902,7 +1079,36 @@ SHIM(CreateFileA) {
     rt_set_last_error(c, W32_ERROR_SUCCESS);
     RET(gh, 7);
 #else
-    RET(W32_INVALID_HANDLE_VALUE, 7);
+    (void)share; (void)flags;
+    int oflags = 0;
+    int want_read  = (access & 0x80000000u) != 0u;
+    int want_write = (access & 0x40000000u) != 0u;
+    if (want_read && want_write) oflags = O_RDWR;
+    else if (want_write)         oflags = O_WRONLY;
+    else                         oflags = O_RDONLY;
+    switch (disp) {
+    case 1u: oflags |= O_CREAT | O_EXCL;  break;
+    case 2u: oflags |= O_CREAT | O_TRUNC; break;
+    case 3u: break;
+    case 4u: oflags |= O_CREAT;           break;
+    case 5u: oflags |= O_TRUNC;           break;
+    default: break;
+    }
+    int fd = open(hpath, oflags, 0644);
+    if (fd < 0) {
+        uint32_t werr = errno_to_w32(errno);
+        rt_log("[file] CreateFileA FAILED: guest=\"%s\" host=\"%s\" (access=0x%X disp=%u errno=%d)",
+               gname, hpath, access, disp, errno);
+        rt_set_last_error(c, werr);
+        RET(W32_INVALID_HANDLE_VALUE, 7);
+    }
+    GuestFile *gf = (GuestFile *)calloc(1, sizeof(GuestFile));
+    gf->fd = fd;
+    snprintf(gf->path, sizeof(gf->path), "%s", hpath);
+    uint32_t gh = h_new(H_FILE, gf);
+    LOG("[file] CreateFileA OK: \"%s\" -> handle=0x%X (access=0x%X disp=%u)", gname, gh, access, disp);
+    rt_set_last_error(c, W32_ERROR_SUCCESS);
+    RET(gh, 7);
 #endif
 }
 
@@ -923,7 +1129,14 @@ SHIM(ReadFile) {
     if (!ok) rt_set_last_error(c, (uint32_t)GetLastError());
     RET(ok ? 1u : 0u, 5);
 #else
-    RET(0, 5);
+    ssize_t r = read(gf->fd, MEM + buf, nbytes);
+    if (r < 0) {
+        rt_set_last_error(c, errno_to_w32(errno));
+        if (nread_ptr) M32(nread_ptr) = 0u;
+        RET(0, 5);
+    }
+    if (nread_ptr) M32(nread_ptr) = (uint32_t)r;
+    RET(1u, 5);
 #endif
 }
 
@@ -951,7 +1164,14 @@ SHIM(WriteFile) {
     if (!ok) rt_set_last_error(c, (uint32_t)GetLastError());
     RET(ok ? 1u : 0u, 5);
 #else
-    RET(0, 5);
+    ssize_t w = write(gf->fd, MEM + buf, nbytes);
+    if (w < 0) {
+        rt_set_last_error(c, errno_to_w32(errno));
+        if (nwritten_ptr) M32(nwritten_ptr) = 0u;
+        RET(0, 5);
+    }
+    if (nwritten_ptr) M32(nwritten_ptr) = (uint32_t)w;
+    RET(1u, 5);
 #endif
 }
 
@@ -972,7 +1192,17 @@ SHIM(SetFilePointer) {
     if (res == INVALID_SET_FILE_POINTER) rt_set_last_error(c, (uint32_t)GetLastError());
     RET((uint32_t)res, 4);
 #else
-    RET(0xFFFFFFFFu, 4);
+    int whence = (method == 1u) ? SEEK_CUR : (method == 2u) ? SEEK_END : SEEK_SET;
+    int64_t dist = dist_hi_ptr
+        ? (((int64_t)(int32_t)M32(dist_hi_ptr) << 32) | (uint32_t)dist_lo)
+        : (int64_t)dist_lo;
+    off_t np = lseek(gf->fd, (off_t)dist, whence);
+    if (np == (off_t)-1) {
+        rt_set_last_error(c, errno_to_w32(errno));
+        RET(0xFFFFFFFFu, 4);
+    }
+    if (dist_hi_ptr) M32(dist_hi_ptr) = (uint32_t)((uint64_t)np >> 32);
+    RET((uint32_t)np, 4);
 #endif
 }
 
@@ -996,7 +1226,15 @@ SHIM(SetFilePointerEx) {
     if (!ok) rt_set_last_error(c, (uint32_t)GetLastError());
     RET(ok ? 1u : 0u, 5);
 #else
-    RET(0, 5);
+    int whence = (method == 1u) ? SEEK_CUR : (method == 2u) ? SEEK_END : SEEK_SET;
+    int64_t dist = ((int64_t)(int32_t)dist_hi << 32) | (uint64_t)dist_lo;
+    off_t np = lseek(gf->fd, (off_t)dist, whence);
+    if (np == (off_t)-1) {
+        rt_set_last_error(c, errno_to_w32(errno));
+        RET(0, 5);
+    }
+    if (new_pos_ptr) M64(new_pos_ptr) = (uint64_t)np;
+    RET(1u, 5);
 #endif
 }
 
@@ -1008,7 +1246,10 @@ SHIM(SetEndOfFile) {
     if (!ok) rt_set_last_error(c, (uint32_t)GetLastError());
     RET(ok ? 1u : 0u, 1);
 #else
-    RET(0, 1);
+    off_t cur = lseek(gf->fd, 0, SEEK_CUR);
+    int ok = (cur != (off_t)-1 && ftruncate(gf->fd, cur) == 0);
+    if (!ok) rt_set_last_error(c, errno_to_w32(errno));
+    RET(ok ? 1u : 0u, 1);
 #endif
 }
 
@@ -1051,7 +1292,17 @@ SHIM(GetFileTime) {
     if (p_write)  { M32(p_write)  = ftw.dwLowDateTime; M32(p_write + 4u)  = ftw.dwHighDateTime; }
     RET(1, 4);
 #else
-    RET(0, 4);
+    struct stat st;
+    if (fstat(gf->fd, &st) != 0) {
+        rt_set_last_error(c, errno_to_w32(errno));
+        RET(0, 4);
+    }
+    uint64_t ft_m = (uint64_t)st.st_mtime * 10000000ull + 116444736000000000ull;
+    uint64_t ft_a = (uint64_t)st.st_atime * 10000000ull + 116444736000000000ull;
+    if (p_create) M64(p_create) = ft_m;
+    if (p_access) M64(p_access) = ft_a;
+    if (p_write)  M64(p_write)  = ft_m;
+    RET(1, 4);
 #endif
 }
 
@@ -1092,7 +1343,20 @@ SHIM(FileTimeToSystemTime) {
     }
     RET(ok ? 1u : 0u, 2);
 #else
-    RET(0, 2);
+    uint64_t ft = M64(src);
+    time_t sec = (ft >= 116444736000000000ull)
+        ? (time_t)((ft - 116444736000000000ull) / 10000000ull) : 0;
+    struct tm tm_val;
+    gmtime_r(&sec, &tm_val);
+    M16(dst + 0u)  = (uint16_t)(tm_val.tm_year + 1900);
+    M16(dst + 2u)  = (uint16_t)(tm_val.tm_mon + 1);
+    M16(dst + 4u)  = (uint16_t)tm_val.tm_wday;
+    M16(dst + 6u)  = (uint16_t)tm_val.tm_mday;
+    M16(dst + 8u)  = (uint16_t)tm_val.tm_hour;
+    M16(dst + 10u) = (uint16_t)tm_val.tm_min;
+    M16(dst + 12u) = (uint16_t)tm_val.tm_sec;
+    M16(dst + 14u) = (uint16_t)((ft / 10000ull) % 1000ull);
+    RET(1, 2);
 #endif
 }
 
@@ -1105,7 +1369,9 @@ SHIM(DeleteFileA) {
     if (!ok) rt_set_last_error(c, (uint32_t)GetLastError());
     RET(ok ? 1u : 0u, 1);
 #else
-    RET(0, 1);
+    int ok = (unlink(hpath) == 0);
+    if (!ok) rt_set_last_error(c, errno_to_w32(errno));
+    RET(ok ? 1u : 0u, 1);
 #endif
 }
 
@@ -1118,7 +1384,9 @@ SHIM(CreateDirectoryA) {
     if (!ok) rt_set_last_error(c, (uint32_t)GetLastError());
     RET(ok ? 1u : 0u, 2);
 #else
-    RET(0, 2);
+    int ok = (mkdir(hpath, 0755) == 0);
+    if (!ok) rt_set_last_error(c, errno_to_w32(errno));
+    RET(ok ? 1u : 0u, 2);
 #endif
 }
 
@@ -1131,7 +1399,12 @@ SHIM(GetFileAttributesA) {
     if (attr == INVALID_FILE_ATTRIBUTES) rt_set_last_error(c, (uint32_t)GetLastError());
     RET((uint32_t)attr, 1);
 #else
-    RET(0xFFFFFFFFu, 1);
+    struct stat st;
+    if (stat(hpath, &st) != 0) {
+        rt_set_last_error(c, errno_to_w32(errno));
+        RET(0xFFFFFFFFu, 1);
+    }
+    RET(S_ISDIR(st.st_mode) ? 0x10u : 0x80u, 1);
 #endif
 }
 
@@ -1158,7 +1431,26 @@ SHIM(GetFullPathNameA) {
     }
     RET((uint32_t)(n + 1u), 4);
 #else
-    RET(0, 4);
+    char tmp[1024];
+    char hpath[1024];
+    rt_host_path(gname, hpath, sizeof(hpath));
+    if (hpath[0] == '/') {
+        snprintf(tmp, sizeof(tmp), "%s", hpath);
+    } else {
+        char cwd[512] = "";
+        if (!getcwd(cwd, sizeof(cwd))) snprintf(cwd, sizeof(cwd), "%s", g_rt_cfg.bin_dir);
+        snprintf(tmp, sizeof(tmp), "%s/%s", cwd, hpath);
+    }
+    uint32_t n = (uint32_t)strlen(tmp);
+    if (buf_va && buflen > n) {
+        memcpy(MEM + buf_va, tmp, n + 1u);
+        if (filepart_va) {
+            char *sl = strrchr(tmp, '/');
+            M32(filepart_va) = sl ? (buf_va + (uint32_t)(sl - tmp + 1)) : buf_va;
+        }
+        RET(n, 4);
+    }
+    RET(n + 1u, 4);
 #endif
 }
 
@@ -1174,7 +1466,14 @@ SHIM(GetCurrentDirectoryA) {
     }
     RET((uint32_t)(n + 1u), 2);
 #else
-    RET(0, 2);
+    char tmp[1024];
+    if (!getcwd(tmp, sizeof(tmp))) snprintf(tmp, sizeof(tmp), "%s", g_rt_cfg.bin_dir);
+    uint32_t n = (uint32_t)strlen(tmp);
+    if (buf_va && buflen > n) {
+        memcpy(MEM + buf_va, tmp, n + 1u);
+        RET(n, 2);
+    }
+    RET(n + 1u, 2);
 #endif
 }
 
@@ -1187,7 +1486,12 @@ SHIM(SetCurrentDirectoryA) {
     LOG("[file] SetCurrentDirectoryA(\"%s\") -> %d", gname, ok ? 1 : 0);
     RET(ok ? 1u : 0u, 1);
 #else
-    RET(0, 1);
+    char hpath[1024];
+    rt_host_path(gname, hpath, sizeof(hpath));
+    int ok = (chdir(hpath) == 0);
+    if (!ok) rt_set_last_error(c, errno_to_w32(errno));
+    LOG("[file] SetCurrentDirectoryA(\"%s\" -> \"%s\") -> %d", gname, hpath, ok);
+    RET(ok ? 1u : 0u, 1);
 #endif
 }
 
@@ -1207,6 +1511,39 @@ static void write_find_data_a(uint32_t dst_va, const WIN32_FIND_DATAA *fd) {
     M32(dst_va + 40u) = fd->dwReserved1;
     memcpy(MEM + dst_va + 44u, fd->cFileName, 260);
     memcpy(MEM + dst_va + 304u, fd->cAlternateFileName, 14);
+}
+#else
+static void write_find_data_posix(uint32_t dst_va, const char *dir_path, const char *name) {
+    memset(MEM + dst_va, 0, 320);
+    char full[1280];
+    snprintf(full, sizeof(full), "%s/%s", dir_path, name);
+    struct stat st;
+    uint32_t attr = 0x80u;
+    uint64_t sz = 0, ft = 116444736000000000ull;
+    if (stat(full, &st) == 0) {
+        if (S_ISDIR(st.st_mode)) attr = 0x10u;
+        sz = (uint64_t)st.st_size;
+        ft = (uint64_t)st.st_mtime * 10000000ull + 116444736000000000ull;
+    }
+    M32(dst_va + 0u)  = attr;
+    M64(dst_va + 4u)  = ft;
+    M64(dst_va + 12u) = ft;
+    M64(dst_va + 20u) = ft;
+    M32(dst_va + 28u) = (uint32_t)(sz >> 32);
+    M32(dst_va + 32u) = (uint32_t)sz;
+    snprintf((char *)(MEM + dst_va + 44u), 260, "%s", name);
+}
+
+static int posix_find_next(GuestFind *gf, uint32_t dst_va) {
+    struct dirent *de;
+    while ((de = readdir(gf->dir)) != NULL) {
+        if (fnmatch(gf->pattern, de->d_name, FNM_CASEFOLD) == 0 ||
+            strcmp(gf->pattern, "*.*") == 0) {
+            write_find_data_posix(dst_va, gf->dir_path, de->d_name);
+            return 1;
+        }
+    }
+    return 0;
 }
 #endif
 
@@ -1236,7 +1573,34 @@ SHIM(FindFirstFileA) {
     gf->h = h;
     RET(h_new(H_FIND, gf), 2);
 #else
-    RET(W32_INVALID_HANDLE_VALUE, 2);
+    char dirp[1024], mask[256];
+    char *sl = strrchr(hpath, '/');
+    if (sl) {
+        size_t dl = (size_t)(sl - hpath);
+        if (dl == 0) { dirp[0] = '/'; dirp[1] = '\0'; }
+        else { if (dl >= sizeof(dirp)) dl = sizeof(dirp) - 1u; memcpy(dirp, hpath, dl); dirp[dl] = '\0'; }
+        snprintf(mask, sizeof(mask), "%s", sl + 1);
+    } else {
+        snprintf(dirp, sizeof(dirp), ".");
+        snprintf(mask, sizeof(mask), "%s", hpath);
+    }
+    DIR *d = opendir(dirp);
+    if (!d) {
+        rt_log("[file] FindFirstFileA FAILED: guest=\"%s\" host=\"%s\" (errno=%d)", pat, hpath, errno);
+        rt_set_last_error(c, errno_to_w32(errno));
+        RET(W32_INVALID_HANDLE_VALUE, 2);
+    }
+    GuestFind *gf = (GuestFind *)calloc(1, sizeof(GuestFind));
+    gf->dir = d;
+    snprintf(gf->dir_path, sizeof(gf->dir_path), "%s", dirp);
+    snprintf(gf->pattern, sizeof(gf->pattern), "%s", mask);
+    if (!posix_find_next(gf, dst)) {
+        closedir(d);
+        free(gf);
+        rt_set_last_error(c, W32_ERROR_FILE_NOT_FOUND);
+        RET(W32_INVALID_HANDLE_VALUE, 2);
+    }
+    RET(h_new(H_FIND, gf), 2);
 #endif
 }
 
@@ -1256,7 +1620,11 @@ SHIM(FindNextFileA) {
     write_find_data_a(dst, &fd);
     RET(1, 2);
 #else
-    RET(0, 2);
+    if (!posix_find_next(gf, dst)) {
+        rt_set_last_error(c, W32_ERROR_NO_MORE_FILES);
+        RET(0, 2);
+    }
+    RET(1, 2);
 #endif
 }
 
@@ -1290,6 +1658,11 @@ SHIM(CreateFileMappingA) {
         if (GetFileSizeEx(gm->file->h, &fsz)) {
             gm->max_size = (uint32_t)fsz.QuadPart;
         }
+#else
+        struct stat st;
+        if (fstat(gm->file->fd, &st) == 0) {
+            gm->max_size = (uint32_t)st.st_size;
+        }
 #endif
     }
     if (!gm->max_size) gm->max_size = 0x10000u;
@@ -1317,6 +1690,9 @@ SHIM(MapViewOfFile) {
         DWORD nr = 0;
         ReadFile(gm->file->h, MEM + va, map_sz, &nr, NULL);
         SetFilePointerEx(gm->file->h, saved, NULL, FILE_BEGIN);
+#else
+        off_t off = (off_t)(((uint64_t)off_hi << 32) | (uint64_t)off_lo);
+        (void)pread(gm->file->fd, MEM + va, map_sz, off);
 #endif
     }
     gm->mapped_va = va;
@@ -1565,6 +1941,10 @@ SHIM(QueryPerformanceCounter) {
     LARGE_INTEGER li;
     QueryPerformanceCounter(&li);
     if (dst) M64(dst) = (uint64_t)li.QuadPart;
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    if (dst) M64(dst) = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 #endif
     RET(1, 1);
 }
@@ -1575,6 +1955,8 @@ SHIM(QueryPerformanceFrequency) {
     LARGE_INTEGER li;
     QueryPerformanceFrequency(&li);
     if (dst) M64(dst) = (uint64_t)li.QuadPart;
+#else
+    if (dst) M64(dst) = 1000000000ull;
 #endif
     RET(1, 1);
 }
@@ -1583,7 +1965,7 @@ SHIM(GetTickCount) {
 #ifdef _WIN32
     RET((uint32_t)GetTickCount(), 0);
 #else
-    RET(0, 0);
+    RET((uint32_t)posix_mono_ms(), 0);
 #endif
 }
 
@@ -1593,6 +1975,11 @@ SHIM(GetSystemTimeAsFileTime) {
     FILETIME ft;
     GetSystemTimeAsFileTime(&ft);
     if (dst) { M32(dst) = ft.dwLowDateTime; M32(dst + 4u) = ft.dwHighDateTime; }
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    uint64_t ft = (uint64_t)ts.tv_sec * 10000000ull + (uint64_t)(ts.tv_nsec / 100) + 116444736000000000ull;
+    if (dst) M64(dst) = ft;
 #endif
     RET(0, 1);
 }

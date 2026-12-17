@@ -16,6 +16,8 @@
 
 #ifdef _WIN32
 #include <mmsystem.h>
+#else
+#include <time.h>
 #endif
 
 SHIM(BinkOpenXAudio2)            { LOG("[bink2] BinkOpenXAudio2 (stub)"); RET(1, 1); }
@@ -33,7 +35,9 @@ SHIM(RADTimerRead) {
 #ifdef _WIN32
     RET((uint32_t)timeGetTime(), 0);
 #else
-    RET(0, 0);
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    RET((uint32_t)((uint64_t)ts.tv_sec * 1000ull + (uint64_t)ts.tv_nsec / 1000000ull), 0);
 #endif
 }
 

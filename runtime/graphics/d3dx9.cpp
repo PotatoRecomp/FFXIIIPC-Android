@@ -21,6 +21,11 @@
 #include <cstring>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
+
+#ifndef _WIN32
+#include <zlib.h>
+#endif
 
 // ----------------------------------------------------------------- Minimal host ID3DXBuffer / ID3DXConstantTable COM defs
 struct HostID3DXBuffer : public IUnknown {
@@ -568,6 +573,123 @@ static void shim_D3DXCreateTextureFromFileInMemoryEx(CPU *c) {
             dev, src, src_sz, w, h, mips, 0u, fmt, D3DPOOL_SYSTEMMEM,
             filter, mip_filter, colorkey, src_info, pal, &tmp_tex);
     }
+#else
+    // Portable PNG decoder (via Android/POSIX system zlib) for FF13 GUI textures.
+    // Note: FF13 often passes SrcDataSize=0xFFFFFFFF and relies on IEND chunk termination.
+    (void)filter; (void)mip_filter; (void)colorkey; (void)pal;
+    const uint8_t *p = (const uint8_t *)src;
+    if (src_sz >= 33u && p[0] == 0x89 && p[1] == 'P' && p[2] == 'N' && p[3] == 'G' &&
+        p[4] == 0x0D && p[5] == 0x0A && p[6] == 0x1A && p[7] == 0x0A) {
+        auto rd_be32 = [](const uint8_t *q) -> uint32_t {
+            return ((uint32_t)q[0] << 24) | ((uint32_t)q[1] << 16) | ((uint32_t)q[2] << 8) | q[3];
+        };
+        uint32_t pw = 0, ph = 0, bit_depth = 0, color_type = 0;
+        std::vector<uint8_t> idat, plte, trns;
+        size_t off = 8;
+        size_t lim = (src_sz == 0xFFFFFFFFu) ? (64u * 1024u * 1024u) : (size_t)src_sz;
+        while (off + 12 <= lim) {
+            uint32_t clen = rd_be32(p + off);
+            uint32_t ctype = rd_be32(p + off + 4);
+            if (off + 12 + (size_t)clen > lim) break;
+            const uint8_t *cdata = p + off + 8;
+            if (ctype == 0x49484452u && clen >= 13u) { /* IHDR */
+                pw = rd_be32(cdata + 0);
+                ph = rd_be32(cdata + 4);
+                bit_depth = cdata[8];
+                color_type = cdata[9];
+            } else if (ctype == 0x504C5445u) { /* PLTE */
+                plte.assign(cdata, cdata + clen);
+            } else if (ctype == 0x74524E53u) { /* tRNS */
+                trns.assign(cdata, cdata + clen);
+            } else if (ctype == 0x49444154u) { /* IDAT */
+                idat.insert(idat.end(), cdata, cdata + clen);
+            } else if (ctype == 0x49454E44u) { /* IEND */
+                break;
+            }
+            off += 12u + (size_t)clen;
+        }
+        uint32_t bpp = 0;
+        if (bit_depth == 8u) {
+            if (color_type == 6u) bpp = 4u;      /* RGBA */
+            else if (color_type == 2u) bpp = 3u; /* RGB */
+            else if (color_type == 4u) bpp = 2u; /* Gray+A */
+            else if (color_type == 0u || color_type == 3u) bpp = 1u; /* Gray / Palette */
+        }
+        if (pw > 0u && ph > 0u && pw <= 8192u && ph <= 8192u && bpp > 0u && !idat.empty()) {
+            size_t stride = (size_t)pw * bpp;
+            size_t raw_sz = (stride + 1u) * (size_t)ph;
+            std::vector<uint8_t> raw(raw_sz);
+            uLongf dst_len = (uLongf)raw_sz;
+            if (uncompress(raw.data(), &dst_len, idat.data(), (uLong)idat.size()) == Z_OK) {
+                std::vector<uint8_t> prev(stride, 0), cur(stride, 0);
+                std::vector<uint8_t> bgra((size_t)pw * (size_t)ph * 4u);
+                auto paeth = [](int a, int b, int c) -> int {
+                    int pa = abs(b - c), pb = abs(a - c), pc = abs(a + b - 2 * c);
+                    return (pa <= pb && pa <= pc) ? a : (pb <= pc ? b : c);
+                };
+                for (uint32_t y = 0; y < ph; ++y) {
+                    const uint8_t *row = raw.data() + (size_t)y * (stride + 1u);
+                    uint8_t filt = row[0];
+                    const uint8_t *src_r = row + 1;
+                    for (size_t x = 0; x < stride; ++x) {
+                        int a = (x >= bpp) ? cur[x - bpp] : 0;
+                        int b = prev[x];
+                        int c = (x >= bpp) ? prev[x - bpp] : 0;
+                        int v = src_r[x];
+                        if (filt == 1) v += a;
+                        else if (filt == 2) v += b;
+                        else if (filt == 3) v += (a + b) / 2;
+                        else if (filt == 4) v += paeth(a, b, c);
+                        cur[x] = (uint8_t)(v & 0xFF);
+                    }
+                    uint8_t *dst_p = bgra.data() + (size_t)y * (size_t)pw * 4u;
+                    for (uint32_t x = 0; x < pw; ++x) {
+                        uint8_t r = 0, g = 0, bl = 0, a = 255;
+                        if (color_type == 6u) { r = cur[x*4]; g = cur[x*4+1]; bl = cur[x*4+2]; a = cur[x*4+3]; }
+                        else if (color_type == 2u) { r = cur[x*3]; g = cur[x*3+1]; bl = cur[x*3+2]; }
+                        else if (color_type == 4u) { r = g = bl = cur[x*2]; a = cur[x*2+1]; }
+                        else if (color_type == 0u) { r = g = bl = cur[x]; }
+                        else if (color_type == 3u) {
+                            uint32_t idx = cur[x];
+                            if (idx * 3u + 2u < plte.size()) { r = plte[idx*3]; g = plte[idx*3+1]; bl = plte[idx*3+2]; }
+                            if (idx < trns.size()) a = trns[idx];
+                        }
+                        dst_p[x*4+0] = bl; dst_p[x*4+1] = g; dst_p[x*4+2] = r; dst_p[x*4+3] = a;
+                    }
+                    prev.swap(cur);
+                }
+                D3DFORMAT use_fmt = (fmt == D3DFMT_UNKNOWN || (uint32_t)fmt == 0xFFFFFFFEu) ? D3DFMT_A8R8G8B8 : fmt;
+                if (use_fmt != D3DFMT_A8R8G8B8 && use_fmt != D3DFMT_X8R8G8B8) use_fmt = D3DFMT_A8R8G8B8;
+                uint32_t use_w = (w == 0u || w == 0xFFFFFFFFu || w == 0xFFFFFFFEu) ? pw : w;
+                uint32_t use_h = (h == 0u || h == 0xFFFFFFFFu || h == 0xFFFFFFFEu) ? ph : h;
+                if (src_info) {
+                    src_info->Width = pw; src_info->Height = ph; src_info->Depth = 1u;
+                    src_info->MipLevels = 1u; src_info->Format = (uint32_t)use_fmt;
+                    src_info->ResourceType = (uint32_t)D3DRTYPE_TEXTURE; src_info->ImageFileFormat = 3u; /* PNG */
+                }
+                hr = dev->CreateTexture(use_w, use_h, 1u, 0u, use_fmt, D3DPOOL_SYSTEMMEM, &tmp_tex, nullptr);
+                if (SUCCEEDED(hr) && tmp_tex) {
+                    D3DLOCKED_RECT lr{};
+                    if (SUCCEEDED(tmp_tex->LockRect(0, &lr, nullptr, 0)) && lr.pBits) {
+                        for (uint32_t y = 0; y < use_h; ++y) {
+                            uint32_t sy = (y * ph) / use_h;
+                            uint8_t *dr = (uint8_t *)lr.pBits + (size_t)y * (size_t)lr.Pitch;
+                            const uint8_t *sr = bgra.data() + (size_t)sy * (size_t)pw * 4u;
+                            if (use_w == pw) {
+                                memcpy(dr, sr, (size_t)pw * 4u);
+                            } else {
+                                for (uint32_t x = 0; x < use_w; ++x) {
+                                    uint32_t sx = (x * pw) / use_w;
+                                    memcpy(dr + x * 4u, sr + sx * 4u, 4u);
+                                }
+                            }
+                        }
+                        tmp_tex->UnlockRect(0);
+                    }
+                }
+            }
+        }
+    }
 #endif
     if (SUCCEEDED(hr) && tmp_tex) {
         D3DSURFACE_DESC desc{};
@@ -594,6 +716,20 @@ static void shim_D3DXCreateTextureFromFileInMemoryEx(CPU *c) {
 #ifdef _WIN32
                             if (g_d3dx.LoadSurfaceFromSurface) {
                                 g_d3dx.LoadSurfaceFromSurface(s_dst, nullptr, nullptr, s_src, nullptr, nullptr, 1u, 0u);
+                            }
+#else
+                            D3DSURFACE_DESC sd{};
+                            s_src->GetDesc(&sd);
+                            D3DLOCKED_RECT lrs{}, lrd{};
+                            if (SUCCEEDED(s_src->LockRect(&lrs, nullptr, D3DLOCK_READONLY)) &&
+                                SUCCEEDED(s_dst->LockRect(&lrd, nullptr, 0))) {
+                                uint32_t rb = (lrs.Pitch < lrd.Pitch) ? (uint32_t)lrs.Pitch : (uint32_t)lrd.Pitch;
+                                for (uint32_t y = 0; y < sd.Height; ++y) {
+                                    memcpy((uint8_t *)lrd.pBits + (size_t)y * (size_t)lrd.Pitch,
+                                           (const uint8_t *)lrs.pBits + (size_t)y * (size_t)lrs.Pitch, rb);
+                                }
+                                s_dst->UnlockRect();
+                                s_src->UnlockRect();
                             }
 #endif
                         }
@@ -640,6 +776,28 @@ static void shim_D3DXLoadSurfaceFromMemory(CPU *c) {
         hr = g_d3dx.LoadSurfaceFromMemory(dst, dst_pal, dst_rc, src, src_fmt, src_pitch,
                                           src_pal, src_rc, filter, colorkey);
     }
+#else
+    (void)dst_pal; (void)src_pal; (void)filter; (void)colorkey;
+    D3DSURFACE_DESC dd{};
+    dst->GetDesc(&dd);
+    uint32_t sw = src_rc ? (uint32_t)(src_rc->right - src_rc->left) : dd.Width;
+    uint32_t sh = src_rc ? (uint32_t)(src_rc->bottom - src_rc->top) : dd.Height;
+    uint32_t bpp = (dd.Format == D3DFMT_A8 || dd.Format == D3DFMT_L8) ? 1u
+                 : (dd.Format == D3DFMT_R5G6B5 || dd.Format == D3DFMT_A4R4G4B4 || dd.Format == D3DFMT_A1R5G5B5) ? 2u : 4u;
+    int is_bc = (dd.Format == D3DFMT_DXT1 || dd.Format == D3DFMT_DXT3 || dd.Format == D3DFMT_DXT5);
+    D3DLOCKED_RECT lr{};
+    hr = dst->LockRect(&lr, dst_rc, 0);
+    if (SUCCEEDED(hr) && lr.pBits) {
+        uint32_t rows = is_bc ? ((sh + 3u) / 4u) : sh;
+        uint32_t row_bytes = is_bc ? (((sw + 3u) / 4u) * (dd.Format == D3DFMT_DXT1 ? 8u : 16u)) : (sw * bpp);
+        if (row_bytes > (uint32_t)lr.Pitch) row_bytes = (uint32_t)lr.Pitch;
+        if (row_bytes > src_pitch) row_bytes = src_pitch;
+        for (uint32_t y = 0; y < rows; ++y) {
+            memcpy((uint8_t *)lr.pBits + (size_t)y * (size_t)lr.Pitch,
+                   (const uint8_t *)src + (size_t)y * (size_t)src_pitch, row_bytes);
+        }
+        dst->UnlockRect();
+    }
 #endif
     static std::atomic<uint32_t> n{0};
     if (n.fetch_add(1u) < 20u) {
@@ -668,6 +826,45 @@ static void shim_D3DXLoadSurfaceFromSurface(CPU *c) {
     ensure_host_d3dx9();
     if (g_d3dx.LoadSurfaceFromSurface) {
         hr = g_d3dx.LoadSurfaceFromSurface(dst, dst_pal, dst_rc, src, src_pal, src_rc, filter, colorkey);
+    }
+#else
+    (void)dst_pal; (void)src_pal; (void)filter; (void)colorkey;
+    D3DSURFACE_DESC sd{}, dd{};
+    src->GetDesc(&sd);
+    dst->GetDesc(&dd);
+    uint32_t sw = src_rc ? (uint32_t)(src_rc->right - src_rc->left) : sd.Width;
+    uint32_t sh = src_rc ? (uint32_t)(src_rc->bottom - src_rc->top) : sd.Height;
+    uint32_t dw = dst_rc ? (uint32_t)(dst_rc->right - dst_rc->left) : dd.Width;
+    uint32_t dh = dst_rc ? (uint32_t)(dst_rc->bottom - dst_rc->top) : dd.Height;
+    int is_bc = (sd.Format == D3DFMT_DXT1 || sd.Format == D3DFMT_DXT3 || sd.Format == D3DFMT_DXT5);
+    D3DLOCKED_RECT lrs{}, lrd{};
+    hr = src->LockRect(&lrs, src_rc, D3DLOCK_READONLY);
+    if (SUCCEEDED(hr)) {
+        hr = dst->LockRect(&lrd, dst_rc, 0);
+        if (SUCCEEDED(hr) && lrs.pBits && lrd.pBits) {
+            if (is_bc || (sw == dw && sh == dh && sd.Format == dd.Format)) {
+                uint32_t rows = is_bc ? ((sh + 3u) / 4u) : (sh < dh ? sh : dh);
+                uint32_t rb = (lrs.Pitch < lrd.Pitch) ? (uint32_t)lrs.Pitch : (uint32_t)lrd.Pitch;
+                for (uint32_t y = 0; y < rows; ++y) {
+                    memcpy((uint8_t *)lrd.pBits + (size_t)y * (size_t)lrd.Pitch,
+                           (const uint8_t *)lrs.pBits + (size_t)y * (size_t)lrs.Pitch, rb);
+                }
+            } else {
+                uint32_t bpp = (dd.Format == D3DFMT_A8 || dd.Format == D3DFMT_L8) ? 1u
+                             : (dd.Format == D3DFMT_R5G6B5 || dd.Format == D3DFMT_A4R4G4B4) ? 2u : 4u;
+                for (uint32_t y = 0; y < dh; ++y) {
+                    uint32_t sy = (y * sh) / (dh ? dh : 1u);
+                    uint8_t *dr = (uint8_t *)lrd.pBits + (size_t)y * (size_t)lrd.Pitch;
+                    const uint8_t *sr = (const uint8_t *)lrs.pBits + (size_t)sy * (size_t)lrs.Pitch;
+                    for (uint32_t x = 0; x < dw; ++x) {
+                        uint32_t sx = (x * sw) / (dw ? dw : 1u);
+                        memcpy(dr + (size_t)x * bpp, sr + (size_t)sx * bpp, bpp);
+                    }
+                }
+            }
+            dst->UnlockRect();
+        }
+        src->UnlockRect();
     }
 #endif
     static std::atomic<uint32_t> n{0};

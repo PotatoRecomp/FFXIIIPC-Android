@@ -1,0 +1,124 @@
+cmake_minimum_required(VERSION 3.22)
+project(ff13_recomp_android C CXX)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# Cap parallel compilation of huge lifted C chunks to avoid OOM.
+set(FF13_LIFTED_JOBS 3 CACHE STRING "Parallel compile jobs for lifted C chunks")
+set_property(GLOBAL APPEND PROPERTY JOB_POOLS lifted_pool=${FF13_LIFTED_JOBS})
+
+set(FF13_LIFTED_OPT "-O2" CACHE STRING "Optimization level for lifted ARM64 C chunks")
+
+get_filename_component(FF13_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+set(FF13_LIFTED_DIR "${FF13_ROOT}/generated/lifted" CACHE PATH "Directory containing lifted C chunks")
+set(FF13_REFS_SKYRIM "${FF13_ROOT}/refs/Skyrim_Android" CACHE PATH "Read-only Skyrim_Android reference directory")
+
+if(NOT EXISTS "${FF13_LIFTED_DIR}/ff13_table.c")
+    message(FATAL_ERROR "Missing ${FF13_LIFTED_DIR}/ff13_table.c. Run python tools/recomp/lift.py first.")
+endif()
+if(NOT EXISTS "${FF13_REFS_SKYRIM}/android/app/jni/dxvk/CMakeLists.txt")
+    message(FATAL_ERROR "Missing DXVK-Native CMakeLists under ${FF13_REFS_SKYRIM}/android/app/jni/dxvk.")
+endif()
+
+# ---- Third-party Android native dependencies (out-of-tree build; refs/ stays read-only) ----
+set(SDL_SHARED ON CACHE BOOL "" FORCE)
+set(SDL_STATIC OFF CACHE BOOL "" FORCE)
+set(SDL_TEST OFF CACHE BOOL "" FORCE)
+add_subdirectory("${FF13_REFS_SKYRIM}/android/app/jni/SDL2" "${CMAKE_BINARY_DIR}/deps/SDL2")
+add_subdirectory("${FF13_REFS_SKYRIM}/android/app/jni/dxvk" "${CMAKE_BINARY_DIR}/deps/dxvk")
+
+# ---- Lifted x86-32 -> ARM64 C chunks ----
+file(GLOB FF13_LIFTED_CHUNKS CONFIGURE_DEPENDS "${FF13_LIFTED_DIR}/ff13_[0-9][0-9].c")
+list(SORT FF13_LIFTED_CHUNKS)
+list(LENGTH FF13_LIFTED_CHUNKS FF13_LIFTED_CHUNK_COUNT)
+if(FF13_LIFTED_CHUNK_COUNT EQUAL 0)
+    message(FATAL_ERROR "No lifted chunk files (ff13_00.c..ff13_63.c) found in ${FF13_LIFTED_DIR}.")
+endif()
+message(STATUS "ff13_recomp_android: found ${FF13_LIFTED_CHUNK_COUNT} lifted C chunks")
+
+add_library(ff13_lifted OBJECT
+    ${FF13_LIFTED_CHUNKS}
+    "${FF13_LIFTED_DIR}/ff13_table.c"
+    "${FF13_LIFTED_DIR}/ff13_iat.c"
+)
+set_property(TARGET ff13_lifted PROPERTY JOB_POOL_COMPILE lifted_pool)
+target_include_directories(ff13_lifted PRIVATE
+    "${FF13_ROOT}/runtime/cpu"
+    "${FF13_LIFTED_DIR}"
+)
+target_compile_options(ff13_lifted PRIVATE
+    ${FF13_LIFTED_OPT}
+    -g0
+    -fno-strict-aliasing
+    -fwrapv
+    -fsigned-char
+    -fPIC
+    -w
+)
+
+# ---- Portable HLE runtime + DXVK-Native D3D9 bridge + SDL2/AAudio platform ----
+add_library(main SHARED
+    "${FF13_ROOT}/runtime/cpu/fpu.c"
+    "${FF13_ROOT}/runtime/loader/sha256.c"
+    "${FF13_ROOT}/runtime/loader/mem.c"
+    "${FF13_ROOT}/runtime/loader/loader.c"
+    "${FF13_ROOT}/runtime/loader/dispatch.c"
+    "${FF13_ROOT}/runtime/loader/diag_posix.c"
+    "${FF13_ROOT}/runtime/loader/crt_overrides.c"
+    "${FF13_ROOT}/runtime/loader/main.c"
+    "${FF13_ROOT}/runtime/loader/entry_android.c"
+    "${FF13_ROOT}/runtime/platform/platform_sdl.c"
+    "${FF13_ROOT}/runtime/win32/kernel32.c"
+    "${FF13_ROOT}/runtime/win32/user32.c"
+    "${FF13_ROOT}/runtime/win32/gdi32.c"
+    "${FF13_ROOT}/runtime/win32/winmm.c"
+    "${FF13_ROOT}/runtime/win32/misc_win32.c"
+    "${FF13_ROOT}/runtime/com/ole.c"
+    "${FF13_ROOT}/runtime/com/xaudio2.c"
+    "${FF13_ROOT}/runtime/middleware/bink2.c"
+    "${FF13_ROOT}/runtime/middleware/sgw.c"
+    "${FF13_ROOT}/runtime/graphics/d3d9_bridge.cpp"
+    "${FF13_ROOT}/runtime/graphics/d3d9_bridge_gen.cpp"
+    "${FF13_ROOT}/runtime/graphics/d3dx9.cpp"
+    "${FF13_ROOT}/runtime/input/dinput8.c"
+    $<TARGET_OBJECTS:ff13_lifted>
+)
+
+target_include_directories(main PRIVATE
+    "${FF13_ROOT}/runtime/cpu"
+    "${FF13_ROOT}/runtime/loader"
+    "${FF13_ROOT}/runtime/graphics"
+    "${FF13_LIFTED_DIR}"
+    "${FF13_REFS_SKYRIM}/android/app/jni/sdlinc"
+    "${FF13_REFS_SKYRIM}/android/app/jni/dxvk/include/native/directx"
+    "${FF13_REFS_SKYRIM}/android/app/jni/dxvk/include/native/windows"
+    "${FF13_REFS_SKYRIM}/android/app/jni/dxvk/include/native"
+)
+
+target_compile_definitions(main PRIVATE
+    DXVK_NATIVE
+    FF13_USE_SDL2
+    _FILE_OFFSET_BITS=64
+)
+
+target_compile_options(main PRIVATE
+    -O2
+    -fno-strict-aliasing
+    -fwrapv
+    -fsigned-char
+    -fPIC
+    -Wno-deprecated-declarations
+    -Wno-unused-parameter
+    -Wno-missing-field-initializers
+)
+
+target_link_libraries(main PRIVATE
+    SDL2
+    dxvk_d3d9
+    z
+    m
+    log
+    android
+)

@@ -131,6 +131,8 @@ static void sample_dik_keyboard(uint8_t out[256]) {
             out[k_map[i].dik] = 0x80u;
         }
     }
+#elif defined(FF13_USE_SDL2)
+    rt_platform_sample_dik(out);
 #endif
 }
 
@@ -216,6 +218,20 @@ SHIM(didev_get_device_state) {
             M8(dst + 12u) = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) ? 0x80u : 0u;
             M8(dst + 13u) = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) ? 0x80u : 0u;
             M8(dst + 14u) = (GetAsyncKeyState(VK_MBUTTON) & 0x8000) ? 0x80u : 0u;
+        }
+#elif defined(FF13_USE_SDL2)
+        int32_t dx = 0, dy = 0;
+        uint8_t btns[3] = {0, 0, 0};
+        rt_platform_sample_mouse(&dx, &dy, btns);
+        if (cb >= 12u) {
+            M32(dst + 0u) = (uint32_t)dx;
+            M32(dst + 4u) = (uint32_t)dy;
+            M32(dst + 8u) = 0u;
+        }
+        if (cb >= 15u) {
+            M8(dst + 12u) = btns[0];
+            M8(dst + 13u) = btns[1];
+            M8(dst + 14u) = btns[2];
         }
 #endif
     }

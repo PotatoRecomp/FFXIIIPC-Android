@@ -215,6 +215,16 @@ void rt_diag_install_crash_handler(void);
 void rt_diag_dump_state(GuestThread *gt, const char *reason, uint32_t fault_va, int has_fault_va);
 void rt_diag_flush(void);
 
+/* ---- SDL2 / Android platform layer hooks (platform_sdl.c when FF13_USE_SDL2) ---- */
+void rt_platform_init(void);
+void *rt_platform_window(void);
+void rt_platform_pump(void);
+void rt_platform_get_size(uint32_t *w, uint32_t *h);
+void rt_platform_sample_dik(uint8_t out[256]);
+void rt_platform_sample_mouse(int32_t *dx, int32_t *dy, uint8_t buttons[3]);
+int  rt_platform_vk_down(int vk);
+int  rt_platform_quit_requested(void);
+
 /* ---- PE Loader (loader.c) ---- */
 void rt_load_ff13_pe(const char *exe_path);
 

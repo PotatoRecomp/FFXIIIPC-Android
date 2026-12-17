@@ -8,9 +8,32 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 
 ## [Unreleased]
 
+---
+
+## [M4] — 2026-12-18 (Android ARM64 Bring-Up Build & Local Save Fix)
+
+### Added
+- Android ARM64 NDK CMake build ([android/jni/CMakeLists.txt](android/jni/CMakeLists.txt)) and offline APK packaging script ([tools/build/build_android.ps1](tools/build/build_android.ps1)) building `libSDL2.so`, `libdxvk_d3d9.so` (DXVK-Native 1.9.2b out-of-tree against `refs/Skyrim_Android`), all 64 lifted ARM64 C chunks (`ff13_00.c`..`ff13_63.c`), and `libmain.so` into a zipaligned, v3-signed debug APK (`build/android/ff13-recomp-debug.apk`).
+- Android Java launcher and SDL2 activity ([android/app/src/main/AndroidManifest.xml](android/app/src/main/AndroidManifest.xml), [LauncherActivity.java](android/app/src/main/java/com/ff13recomp/app/LauncherActivity.java), [FF13Activity.java](android/app/src/main/java/com/ff13recomp/app/FF13Activity.java), Gradle project files under `android/`).
+- SDL2 Android platform layer ([runtime/platform/platform_sdl.c](runtime/platform/platform_sdl.c), [runtime/loader/entry_android.c](runtime/loader/entry_android.c)) implementing Vulkan window creation (`DXVK_WSI_SDL2`), `SDL_GameController` hotplug and FF13 DIK key mapping, and multi-touch control zones.
+- POSIX/Android crash signal handler and watchdog ([runtime/loader/diag_posix.c](runtime/loader/diag_posix.c)) logging `SIGSEGV`/`SIGBUS`/`SIGILL`/`SIGABRT`/`SIGFPE` guest VAs and 64-entry ICALL rings to `stderr`, log files, and Android `logcat`.
+- Portable non-Windows PNG decoder in [runtime/graphics/d3dx9.cpp](runtime/graphics/d3dx9.cpp) backed by Android system `zlib` (`-lz`), supporting `SrcDataSize=0xFFFFFFFF` and 8-bit RGB/RGBA/Gray/Gray+A/Palette PNGs, plus portable `D3DXLoadSurfaceFromSurface` and `D3DXLoadSurfaceFromMemory`.
+- Third-party license text [LICENSES/SDL2-zlib.txt](LICENSES/SDL2-zlib.txt) and SDL2/DXVK-Native entries in [LICENSES/THIRD-PARTY-NOTICES.md](LICENSES/THIRD-PARTY-NOTICES.md).
+
+### Changed
+- Ported [runtime/win32/kernel32.c](runtime/win32/kernel32.c), [runtime/win32/winmm.c](runtime/win32/winmm.c), [runtime/middleware/bink2.c](runtime/middleware/bink2.c), [runtime/loader/dispatch.c](runtime/loader/dispatch.c), [runtime/loader/main.c](runtime/loader/main.c), and [runtime/graphics/d3d9_bridge.cpp](runtime/graphics/d3d9_bridge.cpp) to full POSIX/Android LP64 compatibility (case-insensitive POSIX path resolution, `pthread_create`, `opendir`/`fnmatch`, `pread` file mappings, `clock_gettime`, `pthread_cond_timedwait`, and `__android_log_vprint`).
+- Wired `#ifdef FF13_USE_SDL2` paths in [runtime/win32/user32.c](runtime/win32/user32.c), [runtime/input/dinput8.c](runtime/input/dinput8.c), and [runtime/com/xaudio2.c](runtime/com/xaudio2.c) (`SDL_OpenAudioDevice` 48 kHz stereo S16 over AAudio).
+
 ### Fixed
+- [runtime/middleware/sgw.c](runtime/middleware/sgw.c): changed `sgw::vtable[2]` (`IsCloudEnabled`, verified at `sgw.dll` RVA `0x11D0`) from returning `1` to `0` so Final Fantasy XIII disables Steam Cloud and reads/writes local saves under `SHGetFolderPathA` (`SquareEnix/FinalFantasyXIII/save/ff13-%02d.dat`).
 - [runtime/win32/user32.c](runtime/win32/user32.c): stopped `SetCursorPos` from warping/locking the host mouse cursor and kept host cursor visibility intact in `ShowCursor` (virtual guest counter only) so windowed play never traps the user's pointer.
 - [runtime/input/dinput8.c](runtime/input/dinput8.c): gated DirectInput8 mouse polling to when the game window is the foreground window.
+
+### Verified
+- Android ARM64 NDK build + APK packaging (`powershell -ExecutionPolicy Bypass -File tools\build\build_android.ps1 -LiftedOpt -O1 -LiftedJobs 3`, `exit code 0`): produced `libmain.so` (`84.83 MB`), `libdxvk_d3d9.so` (`24.63 MB`), `libSDL2.so` (`5.86 MB`), `libc++_shared.so` (`9.24 MB`), and `build/android/ff13-recomp-debug.apk` (`118.85 MB`, verified via `apksigner verify --verbose`, `exit code 0`).
+- Standalone ARM64 difftest ELF (`build/tests/difftest/dut_arm64`, `EM_AARCH64`) executed directly on real Snapdragon 732G ARM64 hardware (`2209116AG` / `sm6150`, Android 13 API 33) vs x86-32 hardware oracle (`oracle32.exe`): `45/46` exact bit-for-bit match, with the sole 1-bit difference being the IEEE-754 default quiet NaN sign bit on `sqrtf(-4.125f)` (`0xFFC00000` on x86-32 vs `0x7FC00000` on AArch64).
+- Windows x64 regression checks: `powershell -ExecutionPolicy Bypass -File tools\build\build_win.ps1` (`exit code 0`), `python tools/verify/difftest.py` (`46/46 PASSED`, `exit code 0`), and `ff13_host.exe --stop-at-d3d9` (`exit code 0`).
+- Not yet verified on physical Android device: APK installation (`adb install`) and live on-device First `Present()` / gameplay (awaiting user approval to install APK and transfer `white_data`).
 
 ---
 

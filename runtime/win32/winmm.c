@@ -1,7 +1,8 @@
 /* WINMM.dll HLE implementation covering all 6 static imports of ffxiiiimg.exe.
  *
  * Implements reusable multimedia timer threads for timeSetEvent / timeKillEvent
- * (observed in FF13 boot: timeSetEvent(delay=1, cb=0x01001360, flags=TIME_PERIODIC)).
+ * (observed in FF13 boot: timeSetEvent(delay=1, cb=0x01001360, flags=TIME_PERIODIC))
+ * on both Windows x64 (high-res waitable timer) and POSIX/Android ARM64 (pthread + nanosleep).
  */
 #include "rt.h"
 #include <string.h>
@@ -9,14 +10,23 @@
 #ifdef _WIN32
 #include <mmsystem.h>
 #include <process.h>
+#else
+#include <pthread.h>
+#include <time.h>
 #endif
 
-SHIM(timeGetTime) {
+static uint32_t host_time_ms(void) {
 #ifdef _WIN32
-    RET((uint32_t)timeGetTime(), 0);
+    return (uint32_t)timeGetTime();
 #else
-    RET(0, 0);
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint32_t)((uint64_t)ts.tv_sec * 1000ull + (uint64_t)ts.tv_nsec / 1000000ull);
 #endif
+}
+
+SHIM(timeGetTime) {
+    RET(host_time_ms(), 0);
 }
 
 SHIM(timeBeginPeriod) {
@@ -55,6 +65,9 @@ typedef struct {
     uint32_t flags;
 #ifdef _WIN32
     HANDLE thread;
+#else
+    pthread_t thread;
+    int has_thread;
 #endif
 } MmTimer;
 
@@ -117,6 +130,36 @@ static unsigned __stdcall mm_timer_proc(void *param) {
     rt_thread_free(gt);
     return 0;
 }
+#else
+static void *mm_timer_proc_posix(void *param) {
+    MmTimer *tm = (MmTimer *)param;
+    GuestThread *gt = rt_thread_alloc(0x8000u + tm->id);
+    if (!gt) return NULL;
+    rt_set_current_thread(gt);
+
+    uint32_t delay = tm->delay_ms ? tm->delay_ms : 1u;
+    int periodic = (tm->flags & 1u /* TIME_PERIODIC */) != 0u;
+    uint32_t cb_type = tm->flags & 0x30u;
+
+    struct timespec req;
+    req.tv_sec  = (time_t)(delay / 1000u);
+    req.tv_nsec = (long)(delay % 1000u) * 1000000L;
+
+    while (tm->active) {
+        nanosleep(&req, NULL);
+        if (!tm->active) break;
+        if (cb_type == 0u /* TIME_CALLBACK_FUNCTION */ && tm->cb) {
+            uint32_t args[5] = { tm->id, 0u, tm->user, 0u, 0u };
+            rt_invoke(&gt->cpu, tm->cb, 5, args);
+        }
+        if (!periodic) break;
+    }
+
+    tm->active = 0;
+    rt_set_current_thread(NULL);
+    rt_thread_free(gt);
+    return NULL;
+}
 #endif
 
 SHIM(timeSetEvent) {
@@ -155,6 +198,19 @@ SHIM(timeSetEvent) {
         rt_mutex_unlock(&g_timer_lock);
         RET(0u, 5);
     }
+#else
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 4u * 1024u * 1024u);
+    int rc = pthread_create(&slot->thread, &attr, mm_timer_proc_posix, slot);
+    pthread_attr_destroy(&attr);
+    if (rc != 0) {
+        slot->active = 0;
+        rt_mutex_unlock(&g_timer_lock);
+        RET(0u, 5);
+    }
+    pthread_detach(slot->thread);
+    slot->has_thread = 1;
 #endif
     rt_mutex_unlock(&g_timer_lock);
     LOG("[winmm] timeSetEvent(delay=%u res=%u cb=0x%08X user=0x%08X flags=0x%X) -> id=%u",
@@ -176,19 +232,16 @@ SHIM(timeKillEvent) {
     RET(0u /* TIMERR_NOERROR */, 1);
 }
 
-#define WMM(name) { "WINMM.dll", #name, shim_##name }
-
 static const ShimDef g_winmm_shims[] = {
-    WMM(timeEndPeriod),
-    WMM(timeKillEvent),
-    WMM(timeSetEvent),
-    WMM(timeBeginPeriod),
-    WMM(timeGetTime),
-    WMM(timeGetDevCaps),
+    { "WINMM.dll", "timeGetTime",     shim_timeGetTime },
+    { "WINMM.dll", "timeBeginPeriod", shim_timeBeginPeriod },
+    { "WINMM.dll", "timeEndPeriod",   shim_timeEndPeriod },
+    { "WINMM.dll", "timeGetDevCaps",  shim_timeGetDevCaps },
+    { "WINMM.dll", "timeSetEvent",    shim_timeSetEvent },
+    { "WINMM.dll", "timeKillEvent",   shim_timeKillEvent },
     { NULL, NULL, NULL }
 };
 
 void rt_register_winmm(void) {
-    ensure_timer_lock();
     rt_register_shims(g_winmm_shims);
 }
