@@ -141,12 +141,18 @@ static void *mm_timer_proc_posix(void *param) {
     int periodic = (tm->flags & 1u /* TIME_PERIODIC */) != 0u;
     uint32_t cb_type = tm->flags & 0x30u;
 
-    struct timespec req;
-    req.tv_sec  = (time_t)(delay / 1000u);
-    req.tv_nsec = (long)(delay % 1000u) * 1000000L;
+    uint64_t period_ns = (uint64_t)delay * 1000000ull;
+    struct timespec next;
+    clock_gettime(CLOCK_MONOTONIC, &next);
 
     while (tm->active) {
-        nanosleep(&req, NULL);
+        next.tv_nsec += (long)(period_ns % 1000000000ull);
+        next.tv_sec  += (time_t)(period_ns / 1000000000ull);
+        if (next.tv_nsec >= 1000000000L) {
+            next.tv_nsec -= 1000000000L;
+            next.tv_sec  += 1;
+        }
+        clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);
         if (!tm->active) break;
         if (cb_type == 0u /* TIME_CALLBACK_FUNCTION */ && tm->cb) {
             uint32_t args[5] = { tm->id, 0u, tm->user, 0u, 0u };

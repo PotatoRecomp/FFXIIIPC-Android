@@ -33,6 +33,18 @@
     "0x01011D90": {
       "symbol": "qsort",
       "reason": "Measured #2/#3 lifted CPU hotspot in M5 simpleperf (4.84% combined with uint32 key comparator 0x00EC4440): MSVC 9.0 static CRT qsort (cdecl: base, num, width, comp); native host qsort with direct uint32 fast-path for 0x00EC4440."
+    },
+    "0x004584C0": {
+      "symbol": "Mat4_TransformPoint3",
+      "reason": "Measured 3D cutscene hotspot in M5 simpleperf (1.12% of T1): MSVC /Od SSE point transform (((m.row0*v.x + m.row1*v.y) + m.row2*v.z) + m.row3, thiscall ret 8); bit-exact ARM64 NEON/C override."
+    },
+    "0x00710860": {
+      "symbol": "Vec4_Dot4Splat",
+      "reason": "Measured 3D cutscene hotspot in M5 simpleperf (2.71% of T1): MSVC /Od SSE Vec4 dot-product (((p + p.y) + p.z) + p.w where p = a*b, thiscall ret 8); bit-exact ARM64 NEON/C override."
+    },
+    "0x00711F40": {
+      "symbol": "Mat3x4_TransformVec3",
+      "reason": "Measured #1 3D cutscene math hotspot in M5 simpleperf (3.19% of T1): MSVC /Od SSE 3x3 rotation/scale vector transform ((m.row0*v.x + m.row1*v.y) + m.row2*v.z, thiscall ret 8); bit-exact ARM64 NEON/C override."
     }
   }
 }

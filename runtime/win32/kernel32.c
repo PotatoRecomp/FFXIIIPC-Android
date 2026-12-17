@@ -937,11 +937,11 @@ SHIM(Sleep) {
     Sleep(ms);
 #else
     if (ms == 0u) {
-        if (++t_sleep0_streak <= 8u) {
+        /* Keep main thread T1 low-latency at job barriers (f_FFF670); only back off idle workers. */
+        if (cur_guest_tid(c) == 1u || ++t_sleep0_streak <= 16u) {
             sched_yield();
         } else {
-            /* Back off tight Sleep(0) worker spin loops (e.g. f_CE0A10) to free CPU cores. */
-            struct timespec req = { 0, 150000L }; /* 150 us */
+            struct timespec req = { 0, 100000L }; /* 100 us */
             nanosleep(&req, NULL);
         }
     } else {
@@ -959,10 +959,10 @@ SHIM(SleepEx) {
     Sleep(ms);
 #else
     if (ms == 0u) {
-        if (++t_sleep0_streak <= 8u) {
+        if (cur_guest_tid(c) == 1u || ++t_sleep0_streak <= 16u) {
             sched_yield();
         } else {
-            struct timespec req = { 0, 150000L };
+            struct timespec req = { 0, 100000L };
             nanosleep(&req, NULL);
         }
     } else {

@@ -16,10 +16,16 @@
   - **Optimasi Runtime, Sync & DXVK:** per-`Waitable` lock/condvar + fair `handoff` (`kernel32.c`, `rt.h`), lock-free COM slot table & `FastEventQuery` (`d3d9_bridge.cpp`, `vkGetEventStatus` `5.36% → 0.00%`, kernel spin `29.65% → 2.72%`), XAudio2 NEON mixer (`4.77% → <1.0%`), big-core affinity (`cpu6..7` @ 2.30 GHz) + `Sleep(0)` backoff, persistent DXVK cache + `dxvk.conf` mobile, exact multiply-shift BC1–BC5, dan `-O2 -march=armv8.2-a` LSE atomics (`__aarch64_swp4_acq_rel` `2.41% → 0.00%`).
   - **Hot-Function ARM64 NEON & Native `qsort`:** `f_4559B0`, `f_455F00`, `f_4586C0`, dan `f_1011D90` (`0x00EC4440` fast-path) di `runtime/loader/crt_overrides.c` + `config/ff13/overrides.json` — semua hilang dari top lifted hotspots `simpleperf`; total CPU samples 4 detik turun **9.841 → 4.546 (-53%)**.
   - **Static Recompilation `bink2w32.dll` (`KB2i`):** `tools/recomp/lift_bink2.py` (`659` fungsi, `0` trap, relokasi `0x04000000`, `loader.c`, `dispatch.c`, `bink2.c`). **Live Windows x64:** FMV `LMV` (`1280×736`, 5.160 frame) terputar bening **60.0 FPS** + 5.1 XAudio2 audio (`submits=654`, `nonzero_passes=807`). **Live Android `2209116AG` (`0.5-m5`, `120.38 MB`):** `bink2w32.dll` ter-load native ARM64 (`DllMain=1`) + fallback bersih bila `white_data/movie/` belum disalin; Title **25–43.2 FPS**, 3D Hanging Edge **21.3–28.0 FPS**, `TOTAL PSS 595 MB`, 0 crash.
+  - **Optimasi 3D Gameplay Lanjutan (M5.2 — Eliminasi Stall CPU/GPU):**
+    - `android/jni/dxvk_patches/dxvk_device_cached.cpp`: 64-entry LRU cache `VkFramebuffer` (memotong `vkCreateFramebuffer` di `DxvkCsThread` dari ~90% -> 0%).
+    - `d3d9_bridge.cpp`: promosi `D3DPOOL_MANAGED` VB/IB ke `DIRECT` (`DEFAULT|DYNAMIC|WRITEONLY`) + smart `DISCARD`/`NOOVERWRITE` (`FlushBuffer` `__memcpy` turun dari 41.87% T1 -> <1.5%), `FastEventQuery` diperluas ke `TIMESTAMP`/`TIMESTAMPDISJOINT`/`TIMESTAMPFREQ` (menghilangkan 37% GPU-drain stall `f_EAFD50`), dan pengukuran `d3d_present` asli.
+    - `-Wl,-Bsymbolic` di `libmain.so` (`@plt` 3.19% -> 0%, ukuran `libmain.so` turun 1.34 MB -> `85.11 MB`), `-march=armv8.2-a` di `libdxvk_d3d9.so`, fast-path `rt_call`/`rt_call_ic`, 3 NEON override baru (`f_711F40`, `f_710860`, `f_4584C0`), `T1` low-latency `Sleep(0)`, dan `clock_nanosleep(TIMER_ABSTIME)` di `winmm.c`.
+    - **Hasil Terukur Live di `2209116AG` (720p, Adreno 618 stock):** Title/Intro **58.1–59.8 FPS**, Menu/Load **46.2–59.6 FPS**, 3D Hanging Edge awal **21.6–24.8 FPS**, close-up berat (rambut/bloom/DOF) **10.6–14.5 FPS** (`d3d_present=14–163 ms` membuktikan batas akhir sekarang murni GPU fillrate/bandwidth Adreno 618 stock di 720p tanpa hardware BC).
 - **Follow-up Opsional (Pasca-M5):**
-  1. Integrasi `libadrenotools` + driver Turnip (sudah ada zip Turnip di `/sdcard/Download/` HP user) agar Adreno 618 memakai hardware `textureCompressionBC` dan menghilangkan overhead software BC decode + KGSL `vkCreateFramebuffer`.
-  2. Salin folder `white_data/movie/` (atau sampel `z000_us.win32.wmp`) ke `/sdcard/ff13/white_data/movie/` jika user ingin uji FMV `KB2i` langsung di HP Android.
-  3. File legacy M2 `runtime/graphics/d3d9_boot.c` dan `runtime/input/dinput8_stub.c` masih dipertahankan sampai disetujui user untuk dihapus.
+  1. Tambahkan pemilih resolusi render internal (`1280×720` / `960×540` / `854×480`) di `LauncherActivity` (~2× fillrate GPU di Adreno 618 untuk target 25–30 FPS stabil tanpa slow motion di battle berat).
+  2. Integrasi `libadrenotools` + driver Turnip (sudah ada zip Turnip di `/sdcard/Download/` HP user) agar Adreno 618 memakai hardware `textureCompressionBC` (4× lebih hemat bandwidth tekstur + shader `ir3` lebih cepat).
+  3. Salin folder `white_data/movie/` (atau sampel `z000_us.win32.wmp`) ke `/sdcard/ff13/white_data/movie/` jika user ingin uji FMV `KB2i` langsung di HP Android.
+  4. File legacy M2 `runtime/graphics/d3d9_boot.c` dan `runtime/input/dinput8_stub.c` masih dipertahankan sampai disetujui user untuk dihapus.
 
 ---
 

@@ -82,6 +82,82 @@ static inline void mat4_mul_vec4_impl(CPU *c) {
 void f_4559B0(CPU *c) { mat4_mul_vec4_impl(c); }
 void f_455F00(CPU *c) { mat4_mul_vec4_impl(c); }
 
+/* 0x004584C0: (((row0 * v.x) + (row1 * v.y)) + (row2 * v.z)) + row3 */
+void f_4584C0(CPU *c) {
+    uint32_t m_va   = c->r[1];
+    uint32_t out_va = ARG(0);
+    uint32_t v_va   = ARG(1);
+#if defined(__aarch64__)
+    const float *m = (const float *)(MEM + m_va);
+    const float *v = (const float *)(MEM + v_va);
+    float32x4_t vv = vld1q_f32(v);
+    float32x4_t r0 = vmulq_laneq_f32(vld1q_f32(m + 0), vv, 0);
+    float32x4_t r1 = vmulq_laneq_f32(vld1q_f32(m + 4), vv, 1);
+    float32x4_t r2 = vmulq_laneq_f32(vld1q_f32(m + 8), vv, 2);
+    float32x4_t r3 = vld1q_f32(m + 12);
+    float32x4_t acc = vaddq_f32(vaddq_f32(vaddq_f32(r0, r1), r2), r3);
+    vst1q_f32((float *)(MEM + out_va), acc);
+#else
+    float m[16], v[4], out[4];
+    memcpy(m, MEM + m_va, 64);
+    memcpy(v, MEM + v_va, 16);
+    for (int k = 0; k < 4; ++k) {
+        out[k] = (((m[0 + k] * v[0]) + (m[4 + k] * v[1])) + (m[8 + k] * v[2])) + m[12 + k];
+    }
+    memcpy(MEM + out_va, out, 16);
+#endif
+    RET(out_va, 2);
+}
+
+/* 0x00711F40: ((row0 * v.x) + (row1 * v.y)) + (row2 * v.z) */
+void f_711F40(CPU *c) {
+    uint32_t m_va   = c->r[1];
+    uint32_t out_va = ARG(0);
+    uint32_t v_va   = ARG(1);
+#if defined(__aarch64__)
+    const float *m = (const float *)(MEM + m_va);
+    const float *v = (const float *)(MEM + v_va);
+    float32x4_t vv = vld1q_f32(v);
+    float32x4_t r0 = vmulq_laneq_f32(vld1q_f32(m + 0), vv, 0);
+    float32x4_t r1 = vmulq_laneq_f32(vld1q_f32(m + 4), vv, 1);
+    float32x4_t r2 = vmulq_laneq_f32(vld1q_f32(m + 8), vv, 2);
+    float32x4_t acc = vaddq_f32(vaddq_f32(r0, r1), r2);
+    vst1q_f32((float *)(MEM + out_va), acc);
+#else
+    float m[12], v[4], out[4];
+    memcpy(m, MEM + m_va, 48);
+    memcpy(v, MEM + v_va, 16);
+    for (int k = 0; k < 4; ++k) {
+        out[k] = ((m[0 + k] * v[0]) + (m[4 + k] * v[1])) + (m[8 + k] * v[2]);
+    }
+    memcpy(MEM + out_va, out, 16);
+#endif
+    RET(out_va, 2);
+}
+
+/* 0x00710860: p = a * b; out[k] = ((p[k] + p[1]) + p[2]) + p[3] */
+void f_710860(CPU *c) {
+    uint32_t a_va   = c->r[1];
+    uint32_t out_va = ARG(0);
+    uint32_t b_va   = ARG(1);
+#if defined(__aarch64__)
+    float32x4_t p  = vmulq_f32(vld1q_f32((const float *)(MEM + a_va)),
+                               vld1q_f32((const float *)(MEM + b_va)));
+    float32x4_t t1 = vaddq_f32(p,  vdupq_laneq_f32(p, 1));
+    float32x4_t t2 = vaddq_f32(t1, vdupq_laneq_f32(p, 2));
+    float32x4_t r  = vaddq_f32(t2, vdupq_laneq_f32(p, 3));
+    vst1q_f32((float *)(MEM + out_va), r);
+#else
+    float a[4], b[4], p[4], out[4];
+    memcpy(a, MEM + a_va, 16);
+    memcpy(b, MEM + b_va, 16);
+    for (int k = 0; k < 4; ++k) p[k] = a[k] * b[k];
+    for (int k = 0; k < 4; ++k) out[k] = ((p[k] + p[1]) + p[2]) + p[3];
+    memcpy(MEM + out_va, out, 16);
+#endif
+    RET(out_va, 2);
+}
+
 void f_4586C0(CPU *c) {
     uint32_t self_va = c->r[1];
     uint32_t out_va  = ARG(0);

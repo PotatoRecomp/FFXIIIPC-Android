@@ -50,9 +50,13 @@ static std::atomic<uint32_t> g_d3d9_create_count{0};
 
 void d3d9_note_dev_method(uint32_t slot, const char *name) {
     (void)name;
+#ifndef __ANDROID__
     if (slot < 128u) {
         g_dev_method_hits[slot].fetch_add(1u, std::memory_order_relaxed);
     }
+#else
+    (void)slot;
+#endif
 }
 
 void d3d9_trace_call(CPU *c, const char *name, int nargs) {
@@ -475,15 +479,33 @@ void B_IDirect3DDevice9_Present(CPU *c) {
 // GPU-drain spin loop (f_EB1670: CreateQuery(EVENT) -> Issue(END) -> while GetData == S_FALSE Sleep(0)),
 // which otherwise burns ~42% of main-thread time and prevents CPU/GPU overlap on mobile Vulkan.
 namespace {
+// Fast non-stalling D3D9 query for EVENT and TIMESTAMP queries.
+// Crystal Tools calls CreateQuery(EVENT) in f_EB1670 and CreateQuery(TIMESTAMP) in f_EAFD50
+// followed by a tight GetData(D3DGETDATA_FLUSH) + Sleep(0) loop every frame, which drains
+// the entire Vulkan GPU pipeline and serializes CPU and GPU execution on mobile drivers.
 class FastEventQuery final : public IDirect3DQuery9 {
     std::atomic<ULONG> refs_{1};
     IDirect3DDevice9 *dev_;
+    D3DQUERYTYPE qtype_;
+    uint64_t issued_ts_{0};
 public:
-    explicit FastEventQuery(IDirect3DDevice9 *dev) : dev_(dev) {
+    FastEventQuery(IDirect3DDevice9 *dev, D3DQUERYTYPE qtype) : dev_(dev), qtype_(qtype) {
         if (dev_) dev_->AddRef();
     }
     ~FastEventQuery() {
         if (dev_) dev_->Release();
+    }
+    static uint64_t mono_ns() {
+#ifdef _WIN32
+        LARGE_INTEGER li, freq;
+        QueryPerformanceCounter(&li);
+        QueryPerformanceFrequency(&freq);
+        return (uint64_t)((double)li.QuadPart * 1e9 / (double)freq.QuadPart);
+#else
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+#endif
     }
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) noexcept override {
         if (!ppv) return E_POINTER;
@@ -509,13 +531,31 @@ public:
         *ppDevice = dev_;
         return S_OK;
     }
-    D3DQUERYTYPE STDMETHODCALLTYPE GetType() noexcept override { return D3DQUERYTYPE_EVENT; }
-    DWORD STDMETHODCALLTYPE GetDataSize() noexcept override { return sizeof(BOOL); }
-    HRESULT STDMETHODCALLTYPE Issue(DWORD) noexcept override { return S_OK; }
+    D3DQUERYTYPE STDMETHODCALLTYPE GetType() noexcept override { return qtype_; }
+    DWORD STDMETHODCALLTYPE GetDataSize() noexcept override {
+        if (qtype_ == D3DQUERYTYPE_TIMESTAMP || qtype_ == D3DQUERYTYPE_TIMESTAMPFREQ)
+            return sizeof(uint64_t);
+        return sizeof(BOOL);
+    }
+    HRESULT STDMETHODCALLTYPE Issue(DWORD) noexcept override {
+        if (qtype_ == D3DQUERYTYPE_TIMESTAMP) issued_ts_ = mono_ns();
+        return S_OK;
+    }
     HRESULT STDMETHODCALLTYPE GetData(void *pData, DWORD dwSize, DWORD) noexcept override {
-        if (pData && dwSize >= sizeof(BOOL)) {
-            BOOL done = TRUE;
-            memcpy(pData, &done, sizeof(BOOL));
+        if (pData) {
+            if (qtype_ == D3DQUERYTYPE_TIMESTAMP && dwSize >= sizeof(uint64_t)) {
+                uint64_t ts = issued_ts_ ? issued_ts_ : mono_ns();
+                memcpy(pData, &ts, sizeof(uint64_t));
+            } else if (qtype_ == D3DQUERYTYPE_TIMESTAMPFREQ && dwSize >= sizeof(uint64_t)) {
+                uint64_t freq = 1000000000ull;
+                memcpy(pData, &freq, sizeof(uint64_t));
+            } else if (qtype_ == D3DQUERYTYPE_TIMESTAMPDISJOINT && dwSize >= sizeof(BOOL)) {
+                BOOL disjoint = FALSE;
+                memcpy(pData, &disjoint, sizeof(BOOL));
+            } else if (dwSize >= sizeof(BOOL)) {
+                BOOL done = TRUE;
+                memcpy(pData, &done, sizeof(BOOL));
+            }
         }
         return S_OK;
     }
@@ -528,9 +568,12 @@ void B_IDirect3DDevice9_CreateQuery(CPU *c) {
     D3DQUERYTYPE qtype = (D3DQUERYTYPE)ARG(1);
     uint32_t out_va = ARG(2);
     if (!d) { RET((uint32_t)D3DERR_INVALIDCALL, 3); }
-    if (qtype == D3DQUERYTYPE_EVENT) {
+    if (qtype == D3DQUERYTYPE_EVENT ||
+        qtype == D3DQUERYTYPE_TIMESTAMP ||
+        qtype == D3DQUERYTYPE_TIMESTAMPDISJOINT ||
+        qtype == D3DQUERYTYPE_TIMESTAMPFREQ) {
         if (!out_va) { RET((uint32_t)D3D_OK, 3); }
-        auto *q = new FastEventQuery(d);
+        auto *q = new FastEventQuery(d, qtype);
         M32(out_va) = d3d9_wrap(static_cast<IDirect3DQuery9 *>(q), IFACE_IDirect3DQuery9);
         RET((uint32_t)D3D_OK, 3);
     }
@@ -585,11 +628,13 @@ void B_IDirect3DSwapChain9_Present(CPU *c) {
     const RECT *dst = (const RECT *)GHOST_PTR(ARG(2));
     HWND dest_wnd = ARG(3) ? (HWND)rt_user32_get_host_hwnd(ARG(3)) : nullptr;
     const RGNDATA *dirty = (const RGNDATA *)GHOST_PTR(ARG(4));
+    uint32_t t0 = d3d_now_ms();
     HRESULT hr = s->Present(src, dst, dest_wnd, dirty, ARG(5));
+    uint32_t dt = d3d_now_ms() - t0;
     if (SUCCEEDED(hr)) {
         IDirect3DDevice9 *dev = nullptr;
         s->GetDevice(&dev);
-        on_present_completed(dev, 0u);
+        on_present_completed(dev, dt);
         if (dev) dev->Release();
     }
     RET((uint32_t)hr, 6);
@@ -641,10 +686,16 @@ struct Persist {
     std::function<void(const uint8_t *)> upload;
 };
 
+struct BufMirror {
+    uint32_t guest;
+    uint32_t total;
+    bool     is_dynamic;
+};
+
 std::mutex g_shadow_lock;
 std::map<std::pair<void *, uint32_t>, std::vector<Shadow>> g_shadows;
 std::map<std::pair<void *, uint32_t>, Persist> g_persist;
-std::unordered_map<void *, std::pair<uint32_t, uint32_t>> g_bufmirror; // host obj -> (guest va, total size)
+std::unordered_map<void *, BufMirror> g_bufmirror; // host obj -> guest mirror + total size + dynamic flag
 std::unordered_map<void *, D3DFORMAT> g_bc_emul; // host tex/surf emulated via A8R8G8B8 fallback
 
 D3DFORMAT bc_emul_get(void *obj) {
@@ -826,6 +877,58 @@ void d3d9_bc_decode_to_argb8888(D3DFORMAT fmt, const uint8_t *src, uint8_t *dst,
 /* Removed from the history: B_IDirect3DVolume9_LockBox(). Taken over from another project, rewritten later. */
 
 /* Removed from the history: B_IDirect3DVolume9_UnlockBox(). Taken over from another project, rewritten later. */
+
+void B_IDirect3DDevice9_CreateVertexBuffer(CPU *c) {
+    auto *d = (IDirect3DDevice9 *)com_host(ARG(0));
+    d3d9_note_dev_method(26u, "CreateVertexBuffer");
+    if (!d) { RET((uint32_t)D3DERR_INVALIDCALL, 7); }
+    UINT length = ARG(1);
+    DWORD usage = ARG(2);
+    DWORD fvf   = ARG(3);
+    D3DPOOL pool = (D3DPOOL)ARG(4);
+    uint32_t out_va = ARG(5);
+#ifdef DXVK_NATIVE
+    /* On Android unified memory, promote MANAGED VBs to DEFAULT|DYNAMIC|WRITEONLY so DXVK uses
+     * DIRECT host-visible/device-local mapping and never calls FlushBuffer() staging memcpy on draw. */
+    if (pool == D3DPOOL_MANAGED) {
+        pool = D3DPOOL_DEFAULT;
+        usage |= D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY;
+    }
+#endif
+    IDirect3DVertexBuffer9 *vb = nullptr;
+    HRESULT hr = d->CreateVertexBuffer(length, usage, fvf, pool, &vb, nullptr);
+    if (SUCCEEDED(hr) && vb) {
+        std::lock_guard<std::mutex> lock(g_shadow_lock);
+        g_bufmirror[vb] = BufMirror{0u, length, (usage & D3DUSAGE_DYNAMIC) != 0u};
+    }
+    if (out_va) M32(out_va) = (SUCCEEDED(hr) && vb) ? d3d9_wrap(vb, IFACE_IDirect3DVertexBuffer9) : 0u;
+    RET((uint32_t)hr, 7);
+}
+
+void B_IDirect3DDevice9_CreateIndexBuffer(CPU *c) {
+    auto *d = (IDirect3DDevice9 *)com_host(ARG(0));
+    d3d9_note_dev_method(27u, "CreateIndexBuffer");
+    if (!d) { RET((uint32_t)D3DERR_INVALIDCALL, 7); }
+    UINT length = ARG(1);
+    DWORD usage = ARG(2);
+    D3DFORMAT fmt = (D3DFORMAT)ARG(3);
+    D3DPOOL pool = (D3DPOOL)ARG(4);
+    uint32_t out_va = ARG(5);
+#ifdef DXVK_NATIVE
+    if (pool == D3DPOOL_MANAGED) {
+        pool = D3DPOOL_DEFAULT;
+        usage |= D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY;
+    }
+#endif
+    IDirect3DIndexBuffer9 *ib = nullptr;
+    HRESULT hr = d->CreateIndexBuffer(length, usage, fmt, pool, &ib, nullptr);
+    if (SUCCEEDED(hr) && ib) {
+        std::lock_guard<std::mutex> lock(g_shadow_lock);
+        g_bufmirror[ib] = BufMirror{0u, length, (usage & D3DUSAGE_DYNAMIC) != 0u};
+    }
+    if (out_va) M32(out_va) = (SUCCEEDED(hr) && ib) ? d3d9_wrap(ib, IFACE_IDirect3DIndexBuffer9) : 0u;
+    RET((uint32_t)hr, 7);
+}
 
 template <class B, class D>
 /* Removed from the history: buffer_lock_impl(). Taken over from another project, rewritten later. */

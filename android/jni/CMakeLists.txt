@@ -28,6 +28,13 @@ set(SDL_STATIC OFF CACHE BOOL "" FORCE)
 set(SDL_TEST OFF CACHE BOOL "" FORCE)
 add_subdirectory("${FF13_REFS_SKYRIM}/android/app/jni/SDL2" "${CMAKE_BINARY_DIR}/deps/SDL2")
 add_subdirectory("${FF13_REFS_SKYRIM}/android/app/jni/dxvk" "${CMAKE_BINARY_DIR}/deps/dxvk")
+# Replace dxvk_device.cpp out-of-tree with our VkFramebuffer-cached version (refs/ stays read-only).
+get_target_property(DXVK_D3D9_SRCS dxvk_d3d9 SOURCES)
+list(REMOVE_ITEM DXVK_D3D9_SRCS "src/dxvk/dxvk_device.cpp")
+list(APPEND DXVK_D3D9_SRCS "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_device_cached.cpp")
+set_target_properties(dxvk_d3d9 PROPERTIES SOURCES "${DXVK_D3D9_SRCS}")
+target_include_directories(dxvk_d3d9 PRIVATE "${FF13_REFS_SKYRIM}/android/app/jni/dxvk/src/dxvk")
+target_compile_options(dxvk_d3d9 PRIVATE -march=armv8.2-a)
 
 # ---- Lifted x86-32 -> ARM64 C chunks ----
 file(GLOB FF13_LIFTED_CHUNKS CONFIGURE_DEPENDS "${FF13_LIFTED_DIR}/ff13_[0-9][0-9].c")
@@ -117,6 +124,10 @@ target_compile_options(main PRIVATE
     -Wno-deprecated-declarations
     -Wno-unused-parameter
     -Wno-missing-field-initializers
+)
+
+target_link_options(main PRIVATE
+    -Wl,-Bsymbolic
 )
 
 target_link_libraries(main PRIVATE

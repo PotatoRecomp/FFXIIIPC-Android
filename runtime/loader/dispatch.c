@@ -456,18 +456,23 @@ static const FnEntry *g_fn_cache[1u << CACHE_BITS];
 /* Removed from the history: lookup_entry(). Taken over from another project, rewritten later. */
 
 void rt_call(CPU *c, uint32_t target) {
-    GuestThread *gt = (GuestThread *)c->thread;
-    uint32_t caller_ret = rt_mem_is_valid_ptr(c->r[4], 4u) ? M32(c->r[4]) : 0u;
+    int diag = (g_calltrace_file != NULL || g_firsthit_bits != NULL ||
+                g_rt_cfg.log_level >= 2 || g_rt_cfg.trace_imports);
+    GuestThread *gt = diag ? (GuestThread *)c->thread : NULL;
+    uint32_t caller_ret = (diag && rt_mem_is_valid_ptr(c->r[4], 4u)) ? M32(c->r[4]) : 0u;
 
     if (target >= GUEST_THUNK_BASE) {
         uint32_t idx = (target - GUEST_THUNK_BASE) / 4u;
         if (idx < __atomic_load_n(&g_nthunks, __ATOMIC_ACQUIRE)) {
-            const char *name = g_thunks[idx].name;
-            diag_note_call(gt, target, caller_ret, name);
-            TRACE("[imp] T%u %s (ret=0x%08X esp=0x%08X)",
-                  gt ? gt->guest_tid : 0u, name, caller_ret, c->r[4]);
+            if (diag) {
+                const char *name = g_thunks[idx].name;
+                diag_note_call(gt, target, caller_ret, name);
+                TRACE("[imp] T%u %s (ret=0x%08X esp=0x%08X)",
+                      gt ? gt->guest_tid : 0u, name, caller_ret, c->r[4]);
+            }
             if (!g_thunks[idx].fn) {
-                rt_fatal("unimplemented import %s called from 0x%08X", name, caller_ret);
+                uint32_t ret_va = rt_mem_is_valid_ptr(c->r[4], 4u) ? M32(c->r[4]) : 0u;
+                rt_fatal("unimplemented import %s called from 0x%08X", g_thunks[idx].name, ret_va);
             }
             g_thunks[idx].fn(c);
             return;
@@ -477,8 +482,9 @@ void rt_call(CPU *c, uint32_t target) {
     const FnEntry *e = lookup_entry(target);
     if (!e) {
         uint32_t esp = c->r[4];
+        uint32_t ret_va = rt_mem_is_valid_ptr(esp, 4u) ? M32(esp) : 0u;
         rt_log("[ICALL UNRESOLVED] target=0x%08X caller_ret=0x%08X esp=0x%08X ecx=0x%08X",
-               target, caller_ret, esp, c->r[1]);
+               target, ret_va, esp, c->r[1]);
         if (rt_mem_is_valid_ptr(c->r[1], 16u)) {
             uint32_t vt = M32(c->r[1]);
             rt_log("  [ecx] = %08X %08X %08X %08X",
@@ -488,10 +494,10 @@ void rt_call(CPU *c, uint32_t target) {
                        vt, M32(vt), M32(vt + 4u), M32(vt + 8u), M32(vt + 12u));
             }
         }
-        rt_fatal("unresolved indirect call target 0x%08X (return address 0x%08X)", target, caller_ret);
+        rt_fatal("unresolved indirect call target 0x%08X (return address 0x%08X)", target, ret_va);
     }
 
-    diag_note_call(gt, target, caller_ret, NULL);
+    if (diag) diag_note_call(gt, target, caller_ret, NULL);
     e->fn(c);
 }
 
@@ -499,12 +505,12 @@ void rt_call_ic(CPU *c, uint32_t target, const FnEntry **cache) {
     if (target < GUEST_THUNK_BASE) {
         const FnEntry *e = lookup_entry(target);
         if (e) {
-            GuestThread *gt = (GuestThread *)c->thread;
-            uint32_t caller_ret = rt_mem_is_valid_ptr(c->r[4], 4u) ? M32(c->r[4]) : 0u;
-            diag_note_call(gt, target, caller_ret, NULL);
-            /* Only cache in-place when calltrace/firsthit are disabled so diagnostics see all calls. */
             if (!g_calltrace_file && !g_firsthit_bits) {
                 __atomic_store_n(cache, e, __ATOMIC_RELAXED);
+            } else {
+                GuestThread *gt = (GuestThread *)c->thread;
+                uint32_t caller_ret = rt_mem_is_valid_ptr(c->r[4], 4u) ? M32(c->r[4]) : 0u;
+                diag_note_call(gt, target, caller_ret, NULL);
             }
             e->fn(c);
             return;

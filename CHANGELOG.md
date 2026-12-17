@@ -8,6 +8,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 
 ## [Unreleased]
 
+### Added
+- Out-of-tree `VkFramebuffer` 64-entry LRU cache ([android/jni/dxvk_patches/dxvk_device_cached.cpp](android/jni/dxvk_patches/dxvk_device_cached.cpp), swapped via [android/jni/CMakeLists.txt](android/jni/CMakeLists.txt) while keeping `refs/` read-only): eliminates ~90% of `DxvkCsThread` CPU time and Adreno KGSL kernel `ioctl` overhead inside `qglinternal::vkCreateFramebuffer()`.
+- 3 additional verified ARM64 NEON math overrides in [runtime/loader/crt_overrides.c](runtime/loader/crt_overrides.c) and [config/ff13/overrides.json](config/ff13/overrides.json): `f_711F40` (`Mat3x4_TransformVec3`, 3.19% of T1), `f_710860` (`Vec4_Dot4Splat`, 2.71% of T1), and `f_4584C0` (`Mat4_TransformPoint3`, 1.12% of T1).
+
+### Changed
+- **Eliminated `D3D9DeviceEx::FlushBuffer()` staging `memcpy` (40.6% of T1 `__memcpy`):** promoted `D3DPOOL_MANAGED` vertex/index buffers on Android unified memory (`#ifdef DXVK_NATIVE`) to `D3DPOOL_DEFAULT | D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY` with automatic `D3DLOCK_DISCARD` (full lock) / `D3DLOCK_NOOVERWRITE` (partial lock) and skipped uncached GPU-RAM readbacks in [runtime/graphics/d3d9_bridge.cpp](runtime/graphics/d3d9_bridge.cpp), [runtime/graphics/d3d9_bridge_gen.cpp](runtime/graphics/d3d9_bridge_gen.cpp), and [tools/build/gen_d3d9_bridge.py](tools/build/gen_d3d9_bridge.py).
+- **Eliminated `f_EAFD50` synchronous `D3DQUERYTYPE_TIMESTAMP` GPU-drain stall (37% of frame off-CPU time):** extended `FastEventQuery` in [runtime/graphics/d3d9_bridge.cpp](runtime/graphics/d3d9_bridge.cpp) to answer `TIMESTAMP`, `TIMESTAMPDISJOINT`, and `TIMESTAMPFREQ` immediately without draining the Vulkan pipeline, measured real `SwapChain::Present()` latency (`d3d_present`), and disabled `d3d9_note_dev_method` atomics on Android.
+- **Eliminated PLT/atomic/dispatch overhead:** added `-Wl,-Bsymbolic` to `libmain.so` (removing 62,000 PLT stubs, cutting `3.19%` `@plt` to `0.00%` and shrinking `libmain.so` by `1.34 MB`), compiled `libdxvk_d3d9.so` with `-march=armv8.2-a` (`__aarch64_cas4_acq` -> `0.00%`), fast-pathed `rt_call`/`rt_call_ic` in [runtime/loader/dispatch.c](runtime/loader/dispatch.c), kept `T1` low-latency on `Sleep(0)` barriers in [runtime/win32/kernel32.c](runtime/win32/kernel32.c), and switched POSIX `timeSetEvent` to drift-free `clock_nanosleep(TIMER_ABSTIME)` in [runtime/win32/winmm.c](runtime/win32/winmm.c).
+
+### Verified
+- `python tools/verify/difftest.py`: `46/46 PASSED` (`exit code 0`); `build_win.ps1`: `exit code 0`; `build_android.ps1 -LiftedOpt -O2 -LiftedJobs 4`: `exit code 0` (`119.15 MB`, `libmain.so` `85.11 MB`).
+- Live on `2209116AG` (720p, Adreno 618 stock driver): Title/Intro reached **58.1–59.8 FPS**, menus/load **46.2–59.6 FPS**, early 3D Hanging Edge **21.6–24.8 FPS**, and heaviest close-up hair/bloom cutscene rose from **7.4–8.0 FPS -> 10.6–14.5 FPS** (`d3d_present` 14–163 ms confirming remaining bottleneck is Adreno 618 GPU fillrate/uncompressed RGBA8 bandwidth at 720p); zero functions > 2.5% remain in `simpleperf`.
+
 ---
 
 ## [M5] — 2026-12-18 (Performance Optimization, ARM64 NEON, Touch HUD & Static Bink2 `KB2i` Video Playback)
