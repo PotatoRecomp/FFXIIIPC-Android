@@ -7,16 +7,13 @@
 
 ## 1. Status Proyek Saat Ini
 - **M0 (Binary Census & Workspace Setup):** `[x]` Selesai.
-- **M1 (Function Discovery, Lifter & Difftest):** `[x]` Selesai 100% (6/6).
-  - `62,366` fungsi ditemukan (`99.747%` cakupan non-padding `.text`, `1,133` jump table).
-  - `61,945` fungsi ter-lift ke 64 chunk C (`generated/lifted/`, `5,968,506` baris / `287.15 MB`), `271` entri IAT (`ff13_iat.c`), **`0` user-mode `rt_unimpl()` trap** (7 SSE2 ops ditambal di `FF13Lifter`).
-  - `runtime/cpu/` (`x86.h`, `rt_table.h`, `lift_prelude.h`, `fpu.c`) lulus `clang-cl` x64 (`exit code 0`) dan **`45/45` hardware x86-32 difftest** (`tools/verify/difftest.py`).
+- **M1 (Function Discovery, Lifter & Difftest):** `[x]` Selesai 100% (6/6), ditingkatkan di M2 dengan fix 2-level switch MSVC 9.0 (`62,329` fungsi, `99.817%` cakupan non-padding `.text`, `61,928` ter-lift, `45/45` difftest x86-32).
+- **M2 (Host Validation Build — Windows x64):** `[x]` Selesai 100% (7/7).
+  - `CMakeLists.txt` + `tools/build/build_win.ps1` (Ninja + `clang-cl 19.1.5` + `lld-link`, `lifted_pool=3`) menghasilkan `build/win/ff13_host.exe` (`82.05 MB`, `exit code 0`).
+  - Seluruh 271 static imports + dynamic `sgw.dll` + `IDxDiagProvider` terimplementasi di `runtime/{loader,win32,com,middleware,graphics,input}/`.
+  - Boot nyata dengan `-FullScreenMode=Disable -Width=1280 -Height=720 --stop-at-d3d9` lolos CRT init, `sgw.dll`, `IDxDiagProvider`, `SHGetFolderPathA(csidl=0x001C)`, probe `Direct3DCreate9 #1` (`0x00EB93ED`), pembuatan `SQEX.CDev.Engine.Framework.MainWindow` (`1280x720`, `wndproc=0x00E91BB0`), spawn 8 worker thread (`T2..T9`), dan berhenti bersih di **`Direct3DCreate9 #2` (`0x00EB8D74`, `HOST_EXIT=0`)**.
 - **Standarisasi Repositori:** `[x]` Selesai.
-  - `config/`, `tools/`, `generated/`, dan `build/` ditata rapi dengan `tools/paths.py` sebagai sumber path tunggal.
-  - Standar arsitektur dituangkan ke root `ARCHITECTURE.md`, aturan wajib proyek ke `RULES.md`, riwayat perubahan ke `CHANGELOG.md`, dan lisensi/notice ke `LICENSES/`.
-  - `AGENTS.md` dan `docs/` sudah di-untrack dari Git dan masuk `.gitignore` (tetap ada secara lokal di disk).
-  - Setiap commit wajib mencantumkan trailer `Co-Authored-By:` (mengikuti konvensi `D:\Data\Vscode\re4wii-android`).
-- **Target Berikutnya:** **M2 — Host Validation Build (Windows x64)**.
+- **Target Berikutnya:** **M3 — Host Full Bring-Up (Native D3D9 Bridge + `d3dx9_43` + XAudio2 + DInput8 → First `Present()` & Gameplay)**.
 
 ---
 
@@ -41,7 +38,7 @@
 
 ---
 
-## 4. Langkah Terverifikasi Berikutnya (M2)
-1. **M2.1:** Buat `CMakeLists.txt` (Ninja + `clang-cl` x64) + `tools/build/` driver untuk compile & link penuh 64 chunk hasil lift ke `build/win/`.
-2. **M2.2–M2.3:** Implementasi `runtime/loader/` (PE mapper 4 GiB, SHA-256 check, stack & simulated TIB `FS:[0]`) + diagnostik VEH crash handler, ICALL ring buffer, dan logger `CreateFileA`.
-3. **M2.4–M2.7:** Implementasi Win32 core HLE fase boot + stub middleware (`sgw.dll`, `bink2w32.dll`, `WS2_32.dll`, `OLEAUT32.dll`), lalu jalankan boot test sampai lolos CRT init, baca arsip `white_data`, dan berhenti terkontrol di `Direct3DCreate9`.
+## 4. Langkah Terverifikasi Berikutnya (M3)
+1. **M3.1 (`runtime/graphics/d3d9_bridge.cpp`):** Hubungkan `Direct3DCreate9` ke native Windows `d3d9.dll` (bridge 32-to-64 COM vtable untuk `IDirect3D9`, `IDirect3DDevice9`, buffers, textures, surfaces, shaders, stateblocks, queries) dan ganti window virtual `user32.c` ke HWND Win32 nyata dengan message pump anti-deadlock.
+2. **M3.2 (`d3dx9_43.dll`):** Implementasikan 13 fungsi `d3dx9_43` (prioritas `D3DXGetShaderConstantTable`, `D3DXCreateTexture*`, `D3DXLoadSurface*`) saat pertama kali terpanggil, dan verifikasi pembacaan arsip `white_*.win32.bin`.
+3. **M3.4–M3.5 (`ole32`/XAudio2 & `DINPUT8`):** Tangkap CLSID/IID nyata XAudio2 di `CoCreateInstance`, implementasikan XAudio2 HLE + DirectInput8 + input keyboard/mouse sampai First `Present()`, Title Screen, dan 3D gameplay di Host Windows.

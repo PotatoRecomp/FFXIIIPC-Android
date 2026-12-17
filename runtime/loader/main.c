@@ -1,0 +1,197 @@
+/* Host runtime entry point for ff13-recomp (M2 Windows x64 validation host).
+ *
+ * Parses host diagnostic flags (--exe, --game-dir, --save-dir, --log, --calltrace,
+ * --firsthit, --trace-imports, --stop-at-d3d9 / --no-stop-at-d3d9) and forwards all
+ * remaining flags (such as -FullScreenMode=Disable -Width=1280 -Height=720) to guest
+ * GetCommandLineA.
+ */
+#include "rt.h"
+#include "funcs_ff13.h"
+#include <string.h>
+
+#ifdef _WIN32
+#include <direct.h>
+#endif
+
+uint32_t g_guest_peb_va = 0;
+uint32_t g_guest_cmdline_a = 0;
+uint32_t g_guest_env_a = 0;
+uint32_t g_guest_env_w = 0;
+
+static void dirname_of(const char *path, char *out, size_t outsz) {
+    snprintf(out, outsz, "%s", path);
+    char *slash = strrchr(out, '\\');
+    char *fslash = strrchr(out, '/');
+    if (fslash && (!slash || fslash > slash)) slash = fslash;
+    if (slash) *slash = '\0';
+}
+
+static void derive_game_root(const char *bin_dir, char *out, size_t outsz) {
+    /* Expected layout: <root>\white_data\prog\win\bin */
+    char tmp[1024];
+    snprintf(tmp, sizeof(tmp), "%s", bin_dir);
+    for (int i = 0; i < 4; ++i) {
+        char *s = strrchr(tmp, '\\');
+        char *f = strrchr(tmp, '/');
+        if (f && (!s || f > s)) s = f;
+        if (!s) break;
+        *s = '\0';
+    }
+    snprintf(out, outsz, "%s", tmp);
+}
+
+static void init_guest_peb_and_env(void) {
+    /* Minimal PEB + ProcessParameters block for MSVC 9.0 CRT queries. */
+    g_guest_peb_va = gmisc_alloc(0x400u, 16u);
+    M8(g_guest_peb_va + 0x02u) = 0u; /* BeingDebugged = 0 */
+    M32(g_guest_peb_va + 0x08u) = FF13_IMAGE_BASE; /* ImageBaseAddress */
+    M32(g_guest_peb_va + 0x18u) = 0x10000001u;     /* ProcessHeap handle */
+    M32(g_guest_peb_va + 0xA4u) = 6u;              /* OSMajorVersion (Win7/Vista) */
+    M32(g_guest_peb_va + 0xA8u) = 1u;              /* OSMinorVersion */
+    M16(g_guest_peb_va + 0xACu) = 7601u;           /* OSBuildNumber */
+    M32(g_guest_peb_va + 0xB0u) = 2u;              /* OSPlatformId (VER_PLATFORM_WIN32_NT) */
+
+    g_guest_cmdline_a = gmisc_strdup(g_rt_cfg.guest_cmdline);
+
+    /* Minimal double-NUL terminated ANSI and UTF-16 environment blocks. */
+    const char *env_entries[] = {
+        "SystemRoot=C:\\Windows",
+        "WINDIR=C:\\Windows",
+        "TEMP=C:\\Temp",
+        "TMP=C:\\Temp",
+        "USERPROFILE=C:\\Users\\ff13",
+        "USERNAME=ff13",
+        "PATH=C:\\Windows\\System32",
+        NULL
+    };
+    uint32_t total_a = 1u;
+    for (int i = 0; env_entries[i]; ++i) total_a += (uint32_t)strlen(env_entries[i]) + 1u;
+    g_guest_env_a = gmisc_alloc(total_a + 4u, 4u);
+    uint32_t pos = g_guest_env_a;
+    for (int i = 0; env_entries[i]; ++i) {
+        uint32_t n = (uint32_t)strlen(env_entries[i]) + 1u;
+        memcpy(MEM + pos, env_entries[i], n);
+        pos += n;
+    }
+    M8(pos) = 0;
+
+    g_guest_env_w = gmisc_alloc((total_a + 4u) * 2u, 4u);
+    uint16_t *dst_w = (uint16_t *)(MEM + g_guest_env_w);
+    uint32_t wpos = 0;
+    for (int i = 0; env_entries[i]; ++i) {
+        for (const char *p = env_entries[i]; *p; ++p) {
+            dst_w[wpos++] = (uint16_t)(unsigned char)*p;
+        }
+        dst_w[wpos++] = 0;
+    }
+    dst_w[wpos++] = 0;
+}
+
+int rt_main(int argc, char **argv) {
+    memset(&g_rt_cfg, 0, sizeof(g_rt_cfg));
+    g_rt_cfg.log_level = 1;
+    g_rt_cfg.stop_at_d3d9 = 2; /* M2 exit gate default: pass DxDiag probe #1, stop at engine #2 */
+
+    const char *env_exe = getenv("FF13_EXE");
+    if (env_exe && env_exe[0]) {
+        snprintf(g_rt_cfg.exe_path, sizeof(g_rt_cfg.exe_path), "%s", env_exe);
+    } else {
+        snprintf(g_rt_cfg.exe_path, sizeof(g_rt_cfg.exe_path),
+                 "D:\\[[ Game Instal ]]\\Final Fantasy XIII\\white_data\\prog\\win\\bin\\ffxiiiimg.exe");
+    }
+    snprintf(g_rt_cfg.save_dir, sizeof(g_rt_cfg.save_dir),
+             "D:\\Data\\Vscode\\ff13-recomp\\generated\\data\\saves");
+
+    char guest_args[1536];
+    guest_args[0] = '\0';
+
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--exe") == 0 && i + 1 < argc) {
+            snprintf(g_rt_cfg.exe_path, sizeof(g_rt_cfg.exe_path), "%s", argv[++i]);
+        } else if (strcmp(argv[i], "--game-dir") == 0 && i + 1 < argc) {
+            snprintf(g_rt_cfg.game_dir, sizeof(g_rt_cfg.game_dir), "%s", argv[++i]);
+        } else if (strcmp(argv[i], "--save-dir") == 0 && i + 1 < argc) {
+            snprintf(g_rt_cfg.save_dir, sizeof(g_rt_cfg.save_dir), "%s", argv[++i]);
+        } else if (strcmp(argv[i], "--log") == 0 && i + 1 < argc) {
+            snprintf(g_rt_cfg.log_path, sizeof(g_rt_cfg.log_path), "%s", argv[++i]);
+        } else if (strcmp(argv[i], "--calltrace") == 0 && i + 1 < argc) {
+            snprintf(g_rt_cfg.calltrace_path, sizeof(g_rt_cfg.calltrace_path), "%s", argv[++i]);
+        } else if (strcmp(argv[i], "--firsthit") == 0 && i + 2 < argc) {
+            g_rt_cfg.firsthit_lo = (uint32_t)strtoul(argv[++i], NULL, 0);
+            g_rt_cfg.firsthit_hi = (uint32_t)strtoul(argv[++i], NULL, 0);
+        } else if (strcmp(argv[i], "--trace-imports") == 0) {
+            g_rt_cfg.trace_imports = 1;
+        } else if (strcmp(argv[i], "--verbose") == 0) {
+            g_rt_cfg.log_level = 2;
+        } else if (strcmp(argv[i], "--quiet") == 0) {
+            g_rt_cfg.log_level = 0;
+        } else if (strcmp(argv[i], "--stop-at-d3d9") == 0) {
+            g_rt_cfg.stop_at_d3d9 = 2;
+        } else if (strncmp(argv[i], "--stop-at-d3d9=", 15) == 0) {
+            g_rt_cfg.stop_at_d3d9 = atoi(argv[i] + 15);
+        } else if (strcmp(argv[i], "--no-stop-at-d3d9") == 0) {
+            g_rt_cfg.stop_at_d3d9 = 0;
+        } else {
+            /* Forward guest flags (e.g. -FullScreenMode=Disable -Width=1280 -Height=720). */
+            size_t cur = strlen(guest_args);
+            snprintf(guest_args + cur, sizeof(guest_args) - cur, "%s%s", cur ? " " : "", argv[i]);
+        }
+    }
+
+    dirname_of(g_rt_cfg.exe_path, g_rt_cfg.bin_dir, sizeof(g_rt_cfg.bin_dir));
+    if (!g_rt_cfg.game_dir[0]) {
+        derive_game_root(g_rt_cfg.bin_dir, g_rt_cfg.game_dir, sizeof(g_rt_cfg.game_dir));
+    }
+
+    snprintf(g_rt_cfg.guest_cmdline, sizeof(g_rt_cfg.guest_cmdline),
+             "\"%s\"%s%s", g_rt_cfg.exe_path, guest_args[0] ? " " : "", guest_args);
+
+    rt_diag_init();
+#ifdef _WIN32
+    rt_diag_install_crash_handler();
+    /* Ensure save directory exists and set working directory to bin_dir (matches Steam launch). */
+    _mkdir(g_rt_cfg.save_dir);
+    _chdir(g_rt_cfg.bin_dir);
+#endif
+
+    LOG("[main] ff13-recomp host validation runtime (M2)");
+    LOG("[main] exe_path      = %s", g_rt_cfg.exe_path);
+    LOG("[main] bin_dir       = %s", g_rt_cfg.bin_dir);
+    LOG("[main] game_dir      = %s", g_rt_cfg.game_dir);
+    LOG("[main] save_dir      = %s", g_rt_cfg.save_dir);
+    LOG("[main] guest_cmdline = %s", g_rt_cfg.guest_cmdline);
+    LOG("[main] stop_at_d3d9  = %d", g_rt_cfg.stop_at_d3d9);
+
+    rt_mem_init();
+
+    /* Register all HLE shims before PE import binding. */
+    rt_register_kernel32();
+    rt_register_user32();
+    rt_register_gdi32();
+    rt_register_winmm();
+    rt_register_misc_win32();
+    rt_register_ole();
+    rt_register_bink2();
+    rt_register_sgw();
+    rt_register_d3d9_boot();
+    rt_register_dinput8_stub();
+
+    rt_load_ff13_pe(g_rt_cfg.exe_path);
+    init_guest_peb_and_env();
+
+    GuestThread *main_gt = rt_thread_alloc(1u);
+    rt_set_current_thread(main_gt);
+
+    /* Push sentinel return address for WinMainCRTStartup. */
+    main_gt->cpu.r[4] -= 4u;
+    M32(main_gt->cpu.r[4]) = 0xDEAD0001u;
+
+    LOG("[main] entering lifted EntryVA 0x%08X (f_1013B3C)...", g_entry_va);
+    rt_diag_flush();
+
+    f_1013B3C(&main_gt->cpu);
+
+    LOG("[main] f_1013B3C returned cleanly with EAX=0x%08X", main_gt->cpu.r[0]);
+    rt_diag_flush();
+    return 0;
+}

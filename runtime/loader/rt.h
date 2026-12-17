@@ -1,0 +1,255 @@
+/* Shared internal runtime declarations for ff13-recomp.
+ *
+ * Portable across Windows x64 (LLP64, clang-cl) and Android ARM64 (LP64, NDK clang).
+ * All guest-facing values strictly use fixed-width integer types.
+ */
+#pragma once
+
+#include "x86.h"
+#include "rt_table.h"
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ---- Target binary identity (verified in M0/M1) ---- */
+#define FF13_EXPECTED_SHA256 "0E48F3F374A28958493BE97A77A76764E33854F92714FE7CFBB01E12D606EB75"
+#define FF13_IMAGE_BASE      0x00400000u
+#define FF13_ENTRY_VA        0x01013B3Cu
+
+/* ---- Guest 32-bit virtual address map inside the 4 GiB MEM window ---- */
+#define GUEST_STACK_BASE     0x10000000u  /* 32 slots x 4 MiB = 128 MiB */
+#define GUEST_STACK_SIZE     0x00400000u  /* 4 MiB per thread */
+#define GUEST_STACK_GUARD    0x00010000u  /* 64 KiB uncommitted guard at bottom */
+#define GUEST_MAX_THREADS    32u
+
+#define GUEST_TEB_BASE       0x18000000u  /* 32 slots x 16 KiB = 512 KiB (TEB + static TLS) */
+#define GUEST_TEB_STRIDE     0x00004000u  /* 16 KiB per thread */
+
+#define GUEST_MISC_BASE      0x18100000u  /* 15 MiB bump arena for PEB/env/strings/COM */
+#define GUEST_MISC_SIZE      0x00F00000u
+
+#define GUEST_HEAP_BASE      0x20000000u  /* 1 GiB guest heap */
+#define GUEST_HEAP_END       0x60000000u
+
+#define GUEST_VA_BASE        0x60000000u  /* 2 GiB VirtualAlloc & file mapping region */
+#define GUEST_VA_END         0xE0000000u
+
+#define GUEST_THUNK_BASE     0xFF000000u  /* Fake guest code VAs for HLE shims */
+#define GUEST_MAX_THUNKS     8192u
+
+/* ---- Portable synchronization primitives ---- */
+#ifdef _WIN32
+typedef CRITICAL_SECTION rt_mutex_t;
+typedef CONDITION_VARIABLE rt_cond_t;
+static inline void rt_mutex_init(rt_mutex_t *m) { InitializeCriticalSection(m); }
+static inline void rt_mutex_destroy(rt_mutex_t *m) { DeleteCriticalSection(m); }
+static inline void rt_mutex_lock(rt_mutex_t *m) { EnterCriticalSection(m); }
+static inline int  rt_mutex_trylock(rt_mutex_t *m) { return TryEnterCriticalSection(m) ? 1 : 0; }
+static inline void rt_mutex_unlock(rt_mutex_t *m) { LeaveCriticalSection(m); }
+static inline void rt_cond_init(rt_cond_t *cv) { InitializeConditionVariable(cv); }
+static inline void rt_cond_signal(rt_cond_t *cv) { WakeConditionVariable(cv); }
+static inline void rt_cond_broadcast(rt_cond_t *cv) { WakeAllConditionVariable(cv); }
+static inline int  rt_cond_wait_ms(rt_cond_t *cv, rt_mutex_t *m, uint32_t ms) {
+    return SleepConditionVariableCS(cv, m, ms == 0xFFFFFFFFu ? INFINITE : ms) ? 1 : 0;
+}
+#else
+typedef pthread_mutex_t rt_mutex_t;
+typedef pthread_cond_t rt_cond_t;
+static inline void rt_mutex_init(rt_mutex_t *m) {
+    pthread_mutexattr_t a;
+    pthread_mutexattr_init(&a);
+    pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(m, &a);
+    pthread_mutexattr_destroy(&a);
+}
+static inline void rt_mutex_destroy(rt_mutex_t *m) { pthread_mutex_destroy(m); }
+static inline void rt_mutex_lock(rt_mutex_t *m) { pthread_mutex_lock(m); }
+static inline int  rt_mutex_trylock(rt_mutex_t *m) { return pthread_mutex_trylock(m) == 0 ? 1 : 0; }
+static inline void rt_mutex_unlock(rt_mutex_t *m) { pthread_mutex_unlock(m); }
+static inline void rt_cond_init(rt_cond_t *cv) { pthread_cond_init(cv, NULL); }
+static inline void rt_cond_signal(rt_cond_t *cv) { pthread_cond_signal(cv); }
+static inline void rt_cond_broadcast(rt_cond_t *cv) { pthread_cond_broadcast(cv); }
+int rt_cond_wait_ms(rt_cond_t *cv, rt_mutex_t *m, uint32_t ms);
+#endif
+
+/* ---- Logging & runtime options ---- */
+typedef struct {
+    char exe_path[1024];
+    char game_dir[1024];        /* Root FF13 install directory (contains white_data/) */
+    char bin_dir[1024];         /* Directory containing ffxiiiimg.exe */
+    char save_dir[1024];        /* Isolated local save dir (never overwrites user's real saves) */
+    char guest_cmdline[2048];   /* Command line passed to guest GetCommandLineA */
+    char calltrace_path[1024];
+    char log_path[1024];
+    uint32_t firsthit_lo;
+    uint32_t firsthit_hi;
+    int log_level;              /* 0=errors, 1=normal, 2=verbose imports */
+    int trace_imports;
+    int stop_at_d3d9;           /* M2 exit gate: clean exit(0) upon Direct3DCreate9 */
+} RtConfig;
+
+extern RtConfig g_rt_cfg;
+extern FILE *g_log_file;
+extern uint32_t g_image_size;
+extern uint32_t g_entry_va;
+extern uint32_t g_tls_raw_start;
+extern uint32_t g_tls_raw_end;
+extern uint32_t g_tls_zero_size;
+extern uint32_t g_tls_index_va;
+extern uint32_t g_guest_peb_va;
+extern uint32_t g_guest_cmdline_a;
+extern uint32_t g_guest_env_a;
+extern uint32_t g_guest_env_w;
+
+void rt_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void rt_log_flush(void);
+void rt_fatal(const char *fmt, ...) __attribute__((noreturn, format(printf, 1, 2)));
+
+#define LOG(...)   do { if (g_rt_cfg.log_level >= 1) rt_log(__VA_ARGS__); } while (0)
+#define TRACE(...) do { if (g_rt_cfg.log_level >= 2 || g_rt_cfg.trace_imports) rt_log(__VA_ARGS__); } while (0)
+
+/* ---- Shims & ABI helpers (x86-32 stdcall / cdecl) ---- */
+typedef void (*ShimFn)(CPU *c);
+typedef struct {
+    const char *dll;
+    const char *name;
+    ShimFn fn;
+} ShimDef;
+
+#define ARG(n)        M32(c->r[4] + 4u + 4u * (uint32_t)(n))
+#define ARGF(n)       MF32(c->r[4] + 4u + 4u * (uint32_t)(n))
+#define RET(v, nargs) do { c->r[0] = (uint32_t)(v); c->r[4] += 4u + 4u * (uint32_t)(nargs); return; } while (0)
+#define RETC(v)       do { c->r[0] = (uint32_t)(v); c->r[4] += 4u; return; } while (0)
+#define SHIM(name)    static void shim_##name(CPU *c)
+
+uint32_t rt_thunk(ShimFn fn, const char *name);
+const char *rt_thunk_name(uint32_t va);
+uint32_t rt_import(const char *dll, const char *name);
+uint32_t rt_import_opt(const char *dll, const char *name);
+void rt_register_shims(const ShimDef *defs);
+uint32_t rt_invoke(CPU *c, uint32_t fn, int nargs, const uint32_t *args);
+void rt_longjmp(CPU *c, uint32_t jb, uint32_t val);
+
+/* ---- Guest memory & allocators (mem.c) ---- */
+void rt_mem_init(void);
+int  rt_mem_commit(uint32_t guest_va, uint32_t size);
+void rt_mem_decommit(uint32_t guest_va, uint32_t size);
+int  rt_mem_is_valid_ptr(uint32_t guest_va, uint32_t size);
+
+uint32_t gmisc_alloc(uint32_t size, uint32_t align);
+uint32_t gmisc_strdup(const char *s);
+uint32_t gmisc_strdup_w(const char *s);
+
+uint32_t gmalloc(uint32_t size);
+void     gfree(uint32_t p);
+uint32_t grealloc(uint32_t p, uint32_t size);
+uint32_t gsize(uint32_t p);
+uint32_t gstrdup(const char *s);
+uint32_t gvalloc(uint32_t addr, uint32_t size, uint32_t alloc_type);
+int      gvfree(uint32_t addr, uint32_t size, uint32_t free_type);
+uint32_t gmap_reserve_and_commit(uint32_t size);
+void     gmap_release(uint32_t addr);
+
+static inline char *GSTR(uint32_t a) { return a >= 0x10000u ? (char *)(MEM + a) : NULL; }
+static inline uint16_t *GWSTR(uint32_t a) { return a >= 0x10000u ? (uint16_t *)(MEM + a) : NULL; }
+static inline void *GHOST_PTR(uint32_t a) { return a >= 0x10000u ? (void *)(MEM + a) : NULL; }
+
+/* ---- Thread / CPU / TEB management ---- */
+#define ICALL_RING_SIZE 64u
+
+typedef struct {
+    uint32_t target;
+    uint32_t caller_ret;
+    uint32_t seq;
+    const char *thunk_name;
+} ICallRecord;
+
+typedef struct GuestThread {
+    CPU cpu;
+    uint32_t slot;
+    uint32_t guest_tid;
+    uint32_t stack_base;
+    uint32_t stack_top;
+    uint32_t teb_va;
+    uint32_t tls_block_va;
+    uint32_t last_error;
+    const char *last_import;
+    uint32_t last_import_ret;
+    uint32_t icall_head;
+    uint32_t icall_seq;
+    ICallRecord icall_ring[ICALL_RING_SIZE];
+    int active;
+} GuestThread;
+
+GuestThread *rt_thread_alloc(uint32_t guest_tid);
+void rt_thread_free(GuestThread *gt);
+GuestThread *rt_current_thread(void);
+void rt_set_current_thread(GuestThread *gt);
+void rt_set_last_error(CPU *c, uint32_t err);
+uint32_t rt_get_last_error(CPU *c);
+
+/* ---- Diagnostics (dispatch.c & diag_win.c) ---- */
+void rt_diag_init(void);
+void rt_diag_install_crash_handler(void);
+void rt_diag_dump_state(GuestThread *gt, const char *reason, uint32_t fault_va, int has_fault_va);
+void rt_diag_flush(void);
+
+/* ---- PE Loader (loader.c) ---- */
+void rt_load_ff13_pe(const char *exe_path);
+
+/* ---- Handle table & path mapping (kernel32.c) ---- */
+enum {
+    H_FREE = 0,
+    H_FILE,
+    H_EVENT,
+    H_MUTEX,
+    H_SEM,
+    H_THREAD,
+    H_FIND,
+    H_HEAP,
+    H_MODULE,
+    H_MAPPING,
+    H_OTHER
+};
+
+uint32_t h_new(int type, void *obj);
+void    *h_get(uint32_t h, int type);
+int      h_type(uint32_t h);
+int      h_close(uint32_t h);
+int      rt_host_path(const char *guest_path, char *out, size_t outsz);
+
+/* ---- Subsystem shim registration ---- */
+void rt_register_kernel32(void);
+void rt_register_user32(void);
+void rt_register_gdi32(void);
+void rt_register_winmm(void);
+void rt_register_misc_win32(void);
+void rt_register_ole(void);
+void rt_register_bink2(void);
+void rt_register_sgw(void);
+void rt_register_d3d9_boot(void);
+void rt_register_dinput8_stub(void);
+
+/* ---- Dynamic module lookup hooks (sgw.dll, etc.) ---- */
+uint32_t rt_dynamic_get_proc(const char *dll_name, const char *proc_name);
+
+/* ---- Main runtime entry (called by entry_win.c / Android glue) ---- */
+int rt_main(int argc, char **argv);
+
+#ifdef __cplusplus
+}
+#endif

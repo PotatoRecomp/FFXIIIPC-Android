@@ -26,7 +26,7 @@ Gunakan legenda yang sama di seluruh dokumen ini agar progres selalu jujur antar
 |---|---|:-:|---|---|---|
 | **M0** | Binary Census & Workspace Setup | `[x]` | Audit PE, ISA, import, shader, toolchain, migrasi workspace | `ff13-census.md`, `HANDOFF.md`, dan `refs/` siap dipakai | Verified statis (read-only, exit code `0`) |
 | **M1** | Function Discovery, Lifter & Difftest | `[x]` | Pilih lifter `CPU *c`, panen semua fungsi/jump table/vtable, lift ke C, difftest | 0 unsupported opcode di jalur utama; difftest GPR/flags/SSE1/x87 lulus | **Lulus (`61,945` fn lifted, `0` real SSE2/user trap, `45/45` difftest x86-32 hardware, `clang-cl` exit `0`)** |
-| **M2** | Host Validation Build (Windows) | `[ ]` | Kompilasi C hasil lift + runtime Win32 minimal + diagnostics | Lolos CRT init, baca `white_data`, mencapai `Direct3DCreate9` tanpa unresolved `ICALL` | Belum dimulai |
+| **M2** | Host Validation Build (Windows) | `[x]` | Kompilasi C hasil lift + runtime Win32 minimal + diagnostics | Lolos CRT init, inisialisasi window/thread, mencapai `Direct3DCreate9` tanpa unresolved `ICALL` | **Lulus (`ff13_host.exe` 82 MB `exit 0`, lolos CRT/`sgw.dll`/`IDxDiagProvider`/`D3DCAPS9`/MainWindow/8 worker thread → `Direct3DCreate9 #2` @ `0x00EB8D74`, `HOST_EXIT=0`)** |
 | **M3** | Host Full Bring-Up (`Present()` → Gameplay) | `[ ]` | Bridge D3D9 native Windows + `d3dx9_43` + XAudio2 + DInput8 | First `Present()`, Title Screen interaktif, masuk gameplay 3D + audio stabil di PC | Belum dimulai |
 | **M4** | Android ARM64 Bring-Up (NDK + DXVK) | `[ ]` | Cross-compile `arm64-v8a` + DXVK-Native Vulkan + SDL2/AAudio/Gamepad | APK terpasang via `adb`, First `Present()` & gameplay berjalan di perangkat Android | Belum dimulai |
 | **M5** | Profiling, Optimasi & Bink2 Video | `[ ]` | `simpleperf`/`Perfetto`, hot-function NEON, quirk FF13Fix, decoder `.wmp` | Frame pacing stabil (≤ 59.94 FPS cutscene-safe), bottleneck utama terukur & beres, video Bink2 jalan | Belum dimulai |
@@ -202,26 +202,24 @@ Semua jumlah dan nama fungsi di bawah **diukur langsung** dari Import Directory 
 
 ---
 
-### M2 — Host Validation Build (Windows PC: Boot → CRT → File I/O → `Direct3DCreate9`) `[ ] BELUM`
-- [ ] **M2.1 Scaffold Build System (`CMakeLists.txt`):**
-  - Setup CMake + Ninja + MSVC / Clang-CL (`x64` Host, C++20/C11, warning suppression khusus `generated/`, stack besar 8 MB).
-- [ ] **M2.2 Guest Memory, Image Loader & Thread/TIB Runtime:**
-  - Map seluruh section `ffxiiiimg.exe` (`.text`, `.rdata`, `.data`, `.bss`, `.rsrc`) ke ruang memori guest (`0x00400000` + `g_mem_base`), validasi SHA-256 file saat start.
-  - Setup stack guest per thread + simulated TIB (`FS:[0]` SEH chain, `FS:[0x18]` self, `FS:[0x24]` TID, `FS:[0x2C]`/`TLS` array).
-- [ ] **M2.3 Bring-Up Diagnostics (Wajib dari Hari Pertama):**
-  - VEH crash handler (dump guest EIP, 8 GPR, flags, guest stack trace, host stack).
-  - ICALL ring buffer (32–64 entri terakhir) + log eksplisit setiap unresolved VA.
-  - Unconditional logging untuk setiap `CreateFileA` / `FindFirstFileA` yang gagal.
-  - Flag debug seperti `--firsthit` / `--calltrace` (referensi `pcrecomp/runtime/recomp32/recomp_trace.c`).
-- [ ] **M2.4 Win32 Core HLE (Fase Boot):**
-  - Implementasi subset `KERNEL32` (memory, heap, file I/O, threading/TLS/sync, locale, dynamic load `LoadLibrary`/`GetProcAddress`), `USER32` dasar, `ADVAPI32`, `VERSION`, `SHELL32`, `IMM32`, `WINMM` timer dasar.
-- [ ] **M2.5 Stub Middleware Awal:**
-  - `sgw.dll` (`white_steam_init` → sukses offline), `bink2w32.dll` (22 fungsi stub), `WS2_32.dll` (11 ordinal stub), `OLEAUT32.dll` (5 ordinal).
-- [ ] **M2.6 Boot Test dengan CLI Flags Terukur:**
-  - Jalankan executable Host dengan argumen `-FullScreenMode=Disable -Width=1280 -Height=720` menunjuk ke folder instalasi `D:\[[ Game Instal ]]\Final Fantasy XIII\white_data\`.
-  - Tangani missing vtable / indirect call yang muncul lewat rediscovery (update `config/ff13/overrides.json` & re-lift).
-- [ ] **M2.7 Exit Gate M2:**
-  - Build bersih (`exit code 0`), lolos `__security_init_cookie` & `__tmainCRTStartup`, sukses membuka dan membaca arsip `white_*.win32.bin`, lolos inisialisasi window awal, dan berhenti terkontrol tepat di panggilan **`Direct3DCreate9`** (tercatat di log).
+### M2 — Host Validation Build (Windows PC: Boot → CRT → Window/Threads → `Direct3DCreate9`) `[x] SELESAI (7/7)`
+- [x] **M2.1 Scaffold Build System (`CMakeLists.txt` + `tools/build/build_win.ps1`):**
+  - CMake + Ninja + `clang-cl 19.1.5` + `lld-link` (`x64` Host, C11/C++20, `JOB_POOLS` `lifted_pool=3` + `/clang:-g0` untuk 64 chunk C agar hemat RAM, `/Z7` + `/DEBUG` untuk `ff13_runtime`, `/STACK:8388608`).
+  - Menambahkan `_USE_MATH_DEFINES` + fallback konstanta `M_PI`/`M_LN2` di `runtime/cpu/x86.h` untuk x87 CRT.
+- [x] **M2.2 Guest Memory, Image Loader & Thread/TIB Runtime (`runtime/loader/`):**
+  - Reservasi 4 GiB contiguous (`VirtualAlloc(MEM_RESERVE, PAGE_NOACCESS)`) + commit on-demand (`mem.c`), verifier SHA-256 mandiri (`sha256.c`), PE32 mapper (`.text`, `.rdata`, `.data`, `.tls`, `.rsrc`), parsing static `.tls` (`raw=[0x02872000..0x02872088)`, `_tls_index` @ `0x0286E0E4`), dan binding penuh 271 IAT entries (`loader.c`).
+  - Stack guest 4 MiB per thread + guard page 64 KiB + simulated TIB/TEB (`FS:[0]`, `FS:[0x18]`, `FS:[0x24]`, `FS:[0x2C]` static `.tls`, `FS:[0x30]` PEB, `FS:[0x34]` LastError).
+- [x] **M2.3 Bring-Up Diagnostics (`runtime/loader/dispatch.c`, `diag_win.c`):**
+  - Windows VEH crash handler (`AddVectoredExceptionHandler` + `DbgHelp` symbol backtrace), 64-entry per-thread ICALL ring buffer dengan fail-fast dump, unconditional logging untuk `CreateFileA` / `FindFirstFileA` gagal, serta CLI flags `--log`, `--firsthit`, `--calltrace`, `--trace-imports`, `--stop-at-d3d9`.
+- [x] **M2.4 Win32 Core HLE (Fase Boot — `runtime/win32/`):**
+  - Implementasi seluruh `KERNEL32` (135 import + `EncodePointer`/`DecodePointer`/`IsProcessorFeaturePresent`), `USER32` (52), `GDI32` (10), `WINMM` (6), `ADVAPI32` (1), `VERSION` (3), `SHELL32` (2, `SHGetFolderPathA` → `generated/data/saves`), `IMM32` (1), `WS2_32` (11 ordinal offline).
+- [x] **M2.5 Stub Middleware & COM Awal (`runtime/com/`, `runtime/middleware/`, `runtime/graphics/`, `runtime/input/`):**
+  - `sgw.dll` (`white_steam_init` → objek C++ `0x118` byte dengan 12 slot vtable terverifikasi dari `sgw.dll` & bahasa `"english"`), `ole32` (`IDxDiagProvider` + `IDxDiagContainer` portabel untuk cek RAM/VRAM/DX9) + `OLEAUT32` (5 ordinal + `VariantChangeType`), `bink2w32.dll` (22 fungsi skip stub), `d3d9.dll` (probe caps #1 + stop gate #2), `d3dx9_43.dll` (13 loud stub), `DINPUT8.dll` (1 stub).
+- [x] **M2.6 Boot Test & Perbaikan Discovery MSVC 9.0 Switch:**
+  - Boot pertama menemukan `0x00405120` ditolak di M1 karena 2-level MSVC switch (`cmp [ebp-0x48], 0xa` + byte table `0x01010101` masuk rentang `.text`). Diperbaiki di `tools/recomp/discover.py` → cakupan `.text` naik ke **`99.817%`** (`62,329` fn, `61,928` ter-lift, `0x00405120` terselamatkan).
+- [x] **M2.7 Exit Gate M2 LULUS:**
+  - Build bersih `build/win/ff13_host.exe` (`82.05 MB`, `exit code 0`), `difftest.py` tetap **`45/45 PASSED`** (`exit code 0`).
+  - Boot nyata dengan `-FullScreenMode=Disable -Width=1280 -Height=720 --stop-at-d3d9`: lolos `__security_init_cookie` & `__tmainCRTStartup`, `sgw.dll`, `IDxDiagProvider`, `SHGetFolderPathA(csidl=0x001C)`, probe `Direct3DCreate9 #1` (`0x00EB93ED`), registrasi & pembuatan window `SQEX.CDev.Engine.Framework.MainWindow` (`1280x720`, `wndproc=0x00E91BB0`), spawn 8 worker thread (`T2`..`T9`), dan berhenti bersih tepat di **`Direct3DCreate9 #2` (`0x00EB8D74`, `HOST_EXIT=0`)**. *(Catatan observasi: Crystal Tools baru membuka arsip `white_*.win32.bin` setelah renderer D3D9 diinisialisasi di M3.1.)*
 
 ---
 
@@ -296,7 +294,7 @@ Setiap item di bawah **dilarang ditebak** — wajib diisi setelah diukur di mile
 | Daftar fungsi `d3dx9_43.dll` (dari 13 import) yang benar-benar dipanggil di boot & gameplay | `UNKNOWN` | **M2.7 / M3.2** — Runtime IAT call logger di Host | — |
 | CLSID & IID COM persis yang diminta untuk `XAudio2_0.dll` + format codec suara di `.sdat` | `UNKNOWN` | **M3.4** — Log argumen `CoCreateInstance` & inspect header `.sdat` | — |
 | Daftar method COM `IDirect3DDevice9` yang dipakai Crystal Tools + apakah memakai `StateBlock` / `OcclusionQuery` / `StretchRect` | `UNKNOWN` | **M3.1** — Instrumentasi vtable `d3d9_bridge` di Host | — |
-| Lokasi & format save file PC (`SHGetFolderPathA` CSIDL + path subfolder) | `UNKNOWN` | **M2.6 / M3.6** — Log argumen `SHGetFolderPathA` & `CreateFileA` | — |
+| Lokasi & format save file PC (`SHGetFolderPathA` CSIDL + path subfolder) | `[~] PARTIAL` | **M2.6 / M3.6** — Log argumen `SHGetFolderPathA` & `CreateFileA` | CSIDL terukur **`0x001C` (`CSIDL_LOCAL_APPDATA`)** saat boot (`M2.6`); subfolder & format save dicek saat M3.6 |
 | Target perangkat Android (SoC, GPU Adreno/Mali, Android API, RAM) | `UNKNOWN` | **M4.1** — Konfirmasi dari user / `adb shell getprop` | — |
 
 ---
@@ -321,3 +319,4 @@ Setiap item di bawah **dilarang ditebak** — wajib diisi setelah diukur di mile
 | `2026-12-17` | Sesi 1 | **M0** | Binary census penuh `ffxiiiimg.exe` (`docs/ff13-census.md`), deteksi toolchain lokal, migrasi bersih ke `D:\Data\Vscode\ff13-recomp`, pembuatan `HANDOFF.md`. | Read-only census script (`exit code 0`), belum ada build. |
 | `2026-12-17` | Sesi 2 | **Planning + Git + M1 SELESAI** | Inisialisasi Git (`main`), `ROADMAP.md`, M1.1–M1.4 (`62,366` fn, `99.747%` `.text`, kunci **D1**), M1.5 (`tools/recomp/lift.py` + 7 SSE2 fixes → `61,945` fn / 64 chunk C / `0` real user-mode trap + `runtime/cpu/`), M1.6 (`tools/verify/difftest.py` hardware x86-32 vs C 64-bit → `45/45` passed). | `clang-cl` x64 compile test (`exit code 0`), difftest x86-32 hardware (`45/45`, `exit code 0`). Siap masuk **M2**! |
 | `2026-12-17` | Sesi 3 | **Standarisasi Proyek & Rules** | Penataan standar `build/`, `config/`, `generated/`, `tools/` (`tools/paths.py`), migrasi standar arsitektur ke root `ARCHITECTURE.md` & aturan wajib ke `RULES.md`, tambah `CHANGELOG.md` & `LICENSES/`, `.gitignore` untuk `AGENTS.md` & `docs/`, serta aturan trailer `Co-Authored-By:` pada setiap commit. | Verifikasi ulang `pe_analyze.py`, `audit_opcodes.py`, dan `difftest.py` (`45/45`). |
+| `2026-12-17` | Sesi 4 | **M2 SELESAI (Host Validation Build)** | Bangun `CMakeLists.txt`, `tools/build/build_win.ps1`, dan seluruh runtime M2 (`loader/`, `win32/`, `com/`, `middleware/`, `graphics/`, `input/` — semua 271 static imports + `sgw.dll` + `IDxDiagProvider`). Perbaiki bug switch 2-level MSVC 9.0 di `discover.py` (`99.817%` `.text`, `0x00405120` terselamatkan). | `ff13_host.exe` (`82 MB`, `exit code 0`), `difftest.py` (`45/45`, `exit code 0`), boot nyata FF13 lolos CRT + `sgw.dll` + `IDxDiagProvider` + `SQEX.CDev.Engine.Framework.MainWindow` + 8 worker thread hingga **`Direct3DCreate9 #2` (`0x00EB8D74`, `HOST_EXIT=0`)**. Siap masuk **M3**! |

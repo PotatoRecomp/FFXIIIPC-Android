@@ -8,6 +8,33 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 
 ## [Unreleased]
 
+---
+
+## [M2] — 2026-12-17
+
+### Added
+- Root [CMakeLists.txt](CMakeLists.txt) and Windows build driver [tools/build/build_win.ps1](tools/build/build_win.ps1) (Ninja + `clang-cl` x64 + `lld-link`, `JOB_POOLS` `lifted_pool=3`, `/clang:-g0` on lifted chunks, `/Z7` + `/DEBUG` on runtime, 8 MiB host stack).
+- Portable loader, memory, and bring-up diagnostics runtime under `runtime/loader/`:
+  - `rt.h`, `sha256.h/.c` (dependency-free FIPS 180-4 SHA-256 verification of `ffxiiiimg.exe`), `mem.c` (4 GiB contiguous guest VA window, boundary-tag guest heap, `VirtualAlloc`/mapping allocator), `loader.c` (PE32 section & static `.tls` mapper + 271-entry IAT binder), `dispatch.c` (atomic ICALL cache, 64-entry per-thread ICALL ring buffer, `--firsthit`, `--calltrace`, `--trace-imports`, thunk deduplication, `setjmp`/`longjmp`, thread/TEB/static-TLS allocator), `diag_win.c` (Windows VEH crash handler + `DbgHelp` host backtrace), `main.c`, and `entry_win.c`.
+- Complete M2 Win32, COM, middleware, and boot-graphics HLE surface covering all 271 static imports plus dynamic `sgw.dll`:
+  - `runtime/win32/`: `kernel32.c` (135 imports + `EncodePointer`/`DecodePointer`/`IsProcessorFeaturePresent`, unconditional failed `CreateFileA`/`FindFirstFileA` logging), `user32.c` (52), `gdi32.c` (10), `winmm.c` (6), `misc_win32.c` (`ADVAPI32`, `VERSION`, `SHELL32` isolated save dir, `IMM32`, `WS2_32` offline stubs).
+  - `runtime/com/ole.c`: `ole32` (6) with portable `IDxDiagProvider`/`IDxDiagContainer` + `OLEAUT32` (5 resolved ordinals + `VariantChangeType`).
+  - `runtime/middleware/`: `bink2.c` (22 clean skip stubs) and `sgw.c` (verified `0x118`-byte offline C++ object with 12 measured vtable slots returning `"english"`).
+  - `runtime/graphics/d3d9_boot.c` (D3DCAPS9 probe #1 + M2 exit-gate stop at engine `Direct3DCreate9 #2` + 13 loud `d3dx9_43` stubs) and `runtime/input/dinput8_stub.c`.
+
+### Fixed
+- `runtime/cpu/x86.h`: defined `_USE_MATH_DEFINES` before `<math.h>` with C11 fallbacks (`M_PI`, `M_LN2`, etc.) required by lifted CRT x87 functions under MSVC UCRT.
+- `tools/recomp/discover.py`: recognized MSVC 9.0 stack-slot switch bounds (`cmp [ebp+disp], imm` + `mov reg, [ebp+disp]`), capped jump tables at adjacent byte-index tables, and added locality guard for unbounded tables. Rescued `0x00405120` and ~20 switch functions, raising `.text` coverage from `99.747%` to `99.817%` (`62,329` discovered, `61,928` lifted).
+
+### Verified
+- Full build of `build/win/ff13_host.exe` (`82.05 MB`, all 64 lifted C chunks + runtime) passed with `exit code 0`.
+- Re-ran hardware x86-32 difftest (`tools/verify/difftest.py`): **`45/45 PASSED, 0 FAILED`** (`exit code 0`).
+- Live boot test (`ff13_host.exe --stop-at-d3d9 -FullScreenMode=Disable -Width=1280 -Height=720`) passed CRT init, `sgw.dll`, `IDxDiagProvider`, `SHGetFolderPathA(csidl=0x001C)`, `Direct3DCreate9 #1` caps probe, created `SQEX.CDev.Engine.Framework.MainWindow` (`1280x720`), spawned 8 worker threads (`T2`..`T9`), and exited cleanly at engine **`Direct3DCreate9 #2` (`0x00EB8D74`, `HOST_EXIT=0`)**.
+
+---
+
+## [M1-Docs] — 2026-12-17
+
 ### Added
 - Root [README.md](README.md) summarizing project scope, verified M0–M1 status, target binary identity, layout, pipeline commands, and legal notices.
 - Root [CHANGELOG.md](CHANGELOG.md) to track all project changes.
