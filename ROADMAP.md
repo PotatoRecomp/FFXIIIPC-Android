@@ -25,7 +25,7 @@ Gunakan legenda yang sama di seluruh dokumen ini agar progres selalu jujur antar
 | ID | Milestone | Status | Fokus Utama | Exit Gate (Syarat Lulus) | Verifikasi Saat Ini |
 |---|---|:-:|---|---|---|
 | **M0** | Binary Census & Workspace Setup | `[x]` | Audit PE, ISA, import, shader, toolchain, migrasi workspace | `ff13-census.md`, `HANDOFF.md`, dan `refs/` siap dipakai | Verified statis (read-only, exit code `0`) |
-| **M1** | Function Discovery, Lifter & Difftest | `[ ]` | Pilih lifter `CPU *c`, panen semua fungsi/jump table/vtable, lift ke C, difftest | 0 unsupported opcode di jalur utama; difftest GPR/flags/SSE1/x87 lulus | Belum dimulai |
+| **M1** | Function Discovery, Lifter & Difftest | `[~]` | Pilih lifter `CPU *c`, panen semua fungsi/jump table/vtable, lift ke C, difftest | 0 unsupported opcode di jalur utama; difftest GPR/flags/SSE1/x87 lulus | **M1.1–M1.4 selesai** (`62,366` fn, `99.747%` `.text`, `99.9876%` opcode); lanjut **M1.5–M1.6** |
 | **M2** | Host Validation Build (Windows) | `[ ]` | Kompilasi C hasil lift + runtime Win32 minimal + diagnostics | Lolos CRT init, baca `white_data`, mencapai `Direct3DCreate9` tanpa unresolved `ICALL` | Belum dimulai |
 | **M3** | Host Full Bring-Up (`Present()` → Gameplay) | `[ ]` | Bridge D3D9 native Windows + `d3dx9_43` + XAudio2 + DInput8 | First `Present()`, Title Screen interaktif, masuk gameplay 3D + audio stabil di PC | Belum dimulai |
 | **M4** | Android ARM64 Bring-Up (NDK + DXVK) | `[ ]` | Cross-compile `arm64-v8a` + DXVK-Native Vulkan + SDL2/AAudio/Gamepad | APK terpasang via `adb`, First `Present()` & gameplay berjalan di perangkat Android | Belum dimulai |
@@ -79,7 +79,7 @@ D:\Data\Vscode\ff13-recomp\
 
 | ID | Topik | Status | Pilihan / Opsi | Alasan & Catatan Fakta |
 |---|---|---|---|---|
-| **D1** | Model Lifter x86-32 → C | `[OPEN - M1.1]` | **Wajib model `CPU *c` (reentrant):** pilih antara `refs/pcrecomp/tools/lift/lift32_cpu.py` (+ `lift32_sse.py`) **atau** `refs/Skyrim_Android/tools/lift.py` | **Dilarang** pakai `pcrecomp/tools/lift/lift32.py` (global register `g_eax` tidak thread-safe). `ffxiiiimg.exe` memakai `CreateThread`, `TlsAlloc`, `EnterCriticalSection`, `Interlocked*`, dan `timeSetEvent`. `Skyrim_Android/tools/lift.py` menyimpan register ke local C (sangat ramah optimizer Clang ARM64) dan sudah menyatu dengan `discover.py` + `d3d9_bridge` + `xaudio2.c`; `pcrecomp/lift32_cpu.py` punya model `FS_RD*`/`FS_WR*` eksplisit. Putuskan di **M1.1** setelah uji keduanya pada fungsi nyata FF13. |
+| **D1** | Model Lifter x86-32 → C | `[DECIDED]` | **Dipilih:** basis `refs/Skyrim_Android/tools/lift.py` + `runtime/x86.h` (`CPU *c` + register/flags lokal + memori 4 GiB `MEM + addr`), ditambah handler `loop`/`jecxz` + referensi `pcrecomp` untuk `bink.c`/`recomp_trace.c` | Terverifikasi di **M1.1 & M1.4**: `pcrecomp/lift32_cpu.py` mengasumsikan host 32-bit (`*(uint32_t*)(uintptr_t)a`) dan tanpa `CPUID`/`RDTSC`. `Skyrim_Android/tools/lift.py` mendukung 64-bit Host & Android ARM64, multi-thread `__atomic_*` (`LOCK`/`cmpxchg`), `c->fs_base` TEB, dan lulus dry-run **`99.9876%`** (`3,389,957 / 3,390,376` instruksi, `0` exception) atas `ffxiiiimg.exe`. |
 | **D2** | Model Memori Guest (32-bit VA di Host 64-bit) | `[DECIDED]` | Base-offset `g_mem_base` (alokasi window 4 GB / reservasi VA contiguous) dengan terjemahan `MEM32(va)` | Menjamin kode yang sama jalan di Windows x64 (Host M2/M3) dan Android ARM64 (M4/M5) tanpa bergantung pada peta alamat rendah OS. |
 | **D3** | Strategi Grafis M2/M3 vs M4 | `[DECIDED]` | **M2/M3:** bridge ke native Windows `d3d9.dll` dulu → **M4:** ganti backend ke **DXVK-Native (D3D9 → Vulkan)** | Memisahkan bug lifter/HLE dari bug driver Vulkan/DXVK. Debug di PC Windows jauh lebih cepat. |
 | **D4** | Penanganan Video Bink2 (`.wmp`, 20.36 GB) | `[DECIDED]` | **M2/M3/M4 awal:** Stub `bink2w32.dll` (22 fungsi, skip bersih) → **M5:** FFmpeg `libavcodec` Bink2 | Memotong waktu ke *first playable* dan menghemat ~20 GB saat iterasi awal deploy ke Android. |
@@ -99,11 +99,11 @@ Semua jumlah dan nama fungsi di bawah **diukur langsung** dari Import Directory 
 | `USER32.dll` | 52 | **M2 / M3** | `refs/pcrecomp/runtime/win32hle/user32.c`, `refs/Skyrim_Android/runtime/user32.c` | Window/message loop minimal di M2; display settings, input, clipboard, cursor di M3 | `[ ]` |
 | `bink2w32.dll` | 22 | **M2 (stub) → M5** | `refs/pcrecomp/runtime/win32hle/bink.c`, `refs/mafia2-re/src/native/bink.cpp` | Stub skip video bersih di M2–M4; decoder FFmpeg Bink2 + audio sync di M5 | `[ ]` |
 | `d3dx9_43.dll` | 13 | **M3** | `refs/Skyrim_Android/runtime/d3d9_bridge.cpp`, `refs/nfsmwpc-recompiled/` | HLE 13 utilitas texture/surface/volume/shader constant table (cek mana yang terpanggil dulu) | `[ ]` |
-| `WS2_32.dll` | 11 | **M2 (stub)** | `refs/pcrecomp/runtime/win32hle/wsock32.c` | 11 fungsi via ordinal (`#2,3,4,8,9,11,16,19,21,23,115`) — stub offline bersih | `[ ]` |
+| `WS2_32.dll` | 11 | **M2 (stub)** | `refs/pcrecomp/runtime/win32hle/wsock32.c` | Ter-resolve dari `SysWOW64`: `WSAStartup`, `socket`, `bind`, `connect`, `send`, `recv`, `closesocket`, `setsockopt`, `htons`, `htonl`, `inet_addr` — stub offline bersih | `[ ]` |
 | `GDI32.dll` | 10 | **M2 / M3** | `refs/pcrecomp/runtime/win32hle/gdi32.c` | Font/pen/text/stock object stub atau minimal (umumnya hanya debug/error UI) | `[ ]` |
 | `WINMM.dll` | 6 | **M2 / M3** | `refs/pcrecomp/runtime/win32hle/winmm.c` | `timeGetTime`, `timeBeginPeriod`/`EndPeriod`, `timeGetDevCaps`, `timeSetEvent`/`KillEvent` (callback thread!) | `[ ]` |
 | `ole32.dll` | 6 | **M3** | `refs/pcrecomp/runtime/win32hle/ole32.c`, `refs/Skyrim_Android/runtime/xaudio2.c` | `CoInitialize*`/`CoUninitialize`/`CoCreateInstance` → dispatch COM ke XAudio2 HLE | `[ ]` |
-| `OLEAUT32.dll` | 5 | **M2 (stub)** | `refs/pcrecomp/runtime/win32hle/ole32.c` | 5 fungsi via ordinal (`#2,6,8,9,12` — umumnya `SysAllocString`/`SysFreeString`/`Variant*`, konfirmasi di M2) | `[ ]` |
+| `OLEAUT32.dll` | 5 | **M2 (stub)** | `refs/pcrecomp/runtime/win32hle/ole32.c` | Ter-resolve dari `SysWOW64`: `SysAllocString` (`#2`), `SysFreeString` (`#6`), `VariantInit` (`#8`), `VariantClear` (`#9`), `VariantChangeType` (`#12`) | `[ ]` |
 | `d3d9.dll` | 3 | **M2 (hook) → M3** | `refs/Skyrim_Android/tools/gen_d3d9_bridge.py`, `refs/Skyrim_Android/runtime/d3d9_bridge.cpp`, `refs/mafia2-re/src/native/d3d9.cpp` | `Direct3DCreate9` + COM vtable bridge (IDirect3D9, Device9, Resources, Shaders); `D3DPERF_*` no-op | `[ ]` |
 | `VERSION.dll` | 3 | **M2 (stub)** | `refs/pcrecomp/runtime/win32hle/` | `GetFileVersionInfoSizeA`, `GetFileVersionInfoA`, `VerQueryValueA` | `[ ]` |
 | `SHELL32.dll` | 2 | **M2** | `refs/pcrecomp/runtime/win32hle/` | `SHGetFolderPathA` (arah ke folder save lokal/Android), `DragAcceptFiles` (no-op) | `[ ]` |
@@ -178,24 +178,24 @@ Semua jumlah dan nama fungsi di bawah **diukur langsung** dari Import Directory 
 
 ---
 
-### M1 — Function Discovery, Lifter Evaluation & Differential Testing `[ ] BELUM`
-- [ ] **M1.1 Evaluasi & Pilih Lifter (`D1`):**
-  - Inspect dukungan SSE1/SSE2/x87/MMX/CPUID/RDTSC/FS:[0] pada `refs/pcrecomp/tools/lift/lift32_cpu.py` (+ `lift32_sse.py`) vs `refs/Skyrim_Android/tools/lift.py`.
-  - Buat keputusan final `D1` dan catat di tabel Decision Log.
-- [ ] **M1.2 PE Metadata & Config (`config/ff13_config.json`):**
-  - Jalankan `refs/pcrecomp/tools/pe/pe_analyze.py` pada `ffxiiiimg.exe` → simpan output metadata terverifikasi (ImageBase, sections, IAT RVA→DLL!Func, entry point, SHA-256).
-- [ ] **M1.3 Full Function Discovery (Bukan `E8` Saja):**
-  - Seed dari entry point (`0x01013B3C`), seluruh direct `call` (`E8`), **tail-call `jmp` (`E9`)**, prologue patterns, **jump tables**, dan **data/vtable pointers** di `.rdata`/`.data` (termasuk adjustor thunks 8-byte `sub ecx, [ecx-4]; jmp target` dengan bound ketat).
-  - Catat hasil terukur: total fungsi, total jump tables, total vtable slots, dan persentase cakupan `.text`.
-- [ ] **M1.4 Audit Cakupan Opcode pada Seluruh `.text`:**
-  - Scan seluruh fungsi hasil discovery untuk daftar lengkap mnemonic unik yang dipakai `ffxiiiimg.exe`.
-  - Pastikan setiap mnemonic (khususnya SSE1, x87, SSE2, MMX, `LOCK`/atomic, `CPUID`, `RDTSC`, `FS:[0]`) didukung lifter — target **`0` unsupported/unimplemented trap** di jalur kode nyata.
+### M1 — Function Discovery, Lifter Evaluation & Differential Testing `[~] PROGRES (4/6)`
+- [x] **M1.1 Evaluasi & Pilih Lifter (`D1`):**
+  - Dibandingkan `refs/pcrecomp/tools/lift/lift32_cpu.py` vs `refs/Skyrim_Android/tools/lift.py` dan `cpu.h` vs `x86.h`.
+  - Keputusan final **`D1` dikunci** ke basis `refs/Skyrim_Android/tools/lift.py` + `runtime/x86.h` (model 4 GiB `MEM + addr` siap x64 & ARM64, multi-thread `__atomic_*`, local-variable flags). Juga terverifikasi `clang-cl.exe` (VS 2022 LLVM) tersedia di host.
+- [x] **M1.2 PE Metadata & Config (`config/ff13_config.json`):**
+  - Dibangun `tools/pe_analyze_ff13.py` (stdlib-only) dan dijalankan (`exit code 0`) → menghasilkan `config/ff13_config.json` dengan SHA-256 terverifikasi, 5 section, `EntryVA = 0x01013B3C`, 271 static imports + IAT VA map, serta resolve 11 ordinal `WS2_32.dll` & 5 ordinal `OLEAUT32.dll` dari `C:\Windows\SysWOW64`.
+- [x] **M1.3 Full Function Discovery (Bukan `E8` Saja):**
+  - Dibangun `tools/discover_ff13.py` (recursive descent + `31,612` tail-call starts + `28,071` `.rdata`/`.data` pointer seeds + immediate code pointers + gap-filling + call closure, `exit code 0`, `127.79s`).
+  - Hasil terukur (`config/discovery_summary.json` & `generated/analysis/functions.json`): **`62,366` fungsi**, **`1,133` jump tables**, `335` unresolved indirect jumps, **`3,390,376` instruksi unik**, **`312` mnemonic unik**, cakupan `.text` non-padding **`99.747%`** (`32,318` gap bytes).
+- [x] **M1.4 Audit Cakupan Opcode pada Seluruh `.text`:**
+  - Dibangun `tools/audit_opcodes.py` (`exit code 0`, `29s`) → dry-run `Skyrim_Android/tools/lift.py` terhadap seluruh 312 mnemonic (`config/opcode_audit.json`).
+  - Hasil terukur: **`295` mnemonic didukung (`3,389,957 / 3,390,376` instruksi = `99.9876%`, `0` exception)**, hanya **2 mnemonic nyata** yang perlu ditambah (`loop` 42x, `jecxz` 4x), plus 15 mnemonic *junk/data-in-text* (`373` instruksi).
 - [ ] **M1.5 Generate Lifted C + Dispatch Table + IAT Stubs:**
-  - Lift seluruh fungsi ke chunk C (`generated/`, mis. 64–100 file agar parallel build cepat).
-  - Generate dispatch table terurut berdasarkan VA guest (binary search / direct table) dan tabel thunk IAT untuk 271 static imports.
+  - Adaptasi `tools/lift_ff13.py` dari `Skyrim_Android/tools/lift.py` (stdlib PE loader, tambah `loop`/`jecxz`, konsumsi `generated/analysis/functions.json`).
+  - Lift seluruh `62,366` fungsi ke chunk C (`generated/`), generate dispatch table terurut berdasarkan VA guest dan tabel thunk IAT untuk 271 static imports.
 - [ ] **M1.6 Differential Testing (Terisolasi, Tanpa Game):**
-  - Jalankan `difftest` (Unicorn atau native x86 oracle) + `cpu_selftest` / `flags_selftest` / `sse_selftest` / `mmx_selftest` pada sampel fungsi leaf & instruksi kritis FF13 (terutama flags, `shufps`/`movss`/`mulps`/`rcpss`/`rsqrtss`, x87 convert, bitops).
-  - **Exit Gate M1:** Semua chunk C lolos syntax/compile test awal dan 0 mismatch tak terjelaskan di difftest.
+  - Instal `unicorn` (atau pakai native x86-32 Windows oracle) lalu jalankan difftest pada sampel bentuk instruksi `ffxiiiimg.exe` (GPR, flags, SSE1, x87, SSE2, MMX).
+  - **Exit Gate M1:** Semua chunk C lolos compile test (`clang-cl`) dan 0 mismatch tak terjelaskan di difftest.
 
 ---
 
@@ -287,9 +287,9 @@ Setiap item di bawah **dilarang ditebak** — wajib diisi setelah diukur di mile
 
 | Item | Status | Rencana Pengukuran | Nilai Terukur |
 |---|---|---|---|
-| Jumlah final fungsi (termasuk `E9` tail-call, jump tables, vtable slots, adjustor thunks) | `UNKNOWN` | **M1.3** — Function discovery penuh | — |
-| Daftar lengkap mnemonic unik di seluruh `.text` `ffxiiiimg.exe` | `UNKNOWN` | **M1.4** — Full `.text` opcode census | — |
-| Nama eksak 11 ordinal `WS2_32.dll` (`#2,3,4,8,9,11,16,19,21,23,115`) & 5 ordinal `OLEAUT32.dll` (`#2,6,8,9,12`) | `UNKNOWN` | **M2.5** — Dump export table `ws2_32.dll` & `oleaut32.dll` sistem Windows | — |
+| Jumlah final fungsi (termasuk `E9` tail-call, jump tables, vtable slots, adjustor thunks) | `[x] MEASURED` | **M1.3** — `tools/discover_ff13.py` | **`62,366` fungsi**, **`1,133` jump tables**, `335` unresolved indirect jumps, **`99.747%`** non-pad `.text` (`config/discovery_summary.json`) |
+| Daftar lengkap mnemonic unik di seluruh `.text` `ffxiiiimg.exe` | `[x] MEASURED` | **M1.4** — `tools/audit_opcodes.py` | **`312` mnemonic unik** (`3,390,376` insn); **`295` didukung (`99.9876%`)**, hanya `loop` (42) & `jecxz` (4) + 15 junk (`config/opcode_audit.json`) |
+| Nama eksak 11 ordinal `WS2_32.dll` (`#2,3,4,8,9,11,16,19,21,23,115`) & 5 ordinal `OLEAUT32.dll` (`#2,6,8,9,12`) | `[x] MEASURED` | **M1.2** — `tools/pe_analyze_ff13.py` (`SysWOW64`) | `WS2_32`: `bind, closesocket, connect, htonl, htons, inet_addr, recv, send, setsockopt, socket, WSAStartup`; `OLEAUT32`: `SysAllocString, SysFreeString, VariantInit, VariantClear, VariantChangeType` |
 | Daftar fungsi `d3dx9_43.dll` (dari 13 import) yang benar-benar dipanggil di boot & gameplay | `UNKNOWN` | **M2.7 / M3.2** — Runtime IAT call logger di Host | — |
 | CLSID & IID COM persis yang diminta untuk `XAudio2_0.dll` + format codec suara di `.sdat` | `UNKNOWN` | **M3.4** — Log argumen `CoCreateInstance` & inspect header `.sdat` | — |
 | Daftar method COM `IDirect3DDevice9` yang dipakai Crystal Tools + apakah memakai `StateBlock` / `OcclusionQuery` / `StretchRect` | `UNKNOWN` | **M3.1** — Instrumentasi vtable `d3d9_bridge` di Host | — |
@@ -316,4 +316,4 @@ Setiap item di bawah **dilarang ditebak** — wajib diisi setelah diukur di mile
 | Tanggal | Sesi | Milestone | Ringkasan Progres | Status Build / Uji |
 |---|---|---|---|---|
 | `2026-12-17` | Sesi 1 | **M0** | Binary census penuh `ffxiiiimg.exe` (`docs/ff13-census.md`), deteksi toolchain lokal, migrasi bersih ke `D:\Data\Vscode\ff13-recomp`, pembuatan `HANDOFF.md`. | Read-only census script (`exit code 0`), belum ada build. |
-| `2026-12-17` | Sesi 2 | **Planning** | Dump ulang 271 static imports eksak dari `ffxiiiimg.exe`, audit struktur `refs/pcrecomp/` + `refs/Skyrim_Android/`, pembuatan tracker lengkap `ROADMAP.md`. | Read-only PE import script (`exit code 0`), belum ada build. |
+| `2026-12-17` | Sesi 2 | **Planning + Git + M1.1–M1.4** | Inisialisasi Git (`main`), pembuatan `ROADMAP.md`, `tools/pe_analyze_ff13.py` (`config/ff13_config.json`), `tools/discover_ff13.py` (`62,366` fn, `1,133` jump tables, `99.747%` `.text`), `tools/audit_opcodes.py` (`99.9876%` opcode cocok `Skyrim_Android/tools/lift.py`), kunci **D1**. | 3 skrip Python M1.2–M1.4 lulus (`exit code 0`), belum ada build C/C++. |
