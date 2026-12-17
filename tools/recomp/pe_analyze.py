@@ -2,7 +2,7 @@
 """M1.2 — PE32 metadata & IAT extractor for Final Fantasy XIII (ffxiiiimg.exe).
 
 Stdlib-only (no pefile dependency). Validates target binary identity (SHA-256,
-PE32 x86-32, fixed ImageBase) and writes config/ff13_config.json with verified
+PE32 x86-32, fixed ImageBase) and writes config/ff13/ff13_config.json with verified
 section layout, entry point, exact IAT VA -> DLL!Func mapping, and resolved
 ordinal names for WS2_32.dll / OLEAUT32.dll from local Windows SysWOW64 DLLs.
 """
@@ -17,9 +17,10 @@ import struct
 import sys
 from pathlib import Path
 
-DEFAULT_EXE = r"D:\[[ Game Instal ]]\Final Fantasy XIII\white_data\prog\win\bin\ffxiiiimg.exe"
-EXPECTED_SHA256 = "0E48F3F374A28958493BE97A77A76764E33854F92714FE7CFBB01E12D606EB75"
-SYSWOW64 = Path(r"C:\Windows\SysWOW64")
+_TOOLS_DIR = Path(__file__).resolve().parent.parent
+if str(_TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(_TOOLS_DIR))
+from paths import DEFAULT_EXE, EXPECTED_SHA256, FF13_CONFIG_FILE, SYSWOW64_DIR as SYSWOW64  # noqa: E402
 
 
 class PE32:
@@ -204,11 +205,11 @@ def resolve_syswow64_ordinals(dll_name: str, ordinals: list[int]) -> dict[str, s
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Analyze ffxiiiimg.exe and emit config/ff13_config.json")
+    ap = argparse.ArgumentParser(description="Analyze ffxiiiimg.exe and emit config/ff13/ff13_config.json")
     ap.add_argument("--exe", default=DEFAULT_EXE, help="Path to ffxiiiimg.exe")
     ap.add_argument(
         "--out",
-        default=str(Path(__file__).resolve().parent.parent / "config" / "ff13_config.json"),
+        default=str(FF13_CONFIG_FILE),
         help="Output JSON config path",
     )
     args = ap.parse_args()

@@ -52,15 +52,15 @@ Folder yang sudah ada ditandai `(ada)`; sisanya dibuat bertahap mulai **M1**:
 
 ```text
 D:\Data\Vscode\ff13-recomp\
-├── AGENTS.md                  (ada) Aturan kerja & verifikasi
+├── RULES.md                   (ada) Aturan wajib proyek, standar folder, verifikasi, legal & Git
 ├── HANDOFF.md                 (ada) Ringkasan status antar sesi
-├── ROADMAP.md                 (ada) Dokumen planning & tracking ini
-├── docs/                      (ada) ff13-census.md, starting-playbook.md, base-comparison.md, performance-analysis.md
-├── refs/                      (ada) pcrecomp/, Skyrim_Android/, mafia2-re/, nfsmwpc-recompiled/
-├── config/                    (M1)  ff13_config.json (SHA-256 binary, ImageBase, entry, manual overrides, jump tables, vtable seeds)
-├── tools/                     (M1)  Wrapper script discovery, lifter, difftest, d3d9 bridge generator khusus FF13
-├── generated/                 (M1)  Output C chunks, dispatch table, forward decls, IAT table (di-ignore jika git aktif)
-├── runtime/                   (M2)  Host/Android runtime C/C++:
+├── ROADMAP.md                 (ada) Dokumen planning & tracking milestone (M0–M5)
+├── docs/                      (ada) architecture.md, ff13-census.md, starting-playbook.md, base-comparison.md, performance-analysis.md
+├── refs/                      (ada, git-ignored) pcrecomp/, Skyrim_Android/, mafia2-re/, nfsmwpc-recompiled/ (read-only)
+├── config/                    (ada) ff13/{ff13_config.json, overrides.json}, reports/{discovery_summary,opcode_audit,lift_summary}.json
+├── tools/                     (ada) paths.py, recomp/{pe_analyze,discover,audit_opcodes,lift}.py, verify/difftest.py, build/
+├── generated/                 (git-ignored) analysis/, lifted/, cache/, data/, logs/, runs/, tasks/
+├── runtime/                   (ada) Host/Android runtime C11/C++20:
 │   ├── cpu/                         CPU state struct, flags, x87, SSE1/SSE2, simulated TIB (FS:[0])
 │   ├── loader/                      PE image mapper, stack, thread/TIB manager, VEH/signal crash & ICALL trace
 │   ├── win32/                       KERNEL32, USER32, GDI32, WINMM, ADVAPI32, VERSION, SHELL32, IMM32, WS2_32
@@ -70,7 +70,7 @@ D:\Data\Vscode\ff13-recomp\
 │   └── middleware/                  bink2w32 (stub M2/M3 -> FFmpeg M5) + sgw.dll offline stub
 ├── android/                   (M4)  Gradle/NDK CMake project, JNI/SDL2 glue, DXVK-Native build, libadrenotools
 ├── CMakeLists.txt             (M2)  Build Host Windows (Ninja + MSVC/Clang-CL) & cross-compile switch
-└── build/                     (M2)  Output build lokal (Host & Android)
+└── build/                     (git-ignored) win/, android/, android-native/, tests/{difftest,m1_check}/
 ```
 
 ---
@@ -182,19 +182,19 @@ Semua jumlah dan nama fungsi di bawah **diukur langsung** dari Import Directory 
 - [x] **M1.1 Evaluasi & Pilih Lifter (`D1`):**
   - Dibandingkan `refs/pcrecomp/tools/lift/lift32_cpu.py` vs `refs/Skyrim_Android/tools/lift.py` dan `cpu.h` vs `x86.h`.
   - Keputusan final **`D1` dikunci** ke basis `refs/Skyrim_Android/tools/lift.py` + `runtime/x86.h` (model 4 GiB `MEM + addr` siap x64 & ARM64, multi-thread `__atomic_*`, local-variable flags). Juga terverifikasi `clang-cl 19.1.5` (x64 & x86) + `vcvars32/64` tersedia di host.
-- [x] **M1.2 PE Metadata & Config (`config/ff13_config.json`):**
-  - Dibangun `tools/pe_analyze_ff13.py` (stdlib-only) dan dijalankan (`exit code 0`) → menghasilkan `config/ff13_config.json` dengan SHA-256 terverifikasi, 5 section, `EntryVA = 0x01013B3C`, 271 static imports + IAT VA map, serta resolve 11 ordinal `WS2_32.dll` & 5 ordinal `OLEAUT32.dll` dari `C:\Windows\SysWOW64`.
+- [x] **M1.2 PE Metadata & Config (`config/ff13/ff13_config.json`):**
+  - Dibangun `tools/recomp/pe_analyze.py` (stdlib-only) dan dijalankan (`exit code 0`) → menghasilkan `config/ff13/ff13_config.json` dengan SHA-256 terverifikasi, 5 section, `EntryVA = 0x01013B3C`, 271 static imports + IAT VA map, serta resolve 11 ordinal `WS2_32.dll` & 5 ordinal `OLEAUT32.dll` dari `C:\Windows\SysWOW64`.
 - [x] **M1.3 Full Function Discovery (Bukan `E8` Saja):**
-  - Dibangun `tools/discover_ff13.py` (recursive descent + `31,612` tail-call starts + `28,071` `.rdata`/`.data` pointer seeds + immediate code pointers + gap-filling + call closure, `exit code 0`, `127.79s`).
-  - Hasil terukur (`config/discovery_summary.json` & `generated/analysis/functions.json`): **`62,366` fungsi**, **`1,133` jump tables**, `335` unresolved indirect jumps, **`3,390,376` instruksi unik**, **`312` mnemonic unik**, cakupan `.text` non-padding **`99.747%`** (`32,318` gap bytes).
+  - Dibangun `tools/recomp/discover.py` (recursive descent + `31,612` tail-call starts + `28,071` `.rdata`/`.data` pointer seeds + immediate code pointers + gap-filling + call closure, `exit code 0`, `127.79s`).
+  - Hasil terukur (`config/reports/discovery_summary.json` & `generated/analysis/functions.json`): **`62,366` fungsi**, **`1,133` jump tables**, `335` unresolved indirect jumps, **`3,390,376` instruksi unik**, **`312` mnemonic unik**, cakupan `.text` non-padding **`99.747%`** (`32,318` gap bytes).
 - [x] **M1.4 Audit Cakupan Opcode pada Seluruh `.text`:**
-  - Dibangun `tools/audit_opcodes.py` (`exit code 0`, `29s`) → dry-run `Skyrim_Android/tools/lift.py` terhadap seluruh 312 mnemonic (`config/opcode_audit.json`).
+  - Dibangun `tools/recomp/audit_opcodes.py` (`exit code 0`, `29s`) → dry-run `Skyrim_Android/tools/lift.py` terhadap seluruh 312 mnemonic (`config/reports/opcode_audit.json`).
   - Terdeteksi `loop`/`jecxz` sudah didukung di `lift_terminator()`, lalu saat audit `rt_unimpl()` di M1.5 ditemukan 7 instruksi SSE2 nyata (`cvtss2sd`, `cvtps2pd`, `cvtpd2ps`, `cvtsd2ss`, `psubusw`, `minsd`, `movmskpd` = `12,012` trap) yang langsung ditambal di `FF13Lifter`.
 - [x] **M1.5 Generate Lifted C + Dispatch Table + IAT Stubs:**
-  - Dibangun `tools/lift_ff13.py` (`FF13Lifter` + 7 instruksi SSE2 tambahan + `ff13_iat.c`) dan runtime CPU portable `runtime/cpu/` (`x86.h`, `rt_table.h`, `lift_prelude.h`, `fpu.c`).
-  - Hasil terukur (`config/lift_summary.json`, `exit code 0`, `182.35s`): **`61,945 / 62,366` fungsi ter-lift** (421 rejected *junk/data-in-text*), `EntryVA 0x01013B3C` ter-lift, **64 chunk C** (`5,968,506` baris / `287.15 MB`), `271` entri IAT, **`0` real user-mode `rt_unimpl()` trap** (sisa hanya 30 privileged/data-in-text: `int`, `sgdt`, `str`, `sysret`, `lldt`). Compile-test `clang-cl` x64 lulus (`exit code 0`).
+  - Dibangun `tools/recomp/lift.py` (`FF13Lifter` + 7 instruksi SSE2 tambahan + `ff13_iat.c`) dan runtime CPU portable `runtime/cpu/` (`x86.h`, `rt_table.h`, `lift_prelude.h`, `fpu.c`).
+  - Hasil terukur (`config/reports/lift_summary.json`, `exit code 0`, `182.35s`): **`61,945 / 62,366` fungsi ter-lift** (421 rejected *junk/data-in-text*), `EntryVA 0x01013B3C` ter-lift, **64 chunk C** (`5,968,506` baris / `287.15 MB`), `271` entri IAT, **`0` real user-mode `rt_unimpl()` trap** (sisa hanya 30 privileged/data-in-text: `int`, `sgdt`, `str`, `sysret`, `lldt`). Compile-test `clang-cl` x64 lulus (`exit code 0`).
 - [x] **M1.6 Differential Testing (Hardware x86-32 Silicon vs Lifted 64-bit C):**
-  - Dibangun `tools/difftest_ff13.py` memakai oracle **x86-32 hardware nyata** (`vcvars32` + `clang-cl -m32`) dibanding langsung dengan C hasil lift 64-bit (`vcvars64` + `clang-cl` + `runtime/cpu/`).
+  - Dibangun `tools/verify/difftest.py` memakai oracle **x86-32 hardware nyata** (`vcvars32` + `clang-cl -m32`) dibanding langsung dengan C hasil lift 64-bit (`vcvars64` + `clang-cl` + `runtime/cpu/`).
   - **Exit Gate M1 LULUS:** **`45 / 45 PASSED, 0 FAILED`** (`exit code 0`, `11s`) mencakup 39 paket ISA (GPR, flags, shift/rotate, `loop`/`jecxz`, SSE1, seluruh 7 SSE2 baru, SSE2 packed int/double, x87 FPU) + 6 fungsi leaf asli dari `ffxiiiimg.exe`.
 
 ---
@@ -216,7 +216,7 @@ Semua jumlah dan nama fungsi di bawah **diukur langsung** dari Import Directory 
   - `sgw.dll` (`white_steam_init` → sukses offline), `bink2w32.dll` (22 fungsi stub), `WS2_32.dll` (11 ordinal stub), `OLEAUT32.dll` (5 ordinal).
 - [ ] **M2.6 Boot Test dengan CLI Flags Terukur:**
   - Jalankan executable Host dengan argumen `-FullScreenMode=Disable -Width=1280 -Height=720` menunjuk ke folder instalasi `D:\[[ Game Instal ]]\Final Fantasy XIII\white_data\`.
-  - Tangani missing vtable / indirect call yang muncul lewat rediscovery (update `config/ff13_config.json` & re-lift).
+  - Tangani missing vtable / indirect call yang muncul lewat rediscovery (update `config/ff13/overrides.json` & re-lift).
 - [ ] **M2.7 Exit Gate M2:**
   - Build bersih (`exit code 0`), lolos `__security_init_cookie` & `__tmainCRTStartup`, sukses membuka dan membaca arsip `white_*.win32.bin`, lolos inisialisasi window awal, dan berhenti terkontrol tepat di panggilan **`Direct3DCreate9`** (tercatat di log).
 
@@ -287,9 +287,9 @@ Setiap item di bawah **dilarang ditebak** — wajib diisi setelah diukur di mile
 
 | Item | Status | Rencana Pengukuran | Nilai Terukur |
 |---|---|---|---|
-| Jumlah final fungsi (termasuk `E9` tail-call, jump tables, vtable slots, adjustor thunks) | `[x] MEASURED` | **M1.3** — `tools/discover_ff13.py` | **`62,366` fungsi**, **`1,133` jump tables**, `335` unresolved indirect jumps, **`99.747%`** non-pad `.text` (`config/discovery_summary.json`) |
-| Daftar lengkap mnemonic unik di seluruh `.text` `ffxiiiimg.exe` | `[x] MEASURED` | **M1.4** — `tools/audit_opcodes.py` | **`312` mnemonic unik** (`3,390,376` insn); **`295` didukung (`99.9876%`)**, hanya `loop` (42) & `jecxz` (4) + 15 junk (`config/opcode_audit.json`) |
-| Nama eksak 11 ordinal `WS2_32.dll` (`#2,3,4,8,9,11,16,19,21,23,115`) & 5 ordinal `OLEAUT32.dll` (`#2,6,8,9,12`) | `[x] MEASURED` | **M1.2** — `tools/pe_analyze_ff13.py` (`SysWOW64`) | `WS2_32`: `bind, closesocket, connect, htonl, htons, inet_addr, recv, send, setsockopt, socket, WSAStartup`; `OLEAUT32`: `SysAllocString, SysFreeString, VariantInit, VariantClear, VariantChangeType` |
+| Jumlah final fungsi (termasuk `E9` tail-call, jump tables, vtable slots, adjustor thunks) | `[x] MEASURED` | **M1.3** — `tools/recomp/discover.py` | **`62,366` fungsi**, **`1,133` jump tables**, `335` unresolved indirect jumps, **`99.747%`** non-pad `.text` (`config/reports/discovery_summary.json`) |
+| Daftar lengkap mnemonic unik di seluruh `.text` `ffxiiiimg.exe` | `[x] MEASURED` | **M1.4** — `tools/recomp/audit_opcodes.py` | **`312` mnemonic unik** (`3,390,376` insn); **`295` didukung (`99.9876%`)**, hanya `loop` (42) & `jecxz` (4) + 15 junk (`config/reports/opcode_audit.json`) |
+| Nama eksak 11 ordinal `WS2_32.dll` (`#2,3,4,8,9,11,16,19,21,23,115`) & 5 ordinal `OLEAUT32.dll` (`#2,6,8,9,12`) | `[x] MEASURED` | **M1.2** — `tools/recomp/pe_analyze.py` (`SysWOW64`) | `WS2_32`: `bind, closesocket, connect, htonl, htons, inet_addr, recv, send, setsockopt, socket, WSAStartup`; `OLEAUT32`: `SysAllocString, SysFreeString, VariantInit, VariantClear, VariantChangeType` |
 | Daftar fungsi `d3dx9_43.dll` (dari 13 import) yang benar-benar dipanggil di boot & gameplay | `UNKNOWN` | **M2.7 / M3.2** — Runtime IAT call logger di Host | — |
 | CLSID & IID COM persis yang diminta untuk `XAudio2_0.dll` + format codec suara di `.sdat` | `UNKNOWN` | **M3.4** — Log argumen `CoCreateInstance` & inspect header `.sdat` | — |
 | Daftar method COM `IDirect3DDevice9` yang dipakai Crystal Tools + apakah memakai `StateBlock` / `OcclusionQuery` / `StretchRect` | `UNKNOWN` | **M3.1** — Instrumentasi vtable `d3d9_bridge` di Host | — |
@@ -316,4 +316,5 @@ Setiap item di bawah **dilarang ditebak** — wajib diisi setelah diukur di mile
 | Tanggal | Sesi | Milestone | Ringkasan Progres | Status Build / Uji |
 |---|---|---|---|---|
 | `2026-12-17` | Sesi 1 | **M0** | Binary census penuh `ffxiiiimg.exe` (`docs/ff13-census.md`), deteksi toolchain lokal, migrasi bersih ke `D:\Data\Vscode\ff13-recomp`, pembuatan `HANDOFF.md`. | Read-only census script (`exit code 0`), belum ada build. |
-| `2026-12-17` | Sesi 2 | **Planning + Git + M1 SELESAI** | Inisialisasi Git (`main`), `ROADMAP.md`, M1.1–M1.4 (`62,366` fn, `99.747%` `.text`, kunci **D1**), M1.5 (`tools/lift_ff13.py` + 7 SSE2 fixes → `61,945` fn / 64 chunk C / `0` real user-mode trap + `runtime/cpu/`), M1.6 (`tools/difftest_ff13.py` hardware x86-32 vs C 64-bit → `45/45` passed). | `clang-cl` x64 compile test (`exit code 0`), difftest x86-32 hardware (`45/45`, `exit code 0`). Siap masuk **M2**! |
+| `2026-12-17` | Sesi 2 | **Planning + Git + M1 SELESAI** | Inisialisasi Git (`main`), `ROADMAP.md`, M1.1–M1.4 (`62,366` fn, `99.747%` `.text`, kunci **D1**), M1.5 (`tools/recomp/lift.py` + 7 SSE2 fixes → `61,945` fn / 64 chunk C / `0` real user-mode trap + `runtime/cpu/`), M1.6 (`tools/verify/difftest.py` hardware x86-32 vs C 64-bit → `45/45` passed). | `clang-cl` x64 compile test (`exit code 0`), difftest x86-32 hardware (`45/45`, `exit code 0`). Siap masuk **M2**! |
+| `2026-12-17` | Sesi 3 | **Standarisasi Proyek & Rules** | Penataan standar `build/`, `config/`, `generated/`, `tools/` (`tools/paths.py`), migrasi standar arsitektur ke `docs/architecture.md` & aturan wajib ke `RULES.md`, `.gitignore` untuk `AGENTS.md`, serta aturan trailer `Co-Authored-By:` pada setiap commit. | Verifikasi ulang `pe_analyze.py`, `audit_opcodes.py`, dan `difftest.py` (`45/45`). |

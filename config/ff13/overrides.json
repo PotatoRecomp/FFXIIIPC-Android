@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "binary_sha256": "0E48F3F374A28958493BE97A77A76764E33854F92714FE7CFBB01E12D606EB75",
+  "notes": "Manual bring-up overrides for Final Fantasy XIII (ffxiiiimg.exe). Every entry must cite runtime observation or disassembly proof.",
+  "extra_function_seeds": [],
+  "extra_jump_tables": {},
+  "noreturn_functions": [],
+  "host_overrides": {}
+}

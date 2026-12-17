@@ -1,7 +1,12 @@
-# Build & generated artifacts
-build/
-out/
-generated/
+# Build & generated artifacts (local only, never commit)
+/build/
+/out/
+/generated/
+/android/app/build/
+/.gradle/
+/local.properties
+CMakeCache.txt
+CMakeFiles/
 *.obj
 *.o
 *.lib
@@ -12,19 +17,27 @@ generated/
 *.pdb
 *.ilk
 *.exp
+*.map
 *.apk
 *.aab
 *.dex
 
-# Game assets & dumps (never commit copyrighted game files)
+# Game assets & dumps (never commit copyrighted Square Enix game files)
 *.bin
 *.wmp
 *.sdat
 *.img
 *.iso
 
-# Large external reference repos (kept locally in refs/)
-refs/
+# External reference repositories (read-only local clones)
+/refs/
+
+# Local agent instructions & settings (never commit)
+/AGENTS.md
+/CLAUDE.md
+/.agents/
+/.claude/
+.aider*
 
 # Python / IDE / OS
 __pycache__/
@@ -34,7 +47,10 @@ venv/
 .vs/
 .vscode/
 .idea/
+*.user
+*.suo
 *.log
 *.tmp
 Thumbs.db
 Desktop.ini
+.DS_Store

@@ -5,7 +5,7 @@ Compiles two binaries on Windows using VS 2022 Clang-CL:
   1. oracle32.exe (vcvars32 + clang-cl -m32): executes raw x86-32 machine bytes
      directly on the host x86 CPU via VirtualAlloc(PAGE_EXECUTE_READWRITE).
   2. dut64.exe    (vcvars64 + clang-cl): lifts the EXACT same machine bytes via
-     FF13Lifter (tools/lift_ff13.py) into C against runtime/cpu/x86.h + fpu.c
+     FF13Lifter (tools/recomp/lift.py) into C against runtime/cpu/x86.h + fpu.c
      and executes them on 64-bit host code.
 
 Compares GPRs (eax, ecx, edx, ebx, esi, edi), arithmetic flags (CF,PF,ZF,SF,OF),
@@ -27,10 +27,19 @@ from pathlib import Path
 
 import capstone
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "tools"))
-from pe_analyze_ff13 import DEFAULT_EXE, PE32  # noqa: E402
-from discover_ff13 import load_image  # noqa: E402
+_TOOLS_DIR = Path(__file__).resolve().parent.parent
+if str(_TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(_TOOLS_DIR))
+from paths import (  # noqa: E402
+    BUILD_DIFFTEST_DIR,
+    DEFAULT_EXE,
+    FUNCTIONS_JSON_FILE,
+    ROOT,
+    RUNTIME_CPU_DIR,
+    SKYRIM_TOOLS_DIR,
+)
+from recomp.discover import load_image  # noqa: E402
+from recomp.pe_analyze import PE32  # noqa: E402
 
 VCVARS32 = r"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars32.bat"
 VCVARS64 = r"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
@@ -94,7 +103,7 @@ SYNTHETIC_TESTS: list[tuple[str, bytes, int]] = [
 
 def harvest_ff13_leaf_funcs(pe: PE32, img: bytes, max_funcs: int = 24) -> list[tuple[str, int, bytes]]:
     """Harvest genuine pure leaf functions from ffxiiiimg.exe (no calls, no globals, no fs:)."""
-    funcs_path = ROOT / "generated" / "analysis" / "functions.json"
+    funcs_path = FUNCTIONS_JSON_FILE
     data = json.loads(funcs_path.read_text(encoding="utf-8"))
     BASE = pe.image_base
     md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32)
@@ -365,7 +374,7 @@ def build_and_run_dut64(work: Path, cases: list[tuple[str, bytes, int]], inp: di
     fake_peimg.load = lambda exe, nb=None: (None, BASE, img)
     sys.modules["peimg"] = fake_peimg
     os.environ["LIFT_GAME"] = "skyrim"
-    sys.path.insert(0, str(ROOT / "refs" / "Skyrim_Android" / "tools"))
+    sys.path.insert(0, str(SKYRIM_TOOLS_DIR))
     sys.argv = ["lift.py", "dummy.exe", str(tmp_funcs), str(work), "dt"]
 
     if "lift" in sys.modules:
@@ -503,8 +512,8 @@ def build_and_run_dut64(work: Path, cases: list[tuple[str, bytes, int]], inp: di
     exe = work / "dut64.exe"
     src.write_text("\n".join(c_lines) + "\n", encoding="utf-8")
 
-    fpu_c = ROOT / "runtime" / "cpu" / "fpu.c"
-    inc_cpu = ROOT / "runtime" / "cpu"
+    fpu_c = RUNTIME_CPU_DIR / "fpu.c"
+    inc_cpu = RUNTIME_CPU_DIR
     bat = work / "build_dut64.bat"
     bat.write_text(
         f'@echo off\r\ncall "{VCVARS64}" >nul\r\n"{CLANG_CL_64}" /nologo /O1 /I"{inc_cpu}" "{src}" "{fpu_c}" /Fe:"{exe}"\r\n',
@@ -520,7 +529,7 @@ def build_and_run_dut64(work: Path, cases: list[tuple[str, bytes, int]], inp: di
 
 
 def main() -> int:
-    work = ROOT / "build" / "difftest"
+    work = BUILD_DIFFTEST_DIR
     work.mkdir(parents=True, exist_ok=True)
 
     pe = PE32(Path(DEFAULT_EXE))

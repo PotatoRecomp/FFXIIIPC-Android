@@ -9,7 +9,7 @@ HOST_OVERRIDES, incremental dirty-only re-lift after rejection pass, and emits:
   - generated/lifted/ff13_table.c
   - generated/lifted/ff13_iat.h / ff13_iat.c (271 verified static imports)
   - generated/lifted/ff13_rejected.json
-  - config/lift_summary.json (compact git-tracked M1.5 verification metrics)
+  - config/reports/lift_summary.json (compact git-tracked M1.5 verification metrics)
 """
 
 from __future__ import annotations
@@ -25,10 +25,21 @@ import types
 from collections import Counter
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "tools"))
-from pe_analyze_ff13 import DEFAULT_EXE, EXPECTED_SHA256, PE32  # noqa: E402
-from discover_ff13 import load_image  # noqa: E402
+_TOOLS_DIR = Path(__file__).resolve().parent.parent
+if str(_TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(_TOOLS_DIR))
+from paths import (  # noqa: E402
+    DEFAULT_EXE,
+    EXPECTED_SHA256,
+    FF13_CONFIG_FILE,
+    FUNCTIONS_JSON_FILE,
+    LIFT_SUMMARY_FILE,
+    LIFTED_DIR,
+    ROOT,
+    SKYRIM_TOOLS_DIR,
+)
+from recomp.discover import load_image  # noqa: E402
+from recomp.pe_analyze import PE32  # noqa: E402
 
 
 def emit_iat_table(cfg: dict, out_dir: Path) -> int:
@@ -70,11 +81,11 @@ def emit_iat_table(cfg: dict, out_dir: Path) -> int:
 def main() -> int:
     t0 = time.perf_counter()
     ap = argparse.ArgumentParser(description="Lift all discovered ffxiiiimg.exe functions to C")
-    ap.add_argument("--config", default=str(ROOT / "config" / "ff13_config.json"))
-    ap.add_argument("--funcs", default=str(ROOT / "generated" / "analysis" / "functions.json"))
-    ap.add_argument("--out", default=str(ROOT / "generated" / "lifted"))
+    ap.add_argument("--config", default=str(FF13_CONFIG_FILE))
+    ap.add_argument("--funcs", default=str(FUNCTIONS_JSON_FILE))
+    ap.add_argument("--out", default=str(LIFTED_DIR))
     ap.add_argument("--files", type=int, default=64)
-    ap.add_argument("--summary", default=str(ROOT / "config" / "lift_summary.json"))
+    ap.add_argument("--summary", default=str(LIFT_SUMMARY_FILE))
     args = ap.parse_args()
 
     cfg = json.loads(Path(args.config).read_text(encoding="utf-8"))
@@ -109,7 +120,7 @@ def main() -> int:
 
     os.environ["LIFT_FILES"] = str(args.files)
     os.environ["LIFT_GAME"] = "skyrim"
-    sys.path.insert(0, str(ROOT / "refs" / "Skyrim_Android" / "tools"))
+    sys.path.insert(0, str(SKYRIM_TOOLS_DIR))
     sys.argv = ["lift.py", str(exe_path), str(funcs_path), str(out_dir), "ff13"]
 
     import lift as sky_lift  # noqa: E402

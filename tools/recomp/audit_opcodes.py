@@ -12,15 +12,24 @@ from pathlib import Path
 
 import capstone
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "tools"))
-from pe_analyze_ff13 import DEFAULT_EXE, PE32  # noqa: E402
-from discover_ff13 import load_image  # noqa: E402
+_TOOLS_DIR = Path(__file__).resolve().parent.parent
+if str(_TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(_TOOLS_DIR))
+from paths import (  # noqa: E402
+    DEFAULT_EXE,
+    DISCOVERY_SUMMARY_FILE,
+    FUNCTIONS_JSON_FILE,
+    GENERATED_DIR,
+    OPCODE_AUDIT_FILE,
+    SKYRIM_TOOLS_DIR,
+)
+from recomp.discover import load_image  # noqa: E402
+from recomp.pe_analyze import PE32  # noqa: E402
 
 
 def main() -> int:
-    summary = json.loads((ROOT / "config" / "discovery_summary.json").read_text(encoding="utf-8"))
-    funcs_path = ROOT / "generated" / "analysis" / "functions.json"
+    summary = json.loads(DISCOVERY_SUMMARY_FILE.read_text(encoding="utf-8"))
+    funcs_path = FUNCTIONS_JSON_FILE
     funcs_data = json.loads(funcs_path.read_text(encoding="utf-8"))
 
     pe = PE32(Path(DEFAULT_EXE))
@@ -56,8 +65,8 @@ def main() -> int:
     fake_peimg.load = lambda exe, nb=None: (None, BASE, bytearray(img))
     sys.modules["peimg"] = fake_peimg
 
-    sys.path.insert(0, str(ROOT / "refs" / "Skyrim_Android" / "tools"))
-    sys.argv = ["lift.py", DEFAULT_EXE, str(funcs_path), str(ROOT / "generated" / "tmp_audit")]
+    sys.path.insert(0, str(SKYRIM_TOOLS_DIR))
+    sys.argv = ["lift.py", DEFAULT_EXE, str(funcs_path), str(GENERATED_DIR / "tmp_audit")]
     import lift as sky_lift  # noqa: E402
 
     all_funcs = {int(k, 16) for k in funcs_data["functions"]}
@@ -116,7 +125,8 @@ def main() -> int:
         "exceptions": dict(sorted(errors.items(), key=lambda kv: -kv[1]["count"])),
     }
 
-    out_path = ROOT / "config" / "opcode_audit.json"
+    out_path = OPCODE_AUDIT_FILE
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
     print(f"=== M1.4 OPCODE AUDIT ({report['lifter_candidate']}) ===")
