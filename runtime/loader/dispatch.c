@@ -3,6 +3,7 @@
  */
 #include "rt.h"
 #include "rt_table.h"
+#include "bink2_iat.h"
 #include <ctype.h>
 #include <setjmp.h>
 #include <stdarg.h>

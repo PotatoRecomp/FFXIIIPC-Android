@@ -4,9 +4,13 @@
 #include "rt.h"
 
 #ifdef FF13_USE_SDL2
+#include "touch_layout.h"
 #include <SDL2/SDL.h>
 #include <math.h>
 #include <string.h>
+#ifdef __ANDROID__
+#include <jni.h>
+#endif
 
 static SDL_Window *g_sdl_win = NULL;
 static uint32_t g_win_w = 1280u;
@@ -22,12 +26,48 @@ static int32_t g_mouse_dy = 0;
 static uint8_t g_mouse_btn[3] = {0, 0, 0};
 
 #define MAX_TOUCHES 8
+enum {
+    TOUCH_ROLE_NONE = 0,
+    TOUCH_ROLE_STICK = 1,
+    TOUCH_ROLE_BUTTON = 2,
+    TOUCH_ROLE_CAMERA = 3
+};
 typedef struct {
     int active;
+    int role;
+    int btn_idx;
     SDL_FingerID id;
     float x, y;
+    float prev_x, prev_y;
 } TouchPt;
-static TouchPt g_touches[MAX_TOUCHES];
+static TouchPt  g_touches[MAX_TOUCHES];
+static float    g_touch_stick_x = 0.0f;
+static float    g_touch_stick_y = 0.0f;
+static uint32_t g_touch_btn_mask = 0u;
+static volatile float    g_jni_stick_x = 0.0f;
+static volatile float    g_jni_stick_y = 0.0f;
+static volatile uint32_t g_jni_btn_mask = 0u;
+static volatile int32_t  g_jni_cam_dx = 0;
+static volatile int32_t  g_jni_cam_dy = 0;
+
+#ifdef __ANDROID__
+JNIEXPORT void JNICALL
+Java_com_ff13recomp_app_FF13Activity_nativeSetTouchInput(
+        JNIEnv *env, jclass cls, jfloat sx, jfloat sy, jint btn_mask, jint cam_dx, jint cam_dy) {
+    (void)env; (void)cls;
+    g_jni_stick_x = (float)sx;
+    g_jni_stick_y = (float)sy;
+    __atomic_store_n(&g_jni_btn_mask, (uint32_t)btn_mask, __ATOMIC_RELEASE);
+    if (cam_dx) __atomic_fetch_add(&g_jni_cam_dx, (int32_t)cam_dx, __ATOMIC_RELAXED);
+    if (cam_dy) __atomic_fetch_add(&g_jni_cam_dy, (int32_t)cam_dy, __ATOMIC_RELAXED);
+}
+
+JNIEXPORT jfloat JNICALL
+Java_com_ff13recomp_app_FF13Activity_nativeGetFps(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    return (jfloat)rt_d3d9_get_fps();
+}
+#endif
 
 /* Map SDL scancode to DirectInput DIK scancode. */
 static uint8_t sdl_scancode_to_dik(SDL_Scancode sc) {
@@ -127,34 +167,79 @@ static void update_gamepad_state(void) {
     if (ry < -deadzone || ry > deadzone) g_mouse_dy += ry / 4096;
 }
 
+static float current_screen_aspect(void) {
+    return (g_win_h > 0u) ? ((float)g_win_w / (float)g_win_h) : (16.0f / 9.0f);
+}
+
+static int hit_test_touch_button(float x, float y, float aspect) {
+    for (int i = 0; i < TOUCH_BTN_COUNT; ++i) {
+        float bx = 0.0f, by = 0.0f;
+        touch_button_center(i, aspect, &bx, &by);
+        float dx = (x - bx) * aspect;
+        float dy = y - by;
+        float hr = k_touch_buttons[i].r * 1.35f;
+        if (dx * dx + dy * dy <= hr * hr) return i;
+    }
+    return -1;
+}
+
+static int hit_test_touch_stick(float x, float y, float aspect) {
+    float cx = 0.0f, cy = 0.0f;
+    touch_stick_center(aspect, &cx, &cy);
+    float dx = (x - cx) * aspect;
+    float dy = y - cy;
+    float hr = k_touch_stick_r * 1.55f;
+    return (dx * dx + dy * dy <= hr * hr) ? 1 : 0;
+}
+
 static void update_touch_state(void) {
     memset(g_dik_touch, 0, sizeof(g_dik_touch));
+    float aspect = current_screen_aspect();
+    float sx = 0.0f, sy = 0.0f;
+    uint32_t mask = 0u;
+
     for (int i = 0; i < MAX_TOUCHES; ++i) {
         if (!g_touches[i].active) continue;
         float x = g_touches[i].x, y = g_touches[i].y;
-        /* Left-bottom quadrant: virtual D-pad / stick (center 0.16, 0.72). */
-        if (x < 0.35f && y > 0.40f) {
-            float dx = x - 0.16f;
-            float dy = y - 0.72f;
-            if (dy < -0.04f) { g_dik_touch[0x11] = 0x80u; g_dik_touch[0xC8] = 0x80u; }
-            if (dy >  0.04f) { g_dik_touch[0x1F] = 0x80u; g_dik_touch[0xD0] = 0x80u; }
-            if (dx < -0.04f) { g_dik_touch[0x1E] = 0x80u; g_dik_touch[0xCB] = 0x80u; }
-            if (dx >  0.04f) { g_dik_touch[0x20] = 0x80u; g_dik_touch[0xCD] = 0x80u; }
+        if (g_touches[i].role == TOUCH_ROLE_STICK) {
+            float cx = 0.0f, cy = 0.0f;
+            touch_stick_center(aspect, &cx, &cy);
+            float dx = (x - cx) * aspect / k_touch_stick_r;
+            float dy = (y - cy) / k_touch_stick_r;
+            float len = sqrtf(dx * dx + dy * dy);
+            if (len > 1.0f) { dx /= len; dy /= len; }
+            sx = dx;
+            sy = dy;
+            if (sy < -0.22f) { g_dik_touch[0x11] = 0x80u; g_dik_touch[0xC8] = 0x80u; }
+            if (sy >  0.22f) { g_dik_touch[0x1F] = 0x80u; g_dik_touch[0xD0] = 0x80u; }
+            if (sx < -0.22f) { g_dik_touch[0x1E] = 0x80u; g_dik_touch[0xCB] = 0x80u; }
+            if (sx >  0.22f) { g_dik_touch[0x20] = 0x80u; g_dik_touch[0xCD] = 0x80u; }
+        } else if (g_touches[i].role == TOUCH_ROLE_BUTTON) {
+            int bi = hit_test_touch_button(x, y, aspect);
+            if (bi >= 0) g_touches[i].btn_idx = bi;
+            if (g_touches[i].btn_idx >= 0 && g_touches[i].btn_idx < TOUCH_BTN_COUNT) {
+                mask |= (1u << g_touches[i].btn_idx);
+                g_dik_touch[k_touch_buttons[g_touches[i].btn_idx].dik] = 0x80u;
+            }
         }
-        /* Right-bottom quadrant: Confirm (A), Cancel (B), Menu (Y), Map (X). */
-        else if (x > 0.65f && y > 0.45f) {
-            if (x > 0.80f && y > 0.72f)      g_dik_touch[0x1C] = 0x80u; /* A: Enter */
-            else if (x > 0.80f && y <= 0.72f) g_dik_touch[0x0E] = 0x80u; /* B: Backspace */
-            else if (y > 0.72f)              g_dik_touch[0x2D] = 0x80u; /* X: Map */
-            else                             g_dik_touch[0x12] = 0x80u; /* Y: Menu */
-        }
-        /* Top bar: LB (Tab), Pause (0), Skip/Navi (1), RB (C). */
-        else if (y < 0.18f) {
-            if (x < 0.25f)       g_dik_touch[0x0F] = 0x80u; /* LB: Paradigm Shift */
-            else if (x < 0.50f)  g_dik_touch[0x02] = 0x80u; /* Back: Skip/Navi (1) */
-            else if (x < 0.75f)  g_dik_touch[0x0B] = 0x80u; /* Start: Pause (0) */
-            else                 g_dik_touch[0x2E] = 0x80u; /* RB: Intel (C) */
-        }
+    }
+    g_touch_stick_x = sx;
+    g_touch_stick_y = sy;
+    g_touch_btn_mask = mask;
+}
+
+void rt_platform_get_touch_state(float *stick_x, float *stick_y, uint32_t *btn_mask,
+                                 float *aspect_out, int *visible_out) {
+    if (stick_x)    *stick_x = g_touch_stick_x;
+    if (stick_y)    *stick_y = g_touch_stick_y;
+    if (btn_mask)   *btn_mask = g_touch_btn_mask;
+    if (aspect_out) *aspect_out = current_screen_aspect();
+    if (visible_out) {
+#ifdef __ANDROID__
+        *visible_out = 1;
+#else
+        *visible_out = 0;
+#endif
     }
 }
 
@@ -234,18 +319,48 @@ void rt_platform_pump(void) {
                 open_first_gamepad();
             }
             break;
-        case SDL_FINGERDOWN:
-        case SDL_FINGERMOTION: {
+        case SDL_FINGERDOWN: {
             int slot = -1;
             for (int i = 0; i < MAX_TOUCHES; ++i) {
                 if (g_touches[i].active && g_touches[i].id == ev.tfinger.fingerId) { slot = i; break; }
                 if (!g_touches[i].active && slot < 0) slot = i;
             }
             if (slot >= 0) {
+                float aspect = current_screen_aspect();
+                float fx = ev.tfinger.x, fy = ev.tfinger.y;
+                int bi = hit_test_touch_button(fx, fy, aspect);
                 g_touches[slot].active = 1;
                 g_touches[slot].id = ev.tfinger.fingerId;
-                g_touches[slot].x = ev.tfinger.x;
-                g_touches[slot].y = ev.tfinger.y;
+                g_touches[slot].x = fx;
+                g_touches[slot].y = fy;
+                g_touches[slot].prev_x = fx;
+                g_touches[slot].prev_y = fy;
+                if (bi >= 0) {
+                    g_touches[slot].role = TOUCH_ROLE_BUTTON;
+                    g_touches[slot].btn_idx = bi;
+                } else if (hit_test_touch_stick(fx, fy, aspect)) {
+                    g_touches[slot].role = TOUCH_ROLE_STICK;
+                    g_touches[slot].btn_idx = -1;
+                } else {
+                    g_touches[slot].role = TOUCH_ROLE_CAMERA;
+                    g_touches[slot].btn_idx = -1;
+                }
+            }
+            break;
+        }
+        case SDL_FINGERMOTION: {
+            for (int i = 0; i < MAX_TOUCHES; ++i) {
+                if (g_touches[i].active && g_touches[i].id == ev.tfinger.fingerId) {
+                    if (g_touches[i].role == TOUCH_ROLE_CAMERA) {
+                        g_mouse_dx += (int32_t)((ev.tfinger.x - g_touches[i].prev_x) * 420.0f);
+                        g_mouse_dy += (int32_t)((ev.tfinger.y - g_touches[i].prev_y) * 260.0f);
+                    }
+                    g_touches[i].prev_x = g_touches[i].x;
+                    g_touches[i].prev_y = g_touches[i].y;
+                    g_touches[i].x = ev.tfinger.x;
+                    g_touches[i].y = ev.tfinger.y;
+                    break;
+                }
             }
             break;
         }
@@ -281,11 +396,24 @@ void rt_platform_sample_dik(uint8_t out[256]) {
     for (int i = 0; i < 256; ++i) {
         out[i] |= (uint8_t)(g_dik_kbd[i] | g_dik_pad[i] | g_dik_touch[i]);
     }
+    /* Fold native Android TouchOverlayView state directly (0-frame latency). */
+    float jsx = g_jni_stick_x;
+    float jsy = g_jni_stick_y;
+    uint32_t jmask = __atomic_load_n(&g_jni_btn_mask, __ATOMIC_ACQUIRE);
+    if (jsy < -0.22f) { out[0x11] = 0x80u; out[0xC8] = 0x80u; }
+    if (jsy >  0.22f) { out[0x1F] = 0x80u; out[0xD0] = 0x80u; }
+    if (jsx < -0.22f) { out[0x1E] = 0x80u; out[0xCB] = 0x80u; }
+    if (jsx >  0.22f) { out[0x20] = 0x80u; out[0xCD] = 0x80u; }
+    for (int i = 0; i < TOUCH_BTN_COUNT; ++i) {
+        if (jmask & (1u << i)) out[k_touch_buttons[i].dik] = 0x80u;
+    }
 }
 
 void rt_platform_sample_mouse(int32_t *dx, int32_t *dy, uint8_t buttons[3]) {
-    if (dx) *dx = g_mouse_dx;
-    if (dy) *dy = g_mouse_dy;
+    int32_t jdx = __atomic_exchange_n(&g_jni_cam_dx, 0, __ATOMIC_ACQ_REL);
+    int32_t jdy = __atomic_exchange_n(&g_jni_cam_dy, 0, __ATOMIC_ACQ_REL);
+    if (dx) *dx = g_mouse_dx + jdx;
+    if (dy) *dy = g_mouse_dy + jdy;
     g_mouse_dx = 0;
     g_mouse_dy = 0;
     if (buttons) {

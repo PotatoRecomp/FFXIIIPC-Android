@@ -22,6 +22,9 @@ endif()
 set(FF13_LIFTED_SOURCES
     "${FF13_GENERATED_LIFTED_DIR}/ff13_table.c"
     "${FF13_GENERATED_LIFTED_DIR}/ff13_iat.c"
+    "${FF13_GENERATED_LIFTED_DIR}/bink2_lifted.c"
+    "${FF13_GENERATED_LIFTED_DIR}/bink2_table.c"
+    "${FF13_GENERATED_LIFTED_DIR}/bink2_iat.c"
 )
 foreach(idx RANGE 0 63)
     if(idx LESS 10)

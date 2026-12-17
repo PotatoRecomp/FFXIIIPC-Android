@@ -42,6 +42,9 @@ add_library(ff13_lifted OBJECT
     ${FF13_LIFTED_CHUNKS}
     "${FF13_LIFTED_DIR}/ff13_table.c"
     "${FF13_LIFTED_DIR}/ff13_iat.c"
+    "${FF13_LIFTED_DIR}/bink2_lifted.c"
+    "${FF13_LIFTED_DIR}/bink2_table.c"
+    "${FF13_LIFTED_DIR}/bink2_iat.c"
 )
 set_property(TARGET ff13_lifted PROPERTY JOB_POOL_COMPILE lifted_pool)
 target_include_directories(ff13_lifted PRIVATE
@@ -50,6 +53,7 @@ target_include_directories(ff13_lifted PRIVATE
 )
 target_compile_options(ff13_lifted PRIVATE
     ${FF13_LIFTED_OPT}
+    -march=armv8.2-a
     -g0
     -fno-strict-aliasing
     -fwrapv
@@ -104,7 +108,8 @@ target_compile_definitions(main PRIVATE
 )
 
 target_compile_options(main PRIVATE
-    -O2
+    -O3
+    -march=armv8.2-a
     -fno-strict-aliasing
     -fwrapv
     -fsigned-char

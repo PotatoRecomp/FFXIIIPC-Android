@@ -17,6 +17,22 @@
     "0x01010CE0": {
       "symbol": "memmove",
       "reason": "MSVC 9.0 static CRT memmove (cdecl: dst, src, count; observed live in M3 boot #5 jumping into negative-index TrailDownVec @ 0x01010F84 -> 0x01010FAC); native host memmove override."
+    },
+    "0x004559B0": {
+      "symbol": "Mat4_MulVec4_Unaligned",
+      "reason": "Measured #1 lifted CPU hotspot in M5 simpleperf (7.97% total CPU): MSVC /Od unoptimized SSE Mat4*Vec4 (thiscall: ecx=Mat4*, [esp+4]=out, [esp+8]=v, ret 8); bit-exact ARM64 NEON/C override."
+    },
+    "0x00455F00": {
+      "symbol": "Mat4_MulVec4_Aligned",
+      "reason": "Measured hot lifted math function in M5 simpleperf (1.29% total CPU): MSVC /Od unoptimized SSE Mat4*Vec4 (thiscall: ecx=Mat4*, [esp+4]=out, [esp+8]=v, ret 8); bit-exact ARM64 NEON/C override."
+    },
+    "0x004586C0": {
+      "symbol": "AABB_Expand",
+      "reason": "Measured hot lifted math function in M5 simpleperf (0.79% total CPU): MSVC /Od unoptimized SSE AABB::Expand (thiscall: ecx=AABB*, [esp+4]=out, [esp+8]=pt, ret 8); bit-exact ARM64 NEON/C override."
+    },
+    "0x01011D90": {
+      "symbol": "qsort",
+      "reason": "Measured #2/#3 lifted CPU hotspot in M5 simpleperf (4.84% combined with uint32 key comparator 0x00EC4440): MSVC 9.0 static CRT qsort (cdecl: base, num, width, comp); native host qsort with direct uint32 fast-path for 0x00EC4440."
     }
   }
 }

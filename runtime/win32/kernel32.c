@@ -3,6 +3,9 @@
  * Strictly uses fixed-width guest types (uint32_t, int32_t, uint16_t) for LLP64/LP64 portability.
  * Unconditionally logs every failed CreateFileA / FindFirstFileA call per M2.3 diagnostics.
  */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include "rt.h"
 #include <ctype.h>
 #include <errno.h>
@@ -21,6 +24,7 @@
 #include <fcntl.h>
 #include <fnmatch.h>
 #include <pthread.h>
+#include <sched.h>
 #include <strings.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -232,25 +236,19 @@ typedef struct Waitable {
     int kind;       /* H_EVENT, H_MUTEX, H_SEM, H_THREAD */
     int signaled;
     int manual;
+    int handoff;    /* Prevents barging when a waiter has already been woken */
     int32_t count;
     int32_t max_count;
     uint32_t owner_tid;
     int32_t recursion;
     int32_t refs;
+    uint32_t waiters;
+    rt_mutex_t lock;
+    rt_cond_t cond;
     char name[128];
 } Waitable;
 
-static rt_mutex_t g_wlock;
-static rt_cond_t  g_wcond;
-static int g_wlock_init = 0;
-
-static void ensure_wlock(void) {
-    if (!g_wlock_init) {
-        rt_mutex_init(&g_wlock);
-        rt_cond_init(&g_wcond);
-        g_wlock_init = 1;
-    }
-}
+static void ensure_wlock(void) {}
 
 static uint32_t cur_guest_tid(CPU *c) {
     GuestThread *gt = c ? (GuestThread *)c->thread : rt_current_thread();
@@ -261,17 +259,18 @@ static Waitable *waitable_new(int kind) {
     Waitable *w = (Waitable *)calloc(1, sizeof(Waitable));
     w->kind = kind;
     w->refs = 1;
+    rt_mutex_init(&w->lock);
+    rt_cond_init(&w->cond);
     return w;
 }
 
 static void waitable_release(Waitable *w) {
     if (!w) return;
-    ensure_wlock();
-    rt_mutex_lock(&g_wlock);
-    w->refs--;
-    int dead = (w->refs <= 0);
-    rt_mutex_unlock(&g_wlock);
-    if (dead) free(w);
+    if (__atomic_sub_fetch(&w->refs, 1, __ATOMIC_ACQ_REL) <= 0) {
+        rt_cond_destroy(&w->cond);
+        rt_mutex_destroy(&w->lock);
+        free(w);
+    }
 }
 
 static int waitable_ready(Waitable *w, uint32_t tid) {
@@ -508,11 +507,16 @@ SHIM(SetEvent) {
         rt_set_last_error(c, W32_ERROR_INVALID_HANDLE);
         RET(0, 1);
     }
-    ensure_wlock();
-    rt_mutex_lock(&g_wlock);
+    rt_mutex_lock(&w->lock);
     w->signaled = 1;
-    rt_cond_broadcast(&g_wcond);
-    rt_mutex_unlock(&g_wlock);
+    if (w->waiters > 0u) {
+        if (w->manual) rt_cond_broadcast(&w->cond);
+        else {
+            w->handoff = 1;
+            rt_cond_signal(&w->cond);
+        }
+    }
+    rt_mutex_unlock(&w->lock);
     RET(1, 1);
 }
 
@@ -522,10 +526,10 @@ SHIM(ResetEvent) {
         rt_set_last_error(c, W32_ERROR_INVALID_HANDLE);
         RET(0, 1);
     }
-    ensure_wlock();
-    rt_mutex_lock(&g_wlock);
+    rt_mutex_lock(&w->lock);
     w->signaled = 0;
-    rt_mutex_unlock(&g_wlock);
+    w->handoff = 0;
+    rt_mutex_unlock(&w->lock);
     RET(1, 1);
 }
 
@@ -549,18 +553,20 @@ SHIM(ReleaseMutex) {
         rt_set_last_error(c, W32_ERROR_INVALID_HANDLE);
         RET(0, 1);
     }
-    ensure_wlock();
-    rt_mutex_lock(&g_wlock);
+    rt_mutex_lock(&w->lock);
     if (w->owner_tid == cur_guest_tid(c) && w->recursion > 0) {
         w->recursion--;
         if (w->recursion == 0) {
             w->owner_tid = 0;
-            rt_cond_broadcast(&g_wcond);
+            if (w->waiters > 0u) {
+                w->handoff = 1;
+                rt_cond_signal(&w->cond);
+            }
         }
-        rt_mutex_unlock(&g_wlock);
+        rt_mutex_unlock(&w->lock);
         RET(1, 1);
     }
-    rt_mutex_unlock(&g_wlock);
+    rt_mutex_unlock(&w->lock);
     RET(0, 1);
 }
 
@@ -585,17 +591,19 @@ SHIM(ReleaseSemaphore) {
         rt_set_last_error(c, W32_ERROR_INVALID_PARAM);
         RET(0, 3);
     }
-    ensure_wlock();
-    rt_mutex_lock(&g_wlock);
+    rt_mutex_lock(&w->lock);
     int32_t prev = w->count;
     if (prev + release_cnt > w->max_count) {
-        rt_mutex_unlock(&g_wlock);
+        rt_mutex_unlock(&w->lock);
         RET(0, 3);
     }
     w->count = prev + release_cnt;
     if (prev_ptr) M32(prev_ptr) = (uint32_t)prev;
-    rt_cond_broadcast(&g_wcond);
-    rt_mutex_unlock(&g_wlock);
+    if (w->waiters > 0u) {
+        if (release_cnt == 1) rt_cond_signal(&w->cond);
+        else rt_cond_broadcast(&w->cond);
+    }
+    rt_mutex_unlock(&w->lock);
     RET(1, 3);
 }
 
@@ -610,27 +618,36 @@ SHIM(WaitForSingleObject) {
     Waitable *w = (Waitable *)s->obj;
     uint32_t tid = cur_guest_tid(c);
 
-    ensure_wlock();
-    rt_mutex_lock(&g_wlock);
-    if (waitable_ready(w, tid)) {
+    rt_mutex_lock(&w->lock);
+    /* Fast path: only barge if no woken waiter is pending handoff (recursive mutex owner always succeeds). */
+    int recursive_own = (w->kind == H_MUTEX && w->owner_tid == tid);
+    int must_wait = (w->handoff != 0 && !recursive_own);
+    if (!must_wait && waitable_ready(w, tid)) {
         waitable_acquire(w, tid);
-        rt_mutex_unlock(&g_wlock);
+        rt_mutex_unlock(&w->lock);
         RET(W32_WAIT_OBJECT_0, 2);
     }
     if (ms == 0u) {
-        rt_mutex_unlock(&g_wlock);
+        rt_mutex_unlock(&w->lock);
         RET(W32_WAIT_TIMEOUT, 2);
     }
 
+    w->waiters++;
 #ifdef _WIN32
     ULONGLONG t_start = GetTickCount64();
     ULONGLONG deadline = (ms == 0xFFFFFFFFu) ? 0 : (t_start + ms);
-    while (!waitable_ready(w, tid)) {
+    while (must_wait || !waitable_ready(w, tid)) {
+        must_wait = 0;
         uint32_t rem = 0xFFFFFFFFu;
         if (ms != 0xFFFFFFFFu) {
             ULONGLONG now = GetTickCount64();
             if (now >= deadline) {
-                rt_mutex_unlock(&g_wlock);
+                w->waiters--;
+                if (w->handoff) {
+                    if (w->waiters == 0u) w->handoff = 0;
+                    else rt_cond_signal(&w->cond);
+                }
+                rt_mutex_unlock(&w->lock);
                 if (ms >= 50u) {
                     TRACE("[k32] WaitForSingleObject TIMEOUT h=0x%X type=%d ms=%u caller=0x%08X tid=%u",
                           h, s->type, ms, M32(c->r[4]), tid);
@@ -639,7 +656,7 @@ SHIM(WaitForSingleObject) {
             }
             rem = (uint32_t)(deadline - now);
         }
-        rt_cond_wait_ms(&g_wcond, &g_wlock, rem);
+        rt_cond_wait_ms(&w->cond, &w->lock, rem);
     }
     ULONGLONG elapsed = GetTickCount64() - t_start;
     if (elapsed >= 100u) {
@@ -649,21 +666,28 @@ SHIM(WaitForSingleObject) {
 #else
     uint64_t t_start = posix_mono_ms();
     uint64_t deadline = (ms == 0xFFFFFFFFu) ? 0ull : (t_start + (uint64_t)ms);
-    while (!waitable_ready(w, tid)) {
+    while (must_wait || !waitable_ready(w, tid)) {
+        must_wait = 0;
         uint32_t rem = 0xFFFFFFFFu;
         if (ms != 0xFFFFFFFFu) {
             uint64_t now = posix_mono_ms();
             if (now >= deadline) {
-                rt_mutex_unlock(&g_wlock);
+                w->waiters--;
+                if (w->handoff) {
+                    if (w->waiters == 0u) w->handoff = 0;
+                    else rt_cond_signal(&w->cond);
+                }
+                rt_mutex_unlock(&w->lock);
                 RET(W32_WAIT_TIMEOUT, 2);
             }
             rem = (uint32_t)(deadline - now);
         }
-        rt_cond_wait_ms(&g_wcond, &g_wlock, rem);
+        rt_cond_wait_ms(&w->cond, &w->lock, rem);
     }
 #endif
+    w->waiters--;
     waitable_acquire(w, tid);
-    rt_mutex_unlock(&g_wlock);
+    rt_mutex_unlock(&w->lock);
     RET(W32_WAIT_OBJECT_0, 2);
 }
 
@@ -707,11 +731,10 @@ static unsigned __stdcall guest_thread_trampoline(void *arg) {
     uint32_t ret = rt_invoke(&gt->cpu, entry, 1, &param);
     LOG("[thread] T%u exited code=0x%08X", gt->guest_tid, ret);
 
-    ensure_wlock();
-    rt_mutex_lock(&g_wlock);
+    rt_mutex_lock(&w->lock);
     w->signaled = 1;
-    rt_cond_broadcast(&g_wcond);
-    rt_mutex_unlock(&g_wlock);
+    if (w->waiters > 0u) rt_cond_broadcast(&w->cond);
+    rt_mutex_unlock(&w->lock);
     waitable_release(w);
 
     rt_thread_free(gt);
@@ -726,16 +749,17 @@ static void *guest_thread_trampoline_posix(void *arg) {
     Waitable *w = ta->waitable;
     free(ta);
 
+    /* Worker threads may run across all cores while T1 stays pinned to big cores. */
+    rt_affinity_allow_all_cores();
     rt_set_current_thread(gt);
     LOG("[thread] T%u started entry=0x%08X param=0x%08X", gt->guest_tid, entry, param);
     uint32_t ret = rt_invoke(&gt->cpu, entry, 1, &param);
     LOG("[thread] T%u exited code=0x%08X", gt->guest_tid, ret);
 
-    ensure_wlock();
-    rt_mutex_lock(&g_wlock);
+    rt_mutex_lock(&w->lock);
     w->signaled = 1;
-    rt_cond_broadcast(&g_wcond);
-    rt_mutex_unlock(&g_wlock);
+    if (w->waiters > 0u) rt_cond_broadcast(&w->cond);
+    rt_mutex_unlock(&w->lock);
     waitable_release(w);
 
     rt_thread_free(gt);
@@ -816,6 +840,93 @@ SHIM(GetCurrentThreadId)      { RET(cur_guest_tid(c), 0); }
 SHIM(SetThreadPriority)       { RET(1, 2); }
 SHIM(GetThreadPriority)       { RET(0, 1); }
 SHIM(SetThreadIdealProcessor) { RET(0, 2); }
+SHIM(SetThreadAffinityMask)   { RET(1u, 2); }
+SHIM(ResumeThread)            { RET(0u, 1); }
+SHIM(DisableThreadLibraryCalls) { RET(1u, 1); }
+SHIM(SetErrorMode) {
+    static uint32_t s_err_mode = 0;
+    uint32_t prev = s_err_mode;
+    s_err_mode = ARG(0);
+    RET(prev, 1);
+}
+SHIM(GetSystemInfo) {
+    uint32_t p = ARG(0);
+    if (p && rt_mem_is_valid_ptr(p, 36u)) {
+        memset(MEM + p, 0, 36u);
+        M16(p + 0u)  = 0u;      /* PROCESSOR_ARCHITECTURE_INTEL */
+        M32(p + 4u)  = 4096u;   /* dwPageSize */
+        M32(p + 8u)  = 0x00010000u;
+        M32(p + 12u) = 0x7FFEFFFFu;
+        M32(p + 16u) = 0x0Fu;   /* dwActiveProcessorMask */
+        M32(p + 20u) = 4u;      /* dwNumberOfProcessors */
+        M32(p + 24u) = 586u;    /* PROCESSOR_INTEL_PENTIUM */
+        M32(p + 28u) = 65536u;  /* dwAllocationGranularity */
+        M16(p + 32u) = 6u;      /* wProcessorLevel */
+    }
+    RET(0u, 1);
+}
+
+/* ---- Big-core CPU affinity for Android big.LITTLE SoCs ---- */
+#ifdef __ANDROID__
+static cpu_set_t g_big_cpus;
+static cpu_set_t g_all_cpus;
+static int g_affinity_ready = 0;
+
+void rt_affinity_init(void) {
+    if (g_affinity_ready) return;
+    long khz[32] = {0};
+    long max_khz = -1;
+    int ncpu = (int)sysconf(_SC_NPROCESSORS_CONF);
+    if (ncpu <= 0) ncpu = 1;
+    if (ncpu > 32) ncpu = 32;
+    CPU_ZERO(&g_all_cpus);
+    CPU_ZERO(&g_big_cpus);
+    for (int i = 0; i < ncpu; ++i) {
+        CPU_SET(i, &g_all_cpus);
+        char path[128];
+        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", i);
+        FILE *f = fopen(path, "r");
+        if (f) {
+            if (fscanf(f, "%ld", &khz[i]) == 1 && khz[i] > max_khz) max_khz = khz[i];
+            fclose(f);
+        }
+    }
+    int nbig = 0;
+    if (max_khz > 0) {
+        for (int i = 0; i < ncpu; ++i) {
+            if (khz[i] >= max_khz) { CPU_SET(i, &g_big_cpus); nbig++; }
+        }
+    }
+    if (nbig == 0 || nbig >= ncpu) {
+        g_big_cpus = g_all_cpus;
+        g_affinity_ready = 1;
+        LOG("[affinity] all %d CPUs uniform (no big-core split)", ncpu);
+    } else {
+        g_affinity_ready = 2;
+        LOG("[affinity] detected %d big cores @ %ld kHz out of %d total CPUs", nbig, max_khz, ncpu);
+    }
+}
+
+void rt_affinity_pin_big_cores(void) {
+    if (g_affinity_ready == 2) {
+        (void)sched_setaffinity(0, sizeof(g_big_cpus), &g_big_cpus);
+    }
+}
+
+void rt_affinity_allow_all_cores(void) {
+    if (g_affinity_ready == 2) {
+        (void)sched_setaffinity(0, sizeof(g_all_cpus), &g_all_cpus);
+    }
+}
+#else
+void rt_affinity_init(void) {}
+void rt_affinity_pin_big_cores(void) {}
+void rt_affinity_allow_all_cores(void) {}
+#endif
+
+#ifndef _WIN32
+static _Thread_local uint32_t t_sleep0_streak = 0;
+#endif
 
 SHIM(Sleep) {
     uint32_t ms = ARG(0);
@@ -826,8 +937,15 @@ SHIM(Sleep) {
     Sleep(ms);
 #else
     if (ms == 0u) {
-        sched_yield();
+        if (++t_sleep0_streak <= 8u) {
+            sched_yield();
+        } else {
+            /* Back off tight Sleep(0) worker spin loops (e.g. f_CE0A10) to free CPU cores. */
+            struct timespec req = { 0, 150000L }; /* 150 us */
+            nanosleep(&req, NULL);
+        }
     } else {
+        t_sleep0_streak = 0;
         struct timespec req = { (time_t)(ms / 1000u), (long)(ms % 1000u) * 1000000L };
         nanosleep(&req, NULL);
     }
@@ -841,8 +959,14 @@ SHIM(SleepEx) {
     Sleep(ms);
 #else
     if (ms == 0u) {
-        sched_yield();
+        if (++t_sleep0_streak <= 8u) {
+            sched_yield();
+        } else {
+            struct timespec req = { 0, 150000L };
+            nanosleep(&req, NULL);
+        }
     } else {
+        t_sleep0_streak = 0;
         struct timespec req = { (time_t)(ms / 1000u), (long)(ms % 1000u) * 1000000L };
         nanosleep(&req, NULL);
     }
@@ -1750,6 +1874,21 @@ SHIM(FreeEnvironmentStringsA) { RET(1, 1); }
 SHIM(GetEnvironmentStringsW)  { RET(g_guest_env_w, 0); }
 SHIM(FreeEnvironmentStringsW) { RET(1, 1); }
 SHIM(SetEnvironmentVariableA) { RET(1, 2); }
+SHIM(GetEnvironmentVariableA) {
+    const char *name = GSTR(ARG(0));
+    uint32_t dst = ARG(1), cap = ARG(2);
+    const char *val = name ? getenv(name) : NULL;
+    if (!val) {
+        rt_set_last_error(c, 203u /* ERROR_ENVVAR_NOT_FOUND */);
+        RET(0u, 3);
+    }
+    uint32_t len = (uint32_t)strlen(val);
+    if (dst && cap > len) {
+        memcpy(MEM + dst, val, len + 1u);
+        RET(len, 3);
+    }
+    RET(len + 1u, 3);
+}
 SHIM(SetHandleCount)          { RET(ARG(0), 1); }
 SHIM(GetStdHandle)            { RET(ARG(0), 1); }
 SHIM(SetStdHandle)            { RET(1, 2); }
@@ -1789,6 +1928,17 @@ SHIM(GetSystemDirectoryA) {
     uint32_t len = (uint32_t)strlen(sysdir);
     if (dst && cap > len) {
         memcpy(MEM + dst, sysdir, len + 1u);
+        RET(len, 2);
+    }
+    RET(len + 1u, 2);
+}
+
+SHIM(GetWindowsDirectoryA) {
+    const char *windir = "C:\\Windows";
+    uint32_t dst = ARG(0), cap = ARG(1);
+    uint32_t len = (uint32_t)strlen(windir);
+    if (dst && cap > len) {
+        memcpy(MEM + dst, windir, len + 1u);
         RET(len, 2);
     }
     RET(len + 1u, 2);
@@ -2402,6 +2552,13 @@ static const ShimDef g_k32_shims[] = {
     K32(EncodePointer),
     K32(DecodePointer),
     K32(IsProcessorFeaturePresent),
+    K32(SetThreadAffinityMask),
+    K32(ResumeThread),
+    K32(DisableThreadLibraryCalls),
+    K32(SetErrorMode),
+    K32(GetSystemInfo),
+    K32(GetEnvironmentVariableA),
+    K32(GetWindowsDirectoryA),
     { NULL, NULL, NULL }
 };
 

@@ -96,7 +96,10 @@ struct IfaceInfo {
 IfaceInfo g_ifaces[64];
 std::recursive_mutex g_com_lock;
 std::unordered_map<void *, uint32_t> g_host_to_guest;
-std::vector<void *> g_objs{nullptr};
+// Lock-free COM slot table so com_host() never takes a mutex on hot D3D9 draw/state calls.
+static constexpr uint32_t k_max_com_objs = 65536u;
+std::atomic<void *> g_obj_slots[k_max_com_objs];
+uint32_t g_obj_next_id = 1u;
 std::vector<uint32_t> g_free_ids;
 } // namespace
 
@@ -194,7 +197,10 @@ void B_IDirect3D9_CreateDevice(CPU *c) {
         M32(pp_va + 32u), (unsigned)pp.PresentationInterval);
 
     IDirect3DDevice9 *dev = nullptr;
+    /* Let DXVK spawn its Vulkan/compiler threads on all CPU cores, then re-pin T1. */
+    rt_affinity_allow_all_cores();
     HRESULT hr = d3d->CreateDevice(adapter, dev_type, focus_hwnd, flags, &pp, &dev);
+    rt_affinity_pin_big_cores();
     pp_to_guest(&pp, pp_va);
     M32(out_va) = SUCCEEDED(hr) ? d3d9_wrap(dev, IFACE_IDirect3DDevice9) : 0u;
     LOG("[d3d9] IDirect3D9::CreateDevice -> hr=0x%08X guest_dev=0x%08X host_dev=%p",
@@ -390,15 +396,35 @@ static void save_backbuffer_bmp(IDirect3DDevice9 *dev, uint64_t frame_no) {
     bb->Release();
 }
 
+static std::atomic<float> g_current_fps{0.0f};
+
 extern "C" uint64_t rt_d3d9_get_present_count(void) {
     return g_present_count.load(std::memory_order_relaxed);
 }
 
+extern "C" float rt_d3d9_get_fps(void) {
+    return g_current_fps.load(std::memory_order_relaxed);
+}
+
 static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms) {
     static uint32_t s_first_ms = 0;
+    static uint32_t s_win_ms = 0;
+    static uint32_t s_win_frames = 0;
     uint64_t n = g_present_count.fetch_add(1u, std::memory_order_relaxed) + 1u;
     uint32_t now_ms = d3d_now_ms();
-    if (n == 1u) s_first_ms = now_ms;
+    if (n == 1u) {
+        s_first_ms = now_ms;
+        s_win_ms = now_ms;
+        s_win_frames = 0;
+    } else {
+        s_win_frames++;
+        uint32_t dt_win = now_ms - s_win_ms;
+        if (dt_win >= 500u) {
+            g_current_fps.store((float)s_win_frames * 1000.0f / (float)dt_win, std::memory_order_relaxed);
+            s_win_ms = now_ms;
+            s_win_frames = 0;
+        }
+    }
     rt_user32_pump_host_messages();
     for (int i = 0; i < g_rt_cfg.dump_frame_count; ++i) {
         if (g_rt_cfg.dump_frames[i] > 0 && n == (uint64_t)g_rt_cfg.dump_frames[i]) {
@@ -411,9 +437,10 @@ static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms) {
         rt_log("[d3d9] FIRST Present() SUCCEEDED! (frame #1, present=%u ms)", present_ms);
         rt_log("================================================================");
         d3d9_dump_usage_summary();
-    } else if (n <= 25u || (n % 30u) == 0u) {
-        LOG("[d3d9] Present() frame #%llu (+%u ms, d3d_present=%u ms)",
-            (unsigned long long)n, now_ms - s_first_ms, present_ms);
+    } else if (n <= 10u || (n % 60u) == 0u) {
+        LOG("[d3d9] Present() frame #%llu (+%u ms, %.1f FPS, d3d_present=%u ms)",
+            (unsigned long long)n, now_ms - s_first_ms,
+            (double)g_current_fps.load(std::memory_order_relaxed), present_ms);
         rt_diag_flush();
     }
     if (g_rt_cfg.max_presents > 0 && n >= (uint64_t)g_rt_cfg.max_presents) {
@@ -442,6 +469,75 @@ void B_IDirect3DDevice9_Present(CPU *c) {
         LOG("[d3d9] IDirect3DDevice9::Present failed hr=0x%08X", (uint32_t)hr);
     }
     RET((uint32_t)hr, 5);
+}
+
+// Lightweight non-stalling D3DQUERYTYPE_EVENT query to eliminate FF13's synchronous
+// GPU-drain spin loop (f_EB1670: CreateQuery(EVENT) -> Issue(END) -> while GetData == S_FALSE Sleep(0)),
+// which otherwise burns ~42% of main-thread time and prevents CPU/GPU overlap on mobile Vulkan.
+namespace {
+class FastEventQuery final : public IDirect3DQuery9 {
+    std::atomic<ULONG> refs_{1};
+    IDirect3DDevice9 *dev_;
+public:
+    explicit FastEventQuery(IDirect3DDevice9 *dev) : dev_(dev) {
+        if (dev_) dev_->AddRef();
+    }
+    ~FastEventQuery() {
+        if (dev_) dev_->Release();
+    }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) noexcept override {
+        if (!ppv) return E_POINTER;
+        if (riid == __uuidof(IUnknown) || riid == __uuidof(IDirect3DQuery9)) {
+            AddRef();
+            *ppv = static_cast<IDirect3DQuery9 *>(this);
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() noexcept override {
+        return refs_.fetch_add(1u, std::memory_order_relaxed) + 1u;
+    }
+    ULONG STDMETHODCALLTYPE Release() noexcept override {
+        ULONG r = refs_.fetch_sub(1u, std::memory_order_acq_rel) - 1u;
+        if (r == 0u) delete this;
+        return r;
+    }
+    HRESULT STDMETHODCALLTYPE GetDevice(IDirect3DDevice9 **ppDevice) noexcept override {
+        if (!ppDevice) return D3DERR_INVALIDCALL;
+        if (dev_) dev_->AddRef();
+        *ppDevice = dev_;
+        return S_OK;
+    }
+    D3DQUERYTYPE STDMETHODCALLTYPE GetType() noexcept override { return D3DQUERYTYPE_EVENT; }
+    DWORD STDMETHODCALLTYPE GetDataSize() noexcept override { return sizeof(BOOL); }
+    HRESULT STDMETHODCALLTYPE Issue(DWORD) noexcept override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE GetData(void *pData, DWORD dwSize, DWORD) noexcept override {
+        if (pData && dwSize >= sizeof(BOOL)) {
+            BOOL done = TRUE;
+            memcpy(pData, &done, sizeof(BOOL));
+        }
+        return S_OK;
+    }
+};
+} // namespace
+
+void B_IDirect3DDevice9_CreateQuery(CPU *c) {
+    auto *d = (IDirect3DDevice9 *)com_host(ARG(0));
+    d3d9_note_dev_method(118u, "CreateQuery");
+    D3DQUERYTYPE qtype = (D3DQUERYTYPE)ARG(1);
+    uint32_t out_va = ARG(2);
+    if (!d) { RET((uint32_t)D3DERR_INVALIDCALL, 3); }
+    if (qtype == D3DQUERYTYPE_EVENT) {
+        if (!out_va) { RET((uint32_t)D3D_OK, 3); }
+        auto *q = new FastEventQuery(d);
+        M32(out_va) = d3d9_wrap(static_cast<IDirect3DQuery9 *>(q), IFACE_IDirect3DQuery9);
+        RET((uint32_t)D3D_OK, 3);
+    }
+    IDirect3DQuery9 *q = nullptr;
+    HRESULT hr = d->CreateQuery(qtype, out_va ? &q : nullptr);
+    if (out_va) M32(out_va) = SUCCEEDED(hr) ? d3d9_wrap(q, IFACE_IDirect3DQuery9) : 0u;
+    RET((uint32_t)hr, 3);
 }
 
 void B_IDirect3DDevice9_GetNPatchMode(CPU *c) {
@@ -548,7 +644,7 @@ struct Persist {
 std::mutex g_shadow_lock;
 std::map<std::pair<void *, uint32_t>, std::vector<Shadow>> g_shadows;
 std::map<std::pair<void *, uint32_t>, Persist> g_persist;
-std::map<void *, std::pair<uint32_t, uint32_t>> g_bufmirror; // host obj -> (guest va, total size)
+std::unordered_map<void *, std::pair<uint32_t, uint32_t>> g_bufmirror; // host obj -> (guest va, total size)
 std::unordered_map<void *, D3DFORMAT> g_bc_emul; // host tex/surf emulated via A8R8G8B8 fallback
 
 D3DFORMAT bc_emul_get(void *obj) {
@@ -573,22 +669,26 @@ static inline void unpack_rgb565(uint16_t c, uint32_t &r, uint32_t &g, uint32_t 
     b =  c        & 31u; b = (b << 3) | (b >> 2);
 }
 
+static inline uint32_t div3_exact(uint32_t x) { return (x * 43691u) >> 17; }
+static inline uint32_t div5_exact(uint32_t x) { return (x * 13108u) >> 16; }
+static inline uint32_t div7_exact(uint32_t x) { return (x * 9363u)  >> 16; }
+
 static inline void bc_alpha_block_pal(const uint8_t *blk, uint8_t pal[8], uint64_t &bits) {
     uint32_t a0 = blk[0], a1 = blk[1];
     pal[0] = (uint8_t)a0;
     pal[1] = (uint8_t)a1;
     if (a0 > a1) {
-        pal[2] = (uint8_t)((6u * a0 + 1u * a1 + 3u) / 7u);
-        pal[3] = (uint8_t)((5u * a0 + 2u * a1 + 3u) / 7u);
-        pal[4] = (uint8_t)((4u * a0 + 3u * a1 + 3u) / 7u);
-        pal[5] = (uint8_t)((3u * a0 + 4u * a1 + 3u) / 7u);
-        pal[6] = (uint8_t)((2u * a0 + 5u * a1 + 3u) / 7u);
-        pal[7] = (uint8_t)((1u * a0 + 6u * a1 + 3u) / 7u);
+        pal[2] = (uint8_t)div7_exact(6u * a0 + 1u * a1 + 3u);
+        pal[3] = (uint8_t)div7_exact(5u * a0 + 2u * a1 + 3u);
+        pal[4] = (uint8_t)div7_exact(4u * a0 + 3u * a1 + 3u);
+        pal[5] = (uint8_t)div7_exact(3u * a0 + 4u * a1 + 3u);
+        pal[6] = (uint8_t)div7_exact(2u * a0 + 5u * a1 + 3u);
+        pal[7] = (uint8_t)div7_exact(1u * a0 + 6u * a1 + 3u);
     } else {
-        pal[2] = (uint8_t)((4u * a0 + 1u * a1 + 2u) / 5u);
-        pal[3] = (uint8_t)((3u * a0 + 2u * a1 + 2u) / 5u);
-        pal[4] = (uint8_t)((2u * a0 + 3u * a1 + 2u) / 5u);
-        pal[5] = (uint8_t)((1u * a0 + 4u * a1 + 2u) / 5u);
+        pal[2] = (uint8_t)div5_exact(4u * a0 + 1u * a1 + 2u);
+        pal[3] = (uint8_t)div5_exact(3u * a0 + 2u * a1 + 2u);
+        pal[4] = (uint8_t)div5_exact(2u * a0 + 3u * a1 + 2u);
+        pal[5] = (uint8_t)div5_exact(1u * a0 + 4u * a1 + 2u);
         pal[6] = 0u;
         pal[7] = 255u;
     }
@@ -638,12 +738,12 @@ static void bc_decode_to_argb8888(D3DFORMAT fmt, const uint8_t *src, uint8_t *ds
                 cpal[0] = pack_argb8888(255u, r0, g0, b0);
                 cpal[1] = pack_argb8888(255u, r1, g1, b1);
                 if (!is_bc1 || c0 > c1) {
-                    cpal[2] = pack_argb8888(255u, (2u * r0 + r1 + 1u) / 3u,
-                                                  (2u * g0 + g1 + 1u) / 3u,
-                                                  (2u * b0 + b1 + 1u) / 3u);
-                    cpal[3] = pack_argb8888(255u, (r0 + 2u * r1 + 1u) / 3u,
-                                                  (g0 + 2u * g1 + 1u) / 3u,
-                                                  (b0 + 2u * b1 + 1u) / 3u);
+                    cpal[2] = pack_argb8888(255u, div3_exact(2u * r0 + r1 + 1u),
+                                                  div3_exact(2u * g0 + g1 + 1u),
+                                                  div3_exact(2u * b0 + b1 + 1u));
+                    cpal[3] = pack_argb8888(255u, div3_exact(r0 + 2u * r1 + 1u),
+                                                  div3_exact(g0 + 2u * g1 + 1u),
+                                                  div3_exact(b0 + 2u * b1 + 1u));
                 } else {
                     cpal[2] = pack_argb8888(255u, (r0 + r1) >> 1, (g0 + g1) >> 1, (b0 + b1) >> 1);
                     cpal[3] = 0x00000000u;
@@ -765,7 +865,9 @@ static void shim_Direct3DCreate9(CPU *c) {
         exit(0);
     }
 
+    rt_affinity_allow_all_cores();
     IDirect3D9 *d3d = Direct3DCreate9(D3D_SDK_VERSION);
+    rt_affinity_pin_big_cores();
     uint32_t g = d3d9_wrap(d3d, IFACE_IDirect3D9);
     LOG("[d3d9] Direct3DCreate9 #%u -> host=%p guest=0x%08X", n, (void *)d3d, g);
     RET(g, 1);

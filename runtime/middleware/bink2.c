@@ -1,17 +1,16 @@
-/* bink2w32.dll clean 1-frame skip shims covering all 22 stdcall imports (Decision D4: M2-M4).
+/* bink2w32.dll runtime dispatcher for ff13-recomp (M5.4).
  *
- * Exact stdcall argument counts are verified from the @N byte suffixes in ffxiiiimg.exe's IAT.
- * BINK and BINKFRAMEBUFFERS field offsets are verified from ffxiiiimg.exe:
- *   - 0x010081FE: BinkOpen() caller
- *   - 0x01009180: BinkGetFrameBuffersInfo() consumer (+0x00 TotalFrames, +0x04/+0x08 YA W/H, +0x0C/+0x10 cRcB W/H, +0x14 FrameNum)
- *   - 0x0100A1CC: BinkGetRealtime() consumer (checks ReadBufferSize == ReadBufferUsed)
- *   - 0x0100A4B4: completion check (bink->Frames [+0x08] == bink->FrameNum [+0x0C])
+ * When bink2w32.dll is present next to ffxiiiimg.exe and verified (rt_bink2_is_loaded()),
+ * all 22 stdcall imports dispatch straight into the statically recompiled bink2w32.dll
+ * functions at 0x04000000 (decoding real KB2i .win32.wmp video + XAudio2 audio natively).
  *
- * Returning a valid 1-frame dummy BINK struct lets Crystal Tools's movie player transition
- * cleanly through Opened -> Ready -> Playing -> Finished for both attract movies ("LMV")
- * and story FMVs ("OPN", etc.), avoiding deadlocks in story event sequencers.
+ * If bink2w32.dll is absent OR if BinkOpen() returns NULL because the 20 GB white_data/movie/
+ * files are not copied onto Android, this layer seamlessly falls back to a verified 1-frame
+ * neutral-black dummy handle (tagged with DUMMY_MAGIC) so Crystal Tools transitions cleanly
+ * without hanging or crashing.
  */
 #include "rt.h"
+#include "bink2_iat.h"
 #include <string.h>
 
 #ifdef _WIN32
@@ -20,18 +19,70 @@
 #include <time.h>
 #endif
 
-SHIM(BinkOpenXAudio2)            { LOG("[bink2] BinkOpenXAudio2 (stub)"); RET(1, 1); }
-SHIM(BinkSetSoundSystem)         { LOG("[bink2] BinkSetSoundSystem (stub)"); RET(1, 2); }
-SHIM(BinkSetSoundTrack)          { RET(0, 2); }
-SHIM(BinkStartAsyncThread)       { RET(1, 2); }
-SHIM(BinkRequestStopAsyncThread) { RET(1, 1); }
-SHIM(BinkWaitStopAsyncThread)    { RET(1, 1); }
-SHIM(BinkSetIO)                  { RET(0, 1); }
-SHIM(BinkSetIOSize)              { RET(0, 1); }
-SHIM(BinkSetMemory)              { RET(0, 2); }
-SHIM(BinkSetSpeakerVolumes)      { RET(0, 5); }
+#define DUMMY_BINK_MAGIC 0xB14ED00Du
+#define DUMMY_MAGIC_OFF  0xF0u
+
+static int is_dummy_handle(uint32_t bink) {
+    return bink && rt_mem_is_valid_ptr(bink, 256u) && M32(bink + DUMMY_MAGIC_OFF) == DUMMY_BINK_MAGIC;
+}
+
+static uint32_t make_dummy_handle(void) {
+    uint32_t bink = gmalloc(256u);
+    if (bink) {
+        memset(MEM + bink, 0, 256u);
+        M32(bink + 0x00u) = 16u; /* Width */
+        M32(bink + 0x04u) = 16u; /* Height */
+        M32(bink + 0x08u) = 2u;  /* Frames */
+        M32(bink + 0x0Cu) = 1u;  /* FrameNum */
+        M32(bink + 0x10u) = 1u;  /* LastFrameNum */
+        M32(bink + 0x14u) = 30u; /* FrameRate */
+        M32(bink + 0x18u) = 1u;  /* FrameRateDiv */
+        M32(bink + DUMMY_MAGIC_OFF) = DUMMY_BINK_MAGIC;
+    }
+    return bink;
+}
+
+static uint32_t find_bink2_export(const char *name) {
+    for (unsigned i = 0; i < g_bink2_export_count; ++i) {
+        if (strcmp(g_bink2_exports[i].name, name) == 0) return g_bink2_exports[i].va;
+    }
+    return 0u;
+}
+
+/* Forward a guest stdcall directly to lifted bink2w32.dll (caller's return address & args are already on guest stack!). */
+static inline int fwd_real_bink(CPU *c, const char *export_name) {
+    if (!rt_bink2_is_loaded()) return 0;
+    uint32_t va = find_bink2_export(export_name);
+    if (!va) return 0;
+    rt_call(c, va);
+    return 1;
+}
+
+SHIM(BinkOpenXAudio2) {
+    if (fwd_real_bink(c, "_BinkOpenXAudio2@4")) return;
+    LOG("[bink2] BinkOpenXAudio2 (fallback stub)");
+    RET(1, 1);
+}
+SHIM(BinkSetSoundSystem) {
+    if (fwd_real_bink(c, "_BinkSetSoundSystem@8")) return;
+    LOG("[bink2] BinkSetSoundSystem (fallback stub)");
+    RET(1, 2);
+}
+SHIM(BinkSetSoundTrack)          { if (fwd_real_bink(c, "_BinkSetSoundTrack@8")) return; RET(0, 2); }
+SHIM(BinkStartAsyncThread)       { if (fwd_real_bink(c, "_BinkStartAsyncThread@8")) return; RET(1, 2); }
+SHIM(BinkRequestStopAsyncThread) { if (fwd_real_bink(c, "_BinkRequestStopAsyncThread@4")) return; RET(1, 1); }
+SHIM(BinkWaitStopAsyncThread)    { if (fwd_real_bink(c, "_BinkWaitStopAsyncThread@4")) return; RET(1, 1); }
+SHIM(BinkSetIO)                  { if (fwd_real_bink(c, "_BinkSetIO@4")) return; RET(0, 1); }
+SHIM(BinkSetIOSize)              { if (fwd_real_bink(c, "_BinkSetIOSize@4")) return; RET(0, 1); }
+SHIM(BinkSetMemory)              { if (fwd_real_bink(c, "_BinkSetMemory@8")) return; RET(0, 2); }
+
+SHIM(BinkSetSpeakerVolumes) {
+    if (!is_dummy_handle(ARG(0)) && fwd_real_bink(c, "_BinkSetSpeakerVolumes@20")) return;
+    RET(0, 5);
+}
 
 SHIM(RADTimerRead) {
+    if (fwd_real_bink(c, "_RADTimerRead@0")) return;
 #ifdef _WIN32
     RET((uint32_t)timeGetTime(), 0);
 #else
@@ -42,76 +93,86 @@ SHIM(RADTimerRead) {
 }
 
 SHIM(BinkOpen) {
-    const char *name = GSTR(ARG(0));
-    uint32_t bink = gmalloc(256u);
-    if (bink) {
-        memset(MEM + bink, 0, 256u);
-        M32(bink + 0x00u) = 16u; /* Width */
-        M32(bink + 0x04u) = 16u; /* Height */
-        M32(bink + 0x08u) = 2u;  /* Frames (2 so initial prepare advances FrameNum 1 -> 2 = done) */
-        M32(bink + 0x0Cu) = 1u;  /* FrameNum */
-        M32(bink + 0x10u) = 1u;  /* LastFrameNum */
-        M32(bink + 0x14u) = 30u; /* FrameRate */
-        M32(bink + 0x18u) = 1u;  /* FrameRateDiv */
+    uint32_t arg0 = ARG(0), arg1 = ARG(1);
+    const char *name = GSTR(arg0);
+    if (rt_bink2_is_loaded()) {
+        uint32_t va = find_bink2_export("_BinkOpen@8");
+        if (va) {
+            uint32_t args[2] = { arg0, arg1 };
+            uint32_t h = rt_invoke(c, va, 2, args);
+            if (h) {
+                LOG("[bink2] REAL BinkOpen(\"%s\", flags=0x%X) -> 0x%08X (%ux%u, %u frames)",
+                    name ? name : "<ptr>", arg1, h, M32(h + 0u), M32(h + 4u), M32(h + 8u));
+                RET(h, 2);
+            }
+            LOG("[bink2] REAL BinkOpen(\"%s\", flags=0x%X) returned NULL (movie absent?); falling back to 1-frame skip",
+                name ? name : "<ptr>", arg1);
+        }
     }
-    LOG("[bink2] BinkOpen(\"%s\", flags=0x%X) -> dummy 1-frame skip handle 0x%08X (D4)",
-        name ? name : "<ptr>", ARG(1), bink);
+    uint32_t bink = make_dummy_handle();
+    LOG("[bink2] BinkOpen(\"%s\", flags=0x%X) -> dummy 1-frame skip handle 0x%08X",
+        name ? name : "<ptr>", arg1, bink);
     RET(bink, 2);
 }
 
 SHIM(BinkClose) {
     uint32_t bink = ARG(0);
-    LOG("[bink2] BinkClose(0x%08X)", bink);
+    if (!is_dummy_handle(bink) && fwd_real_bink(c, "_BinkClose@4")) {
+        LOG("[bink2] REAL BinkClose(0x%08X)", bink);
+        return;
+    }
+    LOG("[bink2] BinkClose(0x%08X) (dummy)", bink);
     if (bink) gfree(bink);
     RET(0, 1);
 }
 
 SHIM(BinkNextFrame) {
     uint32_t bink = ARG(0);
+    if (!is_dummy_handle(bink) && fwd_real_bink(c, "_BinkNextFrame@4")) return;
     if (rt_mem_is_valid_ptr(bink, 16u)) {
         uint32_t frames = M32(bink + 0x08u);
         uint32_t cur    = M32(bink + 0x0Cu);
         if (cur < frames) M32(bink + 0x0Cu) = cur + 1u;
-        static uint32_t s_nf = 0;
-        if (++s_nf <= 10u) {
-            LOG("[bink2] BinkNextFrame(0x%08X) %u -> %u / %u", bink, cur, M32(bink + 0x0Cu), frames);
-        }
     }
     RET(0, 1);
 }
 
 SHIM(BinkPause) {
-    static uint32_t s_p = 0;
-    if (++s_p <= 10u) LOG("[bink2] BinkPause(0x%08X, pause=%u)", ARG(0), ARG(1));
+    if (!is_dummy_handle(ARG(0)) && fwd_real_bink(c, "_BinkPause@8")) return;
     RET(0, 2);
 }
-SHIM(BinkWait)                 { RET(0, 1); }
-SHIM(BinkShouldSkip)           { RET(0, 1); }
+SHIM(BinkWait) {
+    if (!is_dummy_handle(ARG(0)) && fwd_real_bink(c, "_BinkWait@4")) return;
+    RET(0, 1);
+}
+SHIM(BinkShouldSkip) {
+    if (!is_dummy_handle(ARG(0)) && fwd_real_bink(c, "_BinkShouldSkip@4")) return;
+    RET(0, 1);
+}
 
 SHIM(BinkGetRealtime) {
+    if (!is_dummy_handle(ARG(0)) && fwd_real_bink(c, "_BinkGetRealtime@12")) return;
     uint32_t rt_va = ARG(1);
-    if (rt_mem_is_valid_ptr(rt_va, 52u)) {
-        memset(MEM + rt_va, 0, 52u); /* ReadBufferSize == ReadBufferUsed -> ready immediately */
-    }
+    if (rt_mem_is_valid_ptr(rt_va, 52u)) memset(MEM + rt_va, 0, 52u);
     RET(0, 3);
 }
 
 SHIM(BinkGetFrameBuffersInfo) {
+    if (!is_dummy_handle(ARG(0)) && fwd_real_bink(c, "_BinkGetFrameBuffersInfo@8")) return;
     uint32_t info = ARG(1);
     if (rt_mem_is_valid_ptr(info, 24u)) {
-        M32(info + 0x00u) = 2u;  /* TotalFrames (double-buffered; verified at 0x01009D2D) */
-        M32(info + 0x04u) = 16u; /* YABufferWidth */
-        M32(info + 0x08u) = 16u; /* YABufferHeight */
-        M32(info + 0x0Cu) = 8u;  /* cRcBBufferWidth */
-        M32(info + 0x10u) = 8u;  /* cRcBBufferHeight */
-        M32(info + 0x14u) = 0u;  /* FrameNum */
+        M32(info + 0x00u) = 2u;
+        M32(info + 0x04u) = 16u;
+        M32(info + 0x08u) = 16u;
+        M32(info + 0x0Cu) = 8u;
+        M32(info + 0x10u) = 8u;
+        M32(info + 0x14u) = 0u;
     }
     RET(0, 2);
 }
 
 SHIM(BinkRegisterFrameBuffers) {
-    /* Fill locked Y/cB/cR planes with neutral black (Y=0x10, Cb=0x80, Cr=0x80)
-     * using exact offsets verified at 0x01009E01..0x01009E44 in ffxiiiimg.exe. */
+    if (!is_dummy_handle(ARG(0)) && fwd_real_bink(c, "_BinkRegisterFrameBuffers@8")) return;
     uint32_t info = ARG(1);
     if (rt_mem_is_valid_ptr(info, 0x18u + 2u * 0x30u)) {
         uint32_t n = M32(info + 0x00u);
@@ -136,8 +197,15 @@ SHIM(BinkRegisterFrameBuffers) {
     }
     RET(0, 2);
 }
-SHIM(BinkDoFrameAsync)         { RET(1, 3); }
-SHIM(BinkDoFrameAsyncWait)     { RET(1, 2); }
+
+SHIM(BinkDoFrameAsync) {
+    if (!is_dummy_handle(ARG(0)) && fwd_real_bink(c, "_BinkDoFrameAsync@12")) return;
+    RET(1, 3);
+}
+SHIM(BinkDoFrameAsyncWait) {
+    if (!is_dummy_handle(ARG(0)) && fwd_real_bink(c, "_BinkDoFrameAsyncWait@8")) return;
+    RET(1, 2);
+}
 
 static const ShimDef g_bink2_shims[] = {
     { "bink2w32.dll", "_BinkOpenXAudio2@4",            shim_BinkOpenXAudio2 },

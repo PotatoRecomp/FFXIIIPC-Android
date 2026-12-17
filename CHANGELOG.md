@@ -10,6 +10,33 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 
 ---
 
+## [M5] — 2026-12-18 (Performance Optimization, ARM64 NEON, Touch HUD & Static Bink2 `KB2i` Video Playback)
+
+### Added
+- **Static recompilation of `bink2w32.dll` (`KB2i` `.win32.wmp` video + 5.1 XAudio2 audio):**
+  - Added [tools/recomp/lift_bink2.py](tools/recomp/lift_bink2.py) relocating verified `bink2w32.dll` (`SHA-256: 6FCA2816B77584A5CFC96F567C0B808890CDEB85CBB390810CE26FA7CB531E66`, `3,675` `HIGHLOW` relocations) to `0x04000000`, discovering `665` functions (including all 22 FF13 imports and function-pointer SIMD decoder dispatch tables) and `21` jump tables, and lifting `659` functions with `0` `rt_unimpl()` traps (`traps={}`, adding SSE2/SSSE3 `pmulhw`, `pavgb`, `pavgw`, `pcmpgtb`, `pcmpgtw`, `psubb`, `psrldq`, `pmaddubsw`).
+  - Added `rt_load_bink2_pe()` in [runtime/loader/loader.c](runtime/loader/loader.c), `g_fn_table_bink2` dispatch routing in [runtime/loader/dispatch.c](runtime/loader/dispatch.c), 7 `KERNEL32` imports required by `bink2w32.dll` (`DisableThreadLibraryCalls`, `SetThreadAffinityMask`, `ResumeThread`, `GetEnvironmentVariableA`, `GetWindowsDirectoryA`, `SetErrorMode`, `GetSystemInfo`) in [runtime/win32/kernel32.c](runtime/win32/kernel32.c), and real-to-fallback dispatching in [runtime/middleware/bink2.c](runtime/middleware/bink2.c) (plays real `KB2i` video + XAudio2 audio when `.win32.wmp` exists, and seamlessly falls back to the 1-frame dummy skip if `white_data/movie/` is omitted on Android).
+- **Native Android Touch Gamepad HUD + live FPS badge:** created [TouchOverlayView.java](android/app/src/main/java/com/ff13recomp/app/TouchOverlayView.java) and [runtime/platform/touch_layout.h](runtime/platform/touch_layout.h), wired onto `SDLActivity.mLayout` in [FF13Activity.java](android/app/src/main/java/com/ff13recomp/app/FF13Activity.java) with zero-overhead JNI bindings (`nativeSetTouchInput`, `nativeGetFps`) in [runtime/platform/platform_sdl.c](runtime/platform/platform_sdl.c). Added `<profileable android:shell="true" />` to [AndroidManifest.xml](android/app/src/main/AndroidManifest.xml) for non-debuggable `simpleperf` profiling.
+- **Verified ARM64 NEON & native `qsort` hot-function overrides** in [runtime/loader/crt_overrides.c](runtime/loader/crt_overrides.c) and [config/ff13/overrides.json](config/ff13/overrides.json) targeting the top 4 `simpleperf`-measured lifted hotspots (~14.9% total CPU): `f_4559B0` (7.97%, unaligned `Mat4*Vec4`), `f_455F00` (1.29%, aligned `Mat4*Vec4`), `f_4586C0` (0.79%, `AABB::Expand`), and `f_1011D90` + `f_EC4440` (4.84%, MSVC 9.0 `qsort` with direct `uint32_t` comparator fast-path + guest callback bridge).
+
+### Changed
+- **Eliminated `Waitable` thundering herd & lock-barging starvation** in [runtime/win32/kernel32.c](runtime/win32/kernel32.c) and [runtime/loader/rt.h](runtime/loader/rt.h): replaced global `g_wlock`/`g_wcond` with per-`Waitable` lock + condvar + fair `handoff` flag so tight loops cannot starve background asset/shader threads, plus `Sleep(0)` spin-backoff (150 us after 8 consecutive yields) and automatic Android big-core CPU affinity (`cpu6..7` @ 2.30 GHz for `T1`, all 8 cores for workers and DXVK compiler threads).
+- **Eliminated D3D9 GPU flush stall & COM mutex overhead** in [runtime/graphics/d3d9_bridge.cpp](runtime/graphics/d3d9_bridge.cpp), [runtime/graphics/d3d9_bridge_gen.cpp](runtime/graphics/d3d9_bridge_gen.cpp), and [tools/build/gen_d3d9_bridge.py](tools/build/gen_d3d9_bridge.py): added lock-free `std::atomic<void *> g_obj_slots[65536]` for `com_host()`, `FastEventQuery` for `D3DQUERYTYPE_EVENT` (cutting `f_EB1670` `vkGetEventStatus` spin from `5.36% -> 0.00%` and kernel spin `29.65% -> 2.72%`), cached VB/IB sizes in `unordered_map`, and exact multiply-shift BC1–BC5 decoding (`div3_exact`/`div5_exact`/`div7_exact`).
+- **XAudio2 ARM64 NEON + sparse mixer** in [runtime/com/xaudio2.c](runtime/com/xaudio2.c): skips silent/zero-gain voices and vectorizes 6-channel mixing (`route_voice` dropped `4.77% -> <1.0%`).
+- **Mobile DXVK tuning & persistent state cache** in [runtime/loader/entry_android.c](runtime/loader/entry_android.c) (`d3d9.maxFrameLatency = 2`, `d3d9.presentInterval = 0`, `d3d9.lenientClear = True`, `d3d9.strictPow = False`, `d3d9.floatEmulation = False`, `dxvk.numCompilerThreads = 4`) and silenced per-frame `IDirectInput8A::EnumDevices` log spam in [runtime/input/dinput8.c](runtime/input/dinput8.c).
+- **ARMv8.2-A + LSE atomics + `-O2` lifted / `-O3` runtime** in [android/jni/CMakeLists.txt](android/jni/CMakeLists.txt) (`__aarch64_swp4_acq_rel` dropped `2.41% -> 0.00%`), bumped Android app version to `0.5-m5` (`versionCode 2`).
+
+### Verified
+- **Real Bink2 `KB2i` video + 5.1 audio playback live on Windows x64 (`ff13_host.exe`, `exit code 0`):** opened real `LMV` (`1280x736`, `5,160 frames`), created 4 XAudio2 48 kHz source voices (`submits=654`, `nonzero_passes=807/1161`, `max_peak=906/32767`), and rendered artifact-free 1280x720 Gran Pulse FMV frames at locked **60.0 FPS** (`generated/runs/m5_win_bink2_kb2i_fmv.bmp`).
+- **Live on-device Android ARM64 verification (`2209116AG`, Snapdragon 732G, Adreno 618 Vulkan, Android 13):**
+  - Built & signed `build/android/ff13-recomp-debug.apk` (`120.38 MB`, `libmain.so` `86.44 MB`, `-O2 -march=armv8.2-a`, `apksigner verify` v3 valid, `exit code 0`) and installed via `adb install -r` (`Success`).
+  - Confirmed `[affinity] detected 2 big cores @ 2304000 kHz`, `[bink2] statically recompiled bink2w32.dll loaded @ 0x04000000 (3675 relocs, 67/101 imports, DllMain=1)`, and clean fallback on `REAL BinkOpen("LMV"/"OPN")` when `movie/` is omitted.
+  - **`simpleperf` before vs after:** total 4s CPU samples dropped **9,841 -> 4,546 (-53%)**; all 4 overridden functions (`f_4559B0`, `f_455F00`, `f_4586C0`, `f_1011D90`+`f_EC4440`) dropped out of top lifted hotspots.
+  - **Measured FPS:** Intro/Title rose from **9.7 FPS -> 25–43.2 FPS**; Chapter 1 3D Hanging Edge ran at **21.3–28.0 FPS** (`TOTAL PSS 595 MB`, `Graphics 261 MB`, 0 crashes).
+- **Regression checks:** `python tools/verify/difftest.py` (`46/46 PASSED`, `exit code 0`), `build_win.ps1` (`exit code 0`, 0 warnings), and M2 gate `ff13_host.exe --stop-at-d3d9` (`exit code 0`).
+
+---
+
 ## [M4] — 2026-12-18 (Android ARM64 Bring-Up Complete — Live 3D on Snapdragon 732G / Adreno 618 Vulkan)
 
 ### Added

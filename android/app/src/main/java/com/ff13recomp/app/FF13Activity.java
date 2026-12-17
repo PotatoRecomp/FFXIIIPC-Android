@@ -4,6 +4,8 @@ import android.app.ActivityManager;
 import android.app.ApplicationExitInfo;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.ViewGroup;
+import android.widget.RelativeLayout;
 import java.io.File;
 import java.io.FileWriter;
 import java.util.Date;
@@ -11,6 +13,9 @@ import java.util.List;
 import org.libsdl.app.SDLActivity;
 
 public class FF13Activity extends SDLActivity {
+    public static native void nativeSetTouchInput(float stickX, float stickY, int btnMask, int camDx, int camDy);
+    public static native float nativeGetFps();
+
     @Override
     protected String[] getLibraries() {
         return new String[] { "SDL2", "dxvk_d3d9", "main" };
@@ -32,6 +37,14 @@ public class FF13Activity extends SDLActivity {
     protected void onCreate(Bundle savedInstanceState) {
         recordLastExit();
         super.onCreate(savedInstanceState);
+        if (mLayout != null) {
+            TouchOverlayView overlay = new TouchOverlayView(this);
+            RelativeLayout.LayoutParams lp = new RelativeLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            );
+            mLayout.addView(overlay, lp);
+        }
     }
 
     private void recordLastExit() {

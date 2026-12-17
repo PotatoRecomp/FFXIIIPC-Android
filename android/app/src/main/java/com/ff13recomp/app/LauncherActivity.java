@@ -40,7 +40,7 @@ public class LauncherActivity extends Activity {
         root.setPadding(48, 36, 48, 36);
 
         TextView title = new TextView(this);
-        title.setText("FINAL FANTASY XIII — Static Recomp (M4 ARM64)");
+        title.setText("FINAL FANTASY XIII — Static Recomp (M5 ARM64)");
         title.setTextColor(Color.WHITE);
         title.setTextSize(22f);
         root.addView(title);

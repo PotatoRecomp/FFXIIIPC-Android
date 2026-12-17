@@ -345,7 +345,11 @@ SHIM(di8_create_device) {
 
 SHIM(di8_enum_devices) {
     uint32_t cls = ARG(1), cb = ARG(2), ref = ARG(3), flags = ARG(4);
-    LOG("[dinput8] IDirectInput8A::EnumDevices(type=0x%X cb=0x%08X flags=0x%X)", cls, cb, flags);
+    static uint32_t s_enum_logs = 0;
+    if (++s_enum_logs <= 3u) {
+        LOG("[dinput8] IDirectInput8A::EnumDevices(type=0x%X cb=0x%08X flags=0x%X) (#%u, further silenced)",
+            cls, cb, flags, s_enum_logs);
+    }
     if (cb) {
         int go = 1;
         if (cls == 0u || cls == 3u || cls == 0x13u) {

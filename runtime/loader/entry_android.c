@@ -23,6 +23,30 @@ int SDL_main(int argc, char *argv[]) {
     }
     mkdir(save_dir, 0755);
 
+    /* Persist DXVK Vulkan pipeline state cache under app-writable storage. */
+    char dxvk_cache_dir[1024];
+    snprintf(dxvk_cache_dir, sizeof(dxvk_cache_dir), "%s/dxvk_cache", save_dir);
+    mkdir(dxvk_cache_dir, 0755);
+    setenv("DXVK_STATE_CACHE_PATH", dxvk_cache_dir, 0);
+
+    /* Write tuned mobile Vulkan DXVK config (unless user placed custom dxvk.conf). */
+    char dxvk_cfg[1024];
+    snprintf(dxvk_cfg, sizeof(dxvk_cfg), "%s/dxvk.conf", save_dir);
+    struct stat st_cfg;
+    if (stat(dxvk_cfg, &st_cfg) != 0) {
+        FILE *cf = fopen(dxvk_cfg, "wb");
+        if (cf) {
+            fputs("d3d9.maxFrameLatency = 2\n"
+                  "d3d9.presentInterval = 0\n"
+                  "d3d9.lenientClear = True\n"
+                  "d3d9.strictPow = False\n"
+                  "d3d9.floatEmulation = False\n"
+                  "dxvk.numCompilerThreads = 4\n", cf);
+            fclose(cf);
+        }
+    }
+    setenv("DXVK_CONFIG_FILE", dxvk_cfg, 0);
+
     char exe_path[1024];
     snprintf(exe_path, sizeof(exe_path), "%s/white_data/prog/win/bin/ffxiiiimg.exe", game_dir);
 

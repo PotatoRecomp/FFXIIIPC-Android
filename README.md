@@ -15,7 +15,7 @@ The game's x86-32 machine code is lifted ahead of time into portable C and compi
 
 ## Status
 
-**Windows x64 Host Playable Bring-Up Complete (M3) and Android ARM64 Live 3D Bring-Up Complete (M4).** Both the Windows x64 executable and the Android `arm64-v8a` Vulkan APK boot and run *Final Fantasy XIII* live through the crystal intro, Title Screen, menus, and real-time 3D Chapter 1 Hanging Edge (Lightning and Manasvin Warmech) with audio and controls, using zero dynamic emulator or JIT.
+**All Milestones M0–M5 Complete (Windows x64 + Android ARM64).** Both the Windows x64 executable and the Android `arm64-v8a` Vulkan APK (`0.5-m5`) boot and run *Final Fantasy XIII* live with native Touch HUD, ARM64 NEON optimizations, XAudio2 5.1/stereo audio, and **statically recompiled Bink2 (`KB2i`) `.win32.wmp` video playback**, using zero dynamic emulator or JIT.
 
 | Milestone | Scope | Status | Verified Result |
 |---|---|---|---|
@@ -24,7 +24,7 @@ The game's x86-32 machine code is lifted ahead of time into portable C and compi
 | **M2** | Windows x64 host validation build | Done | Full 64-chunk `ff13_host.exe` (`exit 0`), SHA-256 PE/TLS loader, VEH/ICALL diagnostics, all 271 static imports + `sgw.dll` + `IDxDiagProvider`; `--stop-at-d3d9` regression gate passes cleanly (`exit 0`) |
 | **M3** | Windows full bring-up | Done | 297-method / 15-interface native D3D9 bridge, full `d3dx9_43` HLE (SM3.0 `CTAB`), XAudio2 2.7 COM HLE + software mixer (`waveOut`), `DINPUT8`, real Win32 `HWND`, O(1) page bitmap (~60 FPS); live verified through Title Screen, Chapter 1 3D Hanging Edge, and live 3D Manasvin Warmech battle (3,400 frames, 978 PS / 594 VS / 412 textures / 350,646 `DrawIndexedPrimitive`, `exit 0`) |
 | **M4** | Android ARM64 bring-up | Done | NDK `arm64-v8a` cross-compile of all 64 chunks (`libmain.so` 85.0 MB) + `libdxvk_d3d9.so` + `libSDL2.so` + software BC1–BC5 fallback, signed `ff13-recomp-debug.apk` (119.0 MB, `exit 0`), real Snapdragon 732G ARM64 CPU difftest (`45/46` exact + 1 IEEE-754 qNaN sign bit), and **live on-device 3D verification** on `2209116AG` (Adreno 618 Vulkan, Android 13, 4,290+ frames, 1,300+ shaders, AAudio, touch controls, `TOTAL PSS 1.00 GB`, 0 crashes) |
-| **M5** | Profiling, optimization & Bink2 video | Next | `simpleperf`/`Perfetto` profiling, hot-function NEON, 59.94 FPS pacing, `libadrenotools`/Turnip option, Bink2 `KB2i` `.wmp` playback |
+| **M5** | Profiling, optimization & Bink2 `KB2i` video | Done | `simpleperf`-driven optimization on `2209116AG`: per-`Waitable` fair sync, lock-free COM table, `FastEventQuery` (`vkGetEventStatus` `5.36% -> 0%`), XAudio2 NEON mixer, big-core affinity, `-O2 -march=armv8.2-a` LSE, 4 NEON/`qsort` overrides (**-53% CPU samples**, Title **25–43.2 FPS**, 3D Hanging Edge **21.3–28.0 FPS**, `595 MB` PSS), native Android Touch HUD + FPS badge, and **statically recompiled `bink2w32.dll` (`659` funcs, `0` traps)** decoding real `1280x736` `KB2i` FMVs + 5.1 XAudio2 audio at **60.0 FPS** |
 
 ---
 
@@ -80,8 +80,9 @@ python tools/recomp/discover.py
 # 3. Audit lifter opcode coverage across all discovered mnemonics -> config/reports/opcode_audit.json
 python tools/recomp/audit_opcodes.py
 
-# 4. Lift all functions to 64 C chunks + dispatch & IAT tables -> generated/lifted/
+# 4. Lift all functions to 64 C chunks + dispatch & IAT tables, plus bink2w32.dll -> generated/lifted/
 python tools/recomp/lift.py
+python tools/recomp/lift_bink2.py
 
 # 5. Run hardware x86-32 silicon vs lifted 64-bit C bit-for-bit difftest -> build/tests/difftest/
 python tools/verify/difftest.py
@@ -95,9 +96,9 @@ powershell -ExecutionPolicy Bypass -File tools/build/build_win.ps1
 # Optional: run the M2 regression gate (stops cleanly at engine Direct3DCreate9 #2)
 .\build\win\ff13_host.exe --log generated/logs/m2_boot.log --stop-at-d3d9 -FullScreenMode=Disable -Width=1280 -Height=720
 
-# 8. Build and verify the Android ARM64 debug APK -> build/android/ff13-recomp-debug.apk
+# 8. Build and verify the Android ARM64 debug APK (0.5-m5, -O2 ARMv8.2-A) -> build/android/ff13-recomp-debug.apk
 #    Requires Android SDK (platforms/android-34, build-tools/34.0.0), Android NDK 28+, JDK 17, CMake, and Ninja
-powershell -ExecutionPolicy Bypass -File tools/build/build_android.ps1 -LiftedOpt -O1 -LiftedJobs 3
+powershell -ExecutionPolicy Bypass -File tools/build/build_android.ps1 -LiftedOpt -O2 -LiftedJobs 4
 
 # 9. Install on an ARM64 Android device (Vulkan 1.1+, API 28+) after copying white_data to /sdcard/ff13
 adb install -r build/android/ff13-recomp-debug.apk

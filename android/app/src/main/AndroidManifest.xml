@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.ff13recomp.app"
-    android:versionCode="1"
-    android:versionName="0.4-m4"
+    android:versionCode="2"
+    android:versionName="0.5-m5"
     android:installLocation="auto">
 
     <uses-feature android:glEsVersion="0x00020000" />
@@ -24,6 +24,7 @@
         android:largeHeap="true"
         android:extractNativeLibs="true"
         android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+        <profileable android:shell="true" />
 
         <activity
             android:name=".LauncherActivity"

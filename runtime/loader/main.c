@@ -228,9 +228,14 @@ int rt_main(int argc, char **argv) {
 
     rt_load_ff13_pe(g_rt_cfg.exe_path);
     init_guest_peb_and_env();
+    rt_affinity_init();
+    rt_affinity_pin_big_cores();
 
     GuestThread *main_gt = rt_thread_alloc(1u);
     rt_set_current_thread(main_gt);
+
+    /* Load statically recompiled bink2w32.dll if present next to ffxiiiimg.exe (M5.4). */
+    rt_load_bink2_pe(g_rt_cfg.bin_dir, &main_gt->cpu);
 
 #ifdef _WIN32
     if (g_rt_cfg.timeout_sec > 0) {

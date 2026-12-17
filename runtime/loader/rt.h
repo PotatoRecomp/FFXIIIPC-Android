@@ -61,6 +61,7 @@ static inline void rt_mutex_lock(rt_mutex_t *m) { EnterCriticalSection(m); }
 static inline int  rt_mutex_trylock(rt_mutex_t *m) { return TryEnterCriticalSection(m) ? 1 : 0; }
 static inline void rt_mutex_unlock(rt_mutex_t *m) { LeaveCriticalSection(m); }
 static inline void rt_cond_init(rt_cond_t *cv) { InitializeConditionVariable(cv); }
+static inline void rt_cond_destroy(rt_cond_t *cv) { (void)cv; }
 static inline void rt_cond_signal(rt_cond_t *cv) { WakeConditionVariable(cv); }
 static inline void rt_cond_broadcast(rt_cond_t *cv) { WakeAllConditionVariable(cv); }
 static inline int  rt_cond_wait_ms(rt_cond_t *cv, rt_mutex_t *m, uint32_t ms) {
@@ -81,6 +82,7 @@ static inline void rt_mutex_lock(rt_mutex_t *m) { pthread_mutex_lock(m); }
 static inline int  rt_mutex_trylock(rt_mutex_t *m) { return pthread_mutex_trylock(m) == 0 ? 1 : 0; }
 static inline void rt_mutex_unlock(rt_mutex_t *m) { pthread_mutex_unlock(m); }
 static inline void rt_cond_init(rt_cond_t *cv) { pthread_cond_init(cv, NULL); }
+static inline void rt_cond_destroy(rt_cond_t *cv) { pthread_cond_destroy(cv); }
 static inline void rt_cond_signal(rt_cond_t *cv) { pthread_cond_signal(cv); }
 static inline void rt_cond_broadcast(rt_cond_t *cv) { pthread_cond_broadcast(cv); }
 int rt_cond_wait_ms(rt_cond_t *cv, rt_mutex_t *m, uint32_t ms);
@@ -227,6 +229,8 @@ int  rt_platform_quit_requested(void);
 
 /* ---- PE Loader (loader.c) ---- */
 void rt_load_ff13_pe(const char *exe_path);
+int  rt_load_bink2_pe(const char *bin_dir, CPU *c);
+int  rt_bink2_is_loaded(void);
 
 /* ---- Handle table & path mapping (kernel32.c) ---- */
 enum {
@@ -276,9 +280,15 @@ void rt_xaudio2_dump_stats(void);
 
 /* ---- D3D9 frame telemetry ---- */
 uint64_t rt_d3d9_get_present_count(void);
+float    rt_d3d9_get_fps(void);
 
 /* ---- Dynamic module lookup hooks (sgw.dll, etc.) ---- */
 uint32_t rt_dynamic_get_proc(const char *dll_name, const char *proc_name);
+
+/* ---- CPU big-core affinity helpers (Android big.LITTLE, no-op on Windows) ---- */
+void rt_affinity_init(void);
+void rt_affinity_pin_big_cores(void);
+void rt_affinity_allow_all_cores(void);
 
 /* ---- Main runtime entry (called by entry_win.c / Android glue) ---- */
 int rt_main(int argc, char **argv);

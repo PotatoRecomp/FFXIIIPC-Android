@@ -97,8 +97,8 @@ if (Test-Path $BaseApk) { Remove-Item -Force $BaseApk }
     --java $GenJava `
     --min-sdk-version 28 `
     --target-sdk-version 29 `
-    --version-code 1 `
-    --version-name "0.4-m4" `
+    --version-code 2 `
+    --version-name "0.5-m5" `
     (Join-Path $ResFlat "res.zip")
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
