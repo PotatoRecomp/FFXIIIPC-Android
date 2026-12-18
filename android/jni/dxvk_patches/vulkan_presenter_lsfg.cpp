@@ -83,8 +83,13 @@ namespace dxvk::vk {
       }
       auto gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(gipa(m_vki->instance(), "vkGetDeviceProcAddr"));
       std::vector<uint64_t> rawImages;
+      std::vector<uint64_t> rawViews;
       rawImages.reserve(m_images.size());
-      for (const auto& img : m_images) rawImages.push_back(reinterpret_cast<uint64_t>(img.image));
+      rawViews.reserve(m_images.size());
+      for (const auto& img : m_images) {
+        rawImages.push_back(reinterpret_cast<uint64_t>(img.image));
+        rawViews.push_back(reinterpret_cast<uint64_t>(img.view));
+      }
 
       FF13LsfgPresentArgs largs{};
       largs.instance          = reinterpret_cast<void*>(m_vki->instance());
@@ -97,6 +102,7 @@ namespace dxvk::vk {
       largs.height            = m_info.imageExtent.height;
       largs.vkFormat          = static_cast<uint32_t>(m_info.format.format);
       largs.swapImages        = rawImages.data();
+      largs.swapImageViews    = rawViews.data();
       largs.swapImageCount    = static_cast<uint32_t>(rawImages.size());
       largs.curImageIndex     = m_imageIndex;
       largs.waitPresentSem    = reinterpret_cast<uint64_t>(sync.present);

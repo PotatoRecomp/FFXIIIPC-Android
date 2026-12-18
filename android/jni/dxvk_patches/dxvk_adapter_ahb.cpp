@@ -4,8 +4,15 @@
 #include "dxvk_adapter.h"
 #include "dxvk_device.h"
 #include "dxvk_instance.h"
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 
 namespace dxvk {
+
+#ifdef __ANDROID__
+  bool g_dxvkHasLoadStoreOpNone = false;
+#endif
   
   DxvkAdapter::DxvkAdapter(
     const Rc<vk::InstanceFn>& vki,
@@ -338,6 +345,22 @@ namespace dxvk {
         if (m_deviceExtensions.supports(ext))
           extensionsEnabled.add(ext);
       }
+    }
+    // Enable VK_EXT_load_store_op_none / VK_KHR_load_store_op_none for mobile TBDR
+    // so read-only depth render passes avoid flushing depth/stencil GMEM back to DRAM.
+    g_dxvkHasLoadStoreOpNone = false;
+    if (m_deviceExtensions.supports("VK_KHR_load_store_op_none")) {
+      extensionsEnabled.add("VK_KHR_load_store_op_none");
+      g_dxvkHasLoadStoreOpNone = true;
+      Logger::info("TBDR: enabled VK_KHR_load_store_op_none");
+      __android_log_print(ANDROID_LOG_INFO, "FF13Tbdr", "Enabled VK_KHR_load_store_op_none");
+    } else if (m_deviceExtensions.supports("VK_EXT_load_store_op_none")) {
+      extensionsEnabled.add("VK_EXT_load_store_op_none");
+      g_dxvkHasLoadStoreOpNone = true;
+      Logger::info("TBDR: enabled VK_EXT_load_store_op_none");
+      __android_log_print(ANDROID_LOG_INFO, "FF13Tbdr", "Enabled VK_EXT_load_store_op_none");
+    } else {
+      __android_log_print(ANDROID_LOG_INFO, "FF13Tbdr", "Driver lacks load_store_op_none; using STORE_OP_STORE fallback");
     }
 #endif
     DxvkNameList extensionNameList = extensionsEnabled.toNameList();

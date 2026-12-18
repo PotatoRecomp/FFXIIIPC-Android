@@ -46,7 +46,7 @@ namespace dxvk {
       uint64_t lastUse;
     };
 
-    constexpr size_t kMaxCachedFramebuffers = 64u;
+    constexpr size_t kMaxCachedFramebuffers = 128u;
     std::mutex g_fbCacheMutex;
     std::vector<FbCacheEntry> g_fbCache;
     uint64_t g_fbCacheClock = 0u;
