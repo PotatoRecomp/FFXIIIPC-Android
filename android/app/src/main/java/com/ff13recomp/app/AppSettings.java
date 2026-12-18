@@ -257,6 +257,9 @@ public final class AppSettings {
     public boolean showFps() { return prefs.getBoolean("show_fps", true); }
     public void setShowFps(boolean v) { prefs.edit().putBoolean("show_fps", v).commit(); }
 
+    public boolean unlockFramePacer() { return prefs.getBoolean("unlock_frame_pacer", true); }
+    public void setUnlockFramePacer(boolean v) { prefs.edit().putBoolean("unlock_frame_pacer", v).commit(); }
+
     public int fsrMode() { return prefs.getInt("fsr_mode", FSR_OFF); }
     public void setFsrMode(int m) { prefs.edit().putInt("fsr_mode", Math.max(0, Math.min(2, m))).commit(); }
 
@@ -281,6 +284,9 @@ public final class AppSettings {
 
     public boolean dxvkTbdrOpt() { return prefs.getBoolean("dxvk_tbdr_opt", true); }
     public void setDxvkTbdrOpt(boolean v) { prefs.edit().putBoolean("dxvk_tbdr_opt", v).commit(); }
+
+    public boolean dxvkAsync() { return prefs.getBoolean("dxvk_async", true); }
+    public void setDxvkAsync(boolean v) { prefs.edit().putBoolean("dxvk_async", v).commit(); }
 
     public boolean thermalControl() { return prefs.getBoolean("thermal_control", true); }
     public void setThermalControl(boolean v) { prefs.edit().putBoolean("thermal_control", v).commit(); }
@@ -387,6 +393,7 @@ public final class AppSettings {
             Os.setenv("FF13_GFX_MIPLOD", String.valueOf(gfxMipLodBias()), true);
             Os.setenv("FF13_AUDIO_PERF", String.valueOf(audioPerfMode()), true);
             Os.setenv("FF13_FPS_CAP", String.valueOf(fpsCap()), true);
+            Os.setenv("FF13_UNLOCK_PACER", unlockFramePacer() ? "1" : "0", true);
             Os.setenv("FF13_AUDIO_VOLUME", String.valueOf(effectiveAudioVolume()), true);
             Os.setenv("FF13_DXVK_MAX_LATENCY", String.valueOf(dxvkMaxLatency()), true);
             Os.setenv("FF13_DXVK_VSYNC", dxvkVsync() ? "1" : "0", true);
@@ -394,6 +401,7 @@ public final class AppSettings {
             Os.setenv("FF13_DXVK_LENIENT_CLEAR", dxvkLenientClear() ? "1" : "0", true);
             Os.setenv("FF13_DXVK_FLOAT_EMU", dxvkFloatEmu() ? "1" : "0", true);
             Os.setenv("FF13_DXVK_TBDR", dxvkTbdrOpt() ? "1" : "0", true);
+            Os.setenv("FF13_DXVK_ASYNC", dxvkAsync() ? "1" : "0", true);
             Os.setenv("FF13_THERMAL_CTRL", thermalControl() ? "1" : "0", true);
             Os.setenv("FF13_FSR_MODE", String.valueOf(fsrMode()), true);
             Os.setenv("FF13_FSR_SHARPNESS", String.valueOf(fsrSharpness()), true);

@@ -48,6 +48,7 @@ public class FF13Activity extends SDLActivity {
                                                   boolean volLight, boolean postfx, int lightingMode,
                                                   boolean particles, boolean fog, int texFilter, int mipLodBias);
     public static native void    nativeSetAudioPerfMode(int mode);
+    public static native void    nativeSetFramePacerUnlock(boolean unlock);
 
     private AppSettings settings;
     private TouchOverlayView touchOverlay;
@@ -318,6 +319,7 @@ public class FF13Activity extends SDLActivity {
             applyEffectiveAudioVolume();
             nativeSetAudioPerfMode(settings.audioPerfMode());
             nativeSetFpsCap(settings.fpsCap());
+            nativeSetFramePacerUnlock(settings.unlockFramePacer());
             nativeSetGfxOpts(
                 settings.gfxShadows(),
                 settings.gfxBloom(),

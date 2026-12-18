@@ -207,6 +207,11 @@ public final class SettingsDialog {
             if (cb != null) cb.onSettingsChanged();
         });
 
+        addCheckRow(act, body, "Unlock Engine Frame Pacer (Fix 20/30 FPS Step Lock, live)", s.unlockFramePacer(), checked -> {
+            s.setUnlockFramePacer(checked);
+            if (cb != null) cb.onSettingsChanged();
+        });
+
         addCheckRow(act, body, "Show FPS, Frametime & Driver HUD (live)", s.showFps(), checked -> {
             s.setShowFps(checked);
             if (cb != null) cb.onSettingsChanged();
@@ -548,6 +553,11 @@ public final class SettingsDialog {
 
         addCheckRow(act, body, "Lenient Clear (faster mobile tile clears)", s.dxvkLenientClear(), checked -> {
             s.setDxvkLenientClear(checked);
+            if (cb != null) cb.onSettingsChanged();
+        });
+
+        addCheckRow(act, body, "Async Shader Pipeline Compile (Eliminate Stutter, restart)", s.dxvkAsync(), checked -> {
+            s.setDxvkAsync(checked);
             if (cb != null) cb.onSettingsChanged();
         });
 
