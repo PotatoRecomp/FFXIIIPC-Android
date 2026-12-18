@@ -128,10 +128,13 @@ def main() -> int:
 
     overrides_path = Path(args.config).parent / "overrides.json"
     host_override_vas: set[int] = set()
+    wrap_override_vas: set[int] = set()
     if overrides_path.is_file():
         ov = json.loads(overrides_path.read_text(encoding="utf-8"))
         for va_hex in ov.get("host_overrides", {}).keys():
             host_override_vas.add(int(va_hex, 16))
+        for va_hex in ov.get("wrap_overrides", {}).keys():
+            wrap_override_vas.add(int(va_hex, 16))
     sky_lift.HOST_OVERRIDES = {"ff13": host_override_vas}
 
     class FF13Lifter(sky_lift.Lifter):
@@ -266,7 +269,18 @@ def main() -> int:
     for k in range(args.files):
         chunk = buckets[k]
         text = '#include "funcs_ff13.h"\n#include "lift_prelude.h"\n\n'
-        text += "".join("\n".join(good[fa][0]) + "\n\n" for fa in chunk)
+        parts: list[str] = []
+        for fa in chunk:
+            lines = good[fa][0]
+            if fa in wrap_override_vas and lines and lines[0].startswith(f"void f_{fa:X}("):
+                wrapped = [f"static void f_{fa:X}_orig(CPU *c) {{"] + lines[1:] + [
+                    f"extern void rt_wrap_{fa:X}(CPU *c, void (*orig)(CPU *));",
+                    f"void f_{fa:X}(CPU *c) {{ rt_wrap_{fa:X}(c, f_{fa:X}_orig); }}",
+                ]
+                parts.append("\n".join(wrapped) + "\n\n")
+            else:
+                parts.append("\n".join(lines) + "\n\n")
+        text += "".join(parts)
         sky_lift.write_if_changed(str(out_dir / f"ff13_{k:02d}.c"), text)
         total_c_bytes += len(text.encode("utf-8"))
         total_c_lines += text.count("\n")
