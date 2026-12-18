@@ -9,8 +9,9 @@ Permanent, reusable automation scripts for the `ff13-recomp` static recompilatio
 | `recomp/discover.py` | Full `.text` function discovery (recursive descent, tail-calls, jump tables, data pointers, gap-fill) | `generated/analysis/functions.json`, `config/reports/discovery_summary.json` |
 | `recomp/audit_opcodes.py` | Dry-run opcode coverage audit across every discovered mnemonic | `config/reports/opcode_audit.json` |
 | `recomp/lift.py` | `FF13Lifter` (`x86-32 -> C`) driver emitting 64 C chunks, dispatch table, and IAT table | `generated/lifted/`, `config/reports/lift_summary.json` |
+| `recomp/lift_bink2.py` | Static recompilation driver for `bink2w32.dll` (`KB2i`, relocated to `0x04000000`, `659` functions) | `generated/lifted/bink2_lifted.c` |
 | `verify/difftest.py` | Hardware x86-32 silicon (`clang-cl -m32`) vs lifted 64-bit C (`clang-cl` x64) bit-for-bit difftest | `build/tests/difftest/` |
-| `build/` | Host Windows (M2+) and Android NDK (M4+) build/staging drivers | `build/win/`, `build/android/` |
+| `build/` | Host Windows, Android NDK (Release/Beta/PGO/ThinLTO), D3D9 bridge, and FSR SPIR-V build scripts | `build/win/`, `build/android/` |
 
 ## Rules
 - All scripts must import paths and binary constants from `tools/paths.py`.

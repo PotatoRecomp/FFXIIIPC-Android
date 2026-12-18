@@ -1,7 +1,8 @@
 # `tools/build/`
 
-Reserved for permanent host Windows (M2+) and Android ARM64 NDK (M4+) build, CMake flag, and staging driver scripts:
+Permanent host Windows x64, Android ARM64 NDK, and code/shader generation build scripts:
 
-- `build_win.ps1` (M2) — Configure, build, and run Windows x64 host target under `build/win/`
-- `build_android.ps1` (M4) — Configure, build, and stage `arm64-v8a` native libraries under `build/android/` and `build/android-native/`
-- `NativeBuildFlags.ps1` (M2/M4) — Shared CMake/Clang compiler flags for lifted C chunks and runtime targets
+- `build_win.ps1` — Configure, build, and optionally PGO/ThinLTO-optimize the Windows x64 host executable under `build/win/`
+- `build_android.ps1` — Configure, cross-compile `arm64-v8a` native libraries (`-O2`, `-ThinLto`, `-PgoProfile`), generate `BuildConfig.java`, and package/sign Release, Beta (`-Beta`), or Closed Test Track (`-BetaTrack`) APKs under `build/android/`
+- `gen_d3d9_bridge.py` — Generate 32-to-64 COM vtable wrappers (`runtime/graphics/d3d9_bridge_gen.cpp`) for the 15 D3D9 interfaces
+- `gen_fsr_spv.py` — Compile AMD FidelityFX FSR 1.0 GLSL shaders (`android/jni/shaders/`) into `android/jni/ff13_fsr_spv.h` via NDK `glslc`

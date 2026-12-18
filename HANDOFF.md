@@ -1,6 +1,6 @@
 # HANDOFF — Final Fantasy XIII Static Recompilation Port (`ff13-recomp`)
 
-> Tanggal handoff: **2026-12-18**  
+> Tanggal handoff: **2026-12-19**  
 > Referensi wajib: [`RULES.md`](RULES.md), [`ARCHITECTURE.md`](ARCHITECTURE.md), [`CHANGELOG.md`](CHANGELOG.md), [`ROADMAP.md`](ROADMAP.md), [`LICENSES/`](LICENSES/).
 
 ---
@@ -30,7 +30,7 @@
   6. **Real Bink2 `KB2i` FMV di Android ARM64:** `z000_us.win32.wmp` (`LMV`, 261 MB) **59.6–60.5 FPS** + audio 5.1 dan `z016_us.win32.wmp` (`OPN`, 1.6 GB) berjalan live di `/sdcard/ff13/white_data/movie/`.
   7. **Catatan Title Screen Black Background:** terverifikasi bukan bug LSFG/Turnip/540p — cold-boot & live toggle dengan LSFG Off/On menghasilkan Title Screen putih + logo normal (`m6_lsfg_coldboot_title.png`, `m6_test_early_skip2.png`); layar hitam hanya muncul sekali di `18:19:40` saat urutan logo-reveal Title ter-skip tepat di frame 0 setelah `BinkClose("LMV")`.
   8. **Catatan Legacy:** file legacy M2 `runtime/graphics/d3d9_boot.c` dan `runtime/input/dinput8_stub.c` masih dipertahankan (masuk M7 Track 4 yang ditunda user); seluruh M6 sudah ter-commit di `main` (`324ce59`).
-- **M7 (3D Performance, DXVK TBDR, AMD FSR 1.0, LSFG Pipeline, Raw Performance FX Toggles, Engine Pacer Unlock, 24 Overrides, `dxvk-async` & Full PGO + ThinLTO — Tracks 1–3, 5 & 6):** `[~]` **TRACKS 1–3, 5 & 6 SELESAI & TERVERIFIKASI LIVE DI WINDOWS x64 & ANDROID `2209116AG` (TRACK 4 DITUNDA SESUAI ARAHAN USER):**
+- **M7 (3D Performance, DXVK TBDR, AMD FSR 1.0, LSFG Pipeline, Raw Performance FX Toggles, Engine Pacer Unlock, 24 Overrides, `dxvk-async`, Full PGO + ThinLTO & Beta Readiness — Tracks 1–3 & 5–7):** `[~]` **TRACKS 1–3 & 5–7 SELESAI & TERVERIFIKASI LIVE DI WINDOWS x64 & ANDROID `2209116AG` (TRACK 4 DITUNDA SESUAI ARAHAN USER):**
   1. **Track 1 — DXVK TBDR, AMD FSR 1.0, LSFG 4-Slot & 4 NEON Overrides:**
      - Out-of-tree DXVK TBDR (`android/jni/dxvk_patches/dxvk_renderpass_tbdr.cpp`, `dxvk_adapter_ahb.cpp`, `dxvk_device_cached.cpp` 128-FB cache): `VK_KHR_load_store_op_none` aktif live di Turnip T30 (`FF13_DXVK_TBDR=1`).
      - AMD FidelityFX FSR 1.0 (EASU + RCAS) Vulkan presenter (`android/jni/shaders/*`, `tools/build/gen_fsr_spv.py`, `android/jni/ff13_fsr.{h,cpp}`, `ff13_fsr_spv.h`): live di FMV, Title, dan 3D Battle (standalone maupun terintegrasi dengan LSFG AHB).
@@ -53,25 +53,37 @@
      - **Flicker-Free `dxvk-async` (`android/jni/dxvk_patches/dxvk_graphics_async.cpp`):** kompilasi `VkPipeline` di luar `m_mutex` + offload khusus VFX/partikel transparan non-depth-write (`blendEnable && !writesDepth`) ke 3 worker `nice +2`, sedangkan draw karakter, musuh, world 3D opaque/depth-write, serta UI/FMV tetap sinkron sehingga bebas kedip hilang-muncul (`0` character blink-out).
      - **Full `-O2 + PGO + ThinLTO` Windows & Android:**
        - **Windows x64 (`build/win/ff13_host.exe` + `build/win/ff13_final_win.profdata`):** 3.400 frame turun **`91,578 ms → 57,718 ms`** (`58.9 FPS`, **`1.59×` lebih cepat**), `busy_ms/draw` turun **`0.060–0.075 → 0.029–0.031 ms`** (**`>2.0×`**).
-       - **Android ARM64 (`build/android/ff13-recomp-debug.apk` `141.72 MB`, `libmain.so` `87.33 MB`, `build/android/ff13_android.profdata` `4.12B` hit dari gabungan `Run 1 + Run 2`):** di Redmi `2209116AG` (`240p Ultra Raw`, Turnip T30) cutscene 3D naik **`22.0–28.9 → 32.0–44.4 FPS`**, kombat ATB aktif penuh (`224–264 draws/f`, Sazh + Lightning vs Manasvin Warmech) naik **`17.0–20.0 → 27.4–32.0 FPS`** (`30.4 FPS` window avg, `TOTAL PSS 1,084 MB`, `37–39°C`), uji A/B live `Unlock Engine Frame Pacer` di jembatan eksplorasi (`218 draws/f` identik): `OFF` **`19.3–19.7 FPS`** (`51.84 ms`) → `ON` **`29.7–31.4 FPS`** (`33.71 ms`, **`+54–60%`**), dan `simpleperf` `__memcpy` turun **`4.54% → 1.52%` (-67%)** dengan seluruh 20 override hilang dari top 30 (`<0.35%`). Belum di-commit ke Git (menunggu instruksi user).
+       - **Android ARM64 (`build/android/ff13-recomp-debug.apk` `141.72 MB`, `libmain.so` `87.33 MB`, `build/android/ff13_android.profdata` `4.12B` hit dari gabungan `Run 1 + Run 2`):** di Redmi `2209116AG` (`240p Ultra Raw`, Turnip T30) cutscene 3D naik **`22.0–28.9 → 32.0–44.4 FPS`**, kombat ATB aktif penuh (`224–264 draws/f`, Sazh + Lightning vs Manasvin Warmech) naik **`17.0–20.0 → 27.4–32.0 FPS`** (`30.4 FPS` window avg, `TOTAL PSS 1,084 MB`, `37–39°C`), uji A/B live `Unlock Engine Frame Pacer` di jembatan eksplorasi (`218 draws/f` identik): `OFF` **`19.3–19.7 FPS`** (`51.84 ms`) → `ON` **`29.7–31.4 FPS`** (`33.71 ms`, **`+54–60%`**), dan `simpleperf` `__memcpy` turun **`4.54% → 1.52%` (-67%)** dengan seluruh 20 override hilang dari top 30 (`<0.35%`). Track 6 sudah ter-commit rapi di `main` (`3d4792b`, `d5b5075`, `6a07110`, `fa1f535`).
+  7. **Track 7 — Aturan CLEAN Modular, Migrasi `com.shiinobu.ff13`, Beta Channel (`BetaGate`), Workspace Title-Case, DOAX3S Portrait Launcher & 2-Column Quick Menu, Auto-Pause & Performance Overlay:**
+     - **Paket Game CLEAN Modular (git-ignored di `generated/packages/clean/`):** `FF13_CLEAN_Base_Lite.7z` (`107` file, `7,276.30 MB`, `LZMA2:25 BCJ`, `7z t rc=0`, tanpa `white_scru.win32.sdat` PS3 & tanpa `default.profraw`) + 6 part FAT32-safe `FF13_CLEAN_Movie_Pack_US.7z.001..006` (`54` `.win32.wmp`, `20,363.78 MB`, `-mx=0`, `7z t rc=0`) + `SHA256SUMS.txt`.
+     - **Migrasi Package & Aturan Beta/Release/Test-Track:** namespace Java & seluruh `23` ekspor JNI (`platform_sdl.c`) dipindah ke `com.shiinobu.ff13` (`com.shiinobu.ff13.beta` untuk Beta side-by-side, `com.shiinobu.ff13.beta.<track>` untuk closed test track); `BetaGate.java` memeriksa channel jarak jauh di repo publik **`https://github.com/shiinobu/ff13-beta-android`** (`093c6d5`, raw `beta-channel.json` terverifikasi HTTP 200); `build_android.ps1` mendukung `-Beta`, `-BetaNumber`, `-BetaLabel`, `-BetaTrack`, `-VersionName`, `-VersionCode` serta substitusi versi manifest.
+     - **Workspace Internal Title-Case & Unified Log:** `/sdcard/FF13-Recomp/` (Release) / `/sdcard/FF13-Recomp-Beta/` (Beta) berisi `White_Data/` (fallback `white_data/`), `Saves/` (migrasi non-destruktif dari path lama), `Cache/Dxvk/`, `Cache/Lsfg_Spv/`, `Config/`, `Logs/ff13.log`, `Mods/` (`.nomedia`), `Texture/` (`.nomedia`), dan `README.txt` dwibahasa (EN+ID). `FF13Log.java` + `LogShareProvider.java` + `dispatch.c` + `diag_posix.c` menyatukan log Launcher, native `rt_log` bertimestamp, Java/POSIX crash, `ApplicationExitInfo` terfilter paket, dan tombstone Android 12+ dalam `Logs/ff13.log` urutan terbaru-di-atas (`2 MiB` cap) + tombol `Share Log (.zip)`.
+     - **UI DOAX3S, Auto-Pause & Top-Center Performance Overlay:** `LauncherActivity` terkunci Portrait dengan banner `ff13_banner.png` (`1266×350`), ikon `ic_launcher.png` (`512×512`), kartu CLEAN SHA-256 + folder picker, sticky `Play`, dan `EXTRA_RESTART`; in-game `SettingsDialog` 2-kolom Landscape (`● GAME PAUSED`, `Restart`, `Exit Game` langsung ke Home Screen, `LSFG` auto-disable jika DLL tidak ada atau `Off`); `PAD` disembunyikan & ikon `⚙` di tengah diapit `SKIP` / `PAUSE`; `rt_d3d9_set_game_paused()` / `nativeSetGamePaused` mem-pause `T1` penuh selama Settings/Layout Editor; dan Performance Overlay kaca Top-Center 1 Hz bilangan bulat (`Off / Minimal / Compact / Full + Graph` dengan grafik frametime 48-sampel).
+     - **Verifikasi Live Redmi `2209116AG` (Standard `-O2` APK `ff13-recomp-android-arm64.apk`, `133.26 MB`, `23/23` JNI):** Portrait Launcher (`CLEAN Verified · Partial FMV (2/18)`), workspace Title-Case + `.nomedia` + `Logs/ff13.log` bersih, hidden `PAD` & centered `SKIP / ⚙ / PAUSE`, auto-pause (`0` present selama 3 detik, CPU `21% → 4%`, resume langsung `59.8 FPS`), Quick Menu 2-kolom + `LSFG` auto-disable, `Restart` (`:game` PID `28513 → 28681`), `Exit Game` bersih ke `com.miui.home`, dan overlay `Compact` / `Full+Graph` tanpa tumpang tindih. *(Perubahan Track 7 + update dokumen saat ini masih di working tree / belum di-commit).*
 
 ---
 
-## 2. Target Binary & Perangkat Terverifikasi
-- **Binary PC:** `D:\[[ Game Instal ]]\Final Fantasy XIII\white_data\prog\win\bin\ffxiiiimg.exe` (`SHA-256: 0E48F3F374A28958493BE97A77A76764E33854F92714FE7CFBB01E12D606EB75`)
-- **Perangkat Android Terverifikasi:** `2209116AG` (`sweet_id2`), SoC `sm6150` (Snapdragon 732G), GPU Adreno 618 Vulkan, Android 13 (API 33), `arm64-v8a`, RAM 6 GB (`5,701,476 kB`). Aset inti + Chapter 1 (`4.2 GB`) sudah berada di `/sdcard/ff13/white_data/`.
+## 2. Target Binary, Beta Channel & Perangkat Terverifikasi
+- **Binary PC (CLEAN Steam US/EN):**
+  - `D:\[[ Game Instal ]]\Final Fantasy XIII\white_data\prog\win\bin\ffxiiiimg.exe` (`SHA-256: 0E48F3F374A28958493BE97A77A76764E33854F92714FE7CFBB01E12D606EB75`)
+  - `D:\[[ Game Instal ]]\Final Fantasy XIII\white_data\prog\win\bin\bink2w32.dll` (`SHA-256: 6FCA2816B77584A5CFC96F567C0B808890CDEB85CBB390810CE26FA7CB531E66`)
+- **Arsip CLEAN Lokal (git-ignored):** `generated/packages/clean/FF13_CLEAN_Base_Lite.7z` + `FF13_CLEAN_Movie_Pack_US.7z.001..006` + `SHA256SUMS.txt`
+- **Beta Channel GitHub Publik:** `https://github.com/shiinobu/ff13-beta-android` (`beta-channel.json` aktif `min_beta: 1`)
+- **Perangkat Android Terverifikasi:** `2209116AG` (`sweet_id2`), SoC `sm6150` (Snapdragon 732G), GPU Adreno 618 Vulkan, Android 13 (API 33), `arm64-v8a`, RAM 6 GB (`5,701,476 kB`). Workspace aktif di `/sdcard/FF13-Recomp/` (dengan aset uji di `/sdcard/ff13/white_data/`).
 
 ---
 
 ## 3. Build & Verification Commands (Terverifikasi)
 - Build Windows x64 `-O2 + PGO + ThinLTO` host: `powershell -ExecutionPolicy Bypass -File tools/build/build_win.ps1 -OptLevel -O2 -ThinLto -PgoProfile "D:\Data\Vscode\ff13-recomp\build\win\ff13_final_win.profdata" -LiftedJobs 4` (`exit code 0`)
-- Build & sign Android ARM64 `-O2 + PGO + ThinLTO` APK: `powershell -ExecutionPolicy Bypass -File tools/build/build_android.ps1 -LiftedOpt -O2 -ThinLto -PgoProfile "D:\Data\Vscode\ff13-recomp\build\android\ff13_android.profdata" -LiftedJobs 4` (`exit code 0`, `141.72 MB`, `libmain.so` `87.33 MB`)
-- Install Android APK: `adb install -r build/android/ff13-recomp-debug.apk` (`Success`)
+- Build cepat Android ARM64 Standard `-O2` (Release `com.shiinobu.ff13`): `powershell -ExecutionPolicy Bypass -File tools/build/build_android.ps1 -LiftedOpt -O2 -LiftedJobs 4` (`exit code 0`, `build/android/ff13-recomp-android-arm64.apk`, `133.26 MB`)
+- Build final Android ARM64 **Beta 1 `-O2 + PGO + ThinLTO`** (`com.shiinobu.ff13.beta`): `powershell -ExecutionPolicy Bypass -File tools/build/build_android.ps1 -LiftedOpt -O2 -ThinLto -PgoProfile "D:\Data\Vscode\ff13-recomp\build\android\ff13_android.profdata" -LiftedJobs 4 -Beta -BetaNumber 1` -> `build/android/ff13-beta1-android-arm64.apk`
+- Install Android APK: `adb install -r build/android/ff13-recomp-android-arm64.apk` (atau `ff13-beta1-android-arm64.apk`)
 - Difftest x86-32 hardware vs 64-bit C: `python tools/verify/difftest.py` (`46/46 PASSED`, `exit code 0`)
 
 ---
 
-## 4. Catatan untuk M5
-1. **Performa & Visual HUD Sentuh:** Pada M4.5 (lifted `-O1`, Adreno 618 stock, BC software decode), game berjalan stabil ~10 FPS saat kompilasi shader awal. Di M5: kompilasi lifted chunks dengan `-O2`/`-O3` + LTO, profiling `simpleperf`, hilangkan spam log `IDirectInput8A::EnumDevices` per frame (saat ini terlog ratusan kali!), aktifkan Vulkan pipeline cache & evaluasi `libadrenotools`/Turnip (yang mendukung hardware `textureCompressionBC` di Adreno 618), serta tambahkan overlay visual tombol sentuh (on-screen gamepad).
-2. **Bink2 `KB2i` (`.win32.wmp`):** Terukur memakai format proprietary RAD Bink 2 (`KB2i`), sehingga FFmpeg standar tidak dapat mendekodenya; opsi terbersih di M5 adalah rekompilasi statis `bink2w32.dll` (ukuran kecil) atau decoder Bink2 lintas platform.
-3. **File Legacy M2 di Disk:** `runtime/graphics/d3d9_boot.c` dan `runtime/input/dinput8_stub.c` masih belum dihapus sampai disetujui user.
+## 4. Langkah Berikutnya & Item Pending
+1. **Commit Rapi Track 7 & Dokumentasi:** Commit perubahan Android `com.shiinobu.ff13` / DOAX3S UI / Auto-Pause / Performance Overlay / BetaGate serta seluruh pembaruan dokumen ke `main` (tanpa `git push` kecuali diminta user).
+2. **Build Final Beta 1 (`-O2 + PGO + ThinLTO`):** Jalankan perintah `-ThinLto -PgoProfile build/android/ff13_android.profdata -Beta -BetaNumber 1` begitu user menginstruksikan rilis final tester (profil `ff13_android.profdata` `4.12B` hit sudah siap di disk).
+3. **Rebuild Validasi Host Windows (Opsional):** `runtime/graphics/d3d9_bridge.cpp` mendapat tambahan `rt_d3d9_set_game_paused` + jendela FPS `1000 ms` di Track 7 (sudah lolos NDK Clang); rebuild `build_win.ps1` jika ingin memvalidasi `ff13_host.exe` pasca-Track 7.
+4. **M7 Track 4 (Ditunda sesuai arahan user):** Penghapusan file legacy M2 (`runtime/graphics/d3d9_boot.c`, `runtime/input/dinput8_stub.c`), Launcher Save Manager, dan release keystore cleanup tetap ditunda sampai user meminta.

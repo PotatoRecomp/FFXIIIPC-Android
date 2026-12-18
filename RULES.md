@@ -11,7 +11,7 @@ Read this file together with [ARCHITECTURE.md](ARCHITECTURE.md), [CHANGELOG.md](
 1. **`RULES.md`** (this file) — Mandatory project workflow, folder standards, verification gates, legal boundaries, and Git/commit rules.
 2. **`ARCHITECTURE.md`** — Locked technical architecture, binary identity, pipeline design, runtime contracts, and cross-platform standards.
 3. **`CHANGELOG.md`** — Chronological log of every notable change (must be updated for every notable change/commit).
-4. **`ROADMAP.md`** — Active milestone tracker (M0–M5), HLE checklists, measured vs `UNKNOWN` tracker, and session progress log.
+4. **`ROADMAP.md`** — Active milestone tracker (M0–M7), HLE checklists, measured vs `UNKNOWN` tracker, and session progress log.
 5. **`HANDOFF.md`** — Concise cross-session state snapshot (updated at milestone boundaries or session handoffs).
 6. **`LICENSES/`** — Third-party notices and upstream license texts.
 
@@ -29,7 +29,7 @@ Every file must live in its designated folder. Do not dump scripts, configs, log
 
 ### 2.2 `tools/` (Git-Tracked)
 - **`tools/paths.py`** is the **single source of truth** for all repository paths and target binary constants (`DEFAULT_EXE`, `EXPECTED_SHA256`). Every tool must import paths from `tools/paths.py` rather than hardcoding relative paths.
-- `tools/recomp/` — Static recompilation pipeline scripts (`pe_analyze.py`, `discover.py`, `audit_opcodes.py`, `lift.py`).
+- `tools/recomp/` — Static recompilation pipeline scripts (`pe_analyze.py`, `discover.py`, `audit_opcodes.py`, `lift.py`, `lift_bink2.py`).
 - `tools/verify/` — Automated verification & differential testing (`difftest.py`).
 - `tools/build/` — Host Windows and Android NDK build/staging drivers (M2+).
 - **Rules for `tools/`:**

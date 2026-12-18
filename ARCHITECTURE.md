@@ -20,6 +20,7 @@ All static analysis, lifting, and runtime bring-up target a single verified buil
 | ISA Profile | `0` AVX/FMA, `0` MSVC RTTI, `5` SEH (`FS:[0]`), SSE1 8.53%, x87 1.12%, SSE2 0.41%, MMX 0.02% |
 | Import Surface | `15` static DLLs / `271` functions / `0` delay-load DLLs + `2` dynamic DLLs (`sgw.dll`, `XAudio2_0.dll`) |
 | Excluded Binaries | `untouched.exe` (SteamStub `.bind`, entropy `8.00`), `d3d9.dll` (FF13Fix proxy — design reference only) |
+| Companion Middleware | `white_data/prog/win/bin/bink2w32.dll` (`SHA-256: 6FCA2816B77584A5CFC96F567C0B808890CDEB85CBB390810CE26FA7CB531E66`, statically recompiled into `bink2_lifted.c`) |
 
 ---
 
@@ -40,6 +41,7 @@ tools/recomp/audit_opcodes.py -> config/reports/opcode_audit.json
          │
          ▼
 tools/recomp/lift.py        ──>  generated/lifted/ (64 C chunks, table, IAT)
+tools/recomp/lift_bink2.py  ──>  generated/lifted/ (bink2_lifted.c, 659 funcs)
          │                       config/reports/lift_summary.json
          ▼
 tools/verify/difftest.py    ──>  build/tests/difftest/ (x86-32 silicon vs 64-bit C)
@@ -47,8 +49,8 @@ tools/verify/difftest.py    ──>  build/tests/difftest/ (x86-32 silicon vs 64
          ▼
 runtime/ (C11/C++20 HLE: CPU, Loader, Win32, COM, D3D9/D3DX9, XAudio2, DInput8, Bink2)
          │
-         ├──> Windows x64 Host (build/win/)        [M2/M3: native D3D9 validation]
-         └──> Android ARM64 APK (build/android/)   [M4/M5: DXVK-Native Vulkan + SDL2/AAudio]
+         ├──> Windows x64 Host (build/win/)        [Native D3D9 validation + PGO/ThinLTO]
+         └──> Android ARM64 APK (build/android/)   [DXVK-Native Vulkan TBDR/Async + Turnip + FSR 1.0 + LSFG + PGO/ThinLTO]
 ```
 
 ---
@@ -57,11 +59,11 @@ runtime/ (C11/C++20 HLE: CPU, Loader, Win32, COM, D3D9/D3DX9, XAudio2, DInput8, 
 
 | ID | Topic | Locked Decision | Rationale |
 |---|---|---|---|
-| **D1** | Lifter Model (`x86-32 -> C`) | Reentrant `CPU *c` struct + local-variable flags + 4 GiB base-offset memory (`MEM + addr`), derived from `refs/Skyrim_Android/tools/lift.py` and extended via `FF13Lifter` (`tools/recomp/lift.py`) with 7 FF13 SSE2 ops (`cvtss2sd`, `cvtsd2ss`, `cvtps2pd`, `cvtpd2ps`, `psubusw`, `minsd`, `movmskpd`, plus `maxsd`). | Portable across Windows x64 and Android ARM64; supports multi-threaded Crystal Tools via per-thread `CPU *c`, `__atomic_*` ops, and `c->fs_base` TIB. Achieved `61,945` lifted functions, `0` user-mode `rt_unimpl()` traps, and `45/45` hardware x86-32 difftest pass. |
+| **D1** | Lifter Model (`x86-32 -> C`) | Reentrant `CPU *c` struct + local-variable flags + 4 GiB base-offset memory (`MEM + addr`), derived from `refs/Skyrim_Android/tools/lift.py` and extended via `FF13Lifter` (`tools/recomp/lift.py`) with 7 FF13 SSE2 ops (`cvtss2sd`, `cvtsd2ss`, `cvtps2pd`, `cvtpd2ps`, `psubusw`, `minsd`, `movmskpd`, plus `maxsd`), reversible `wrap_overrides`, and verified `host_overrides`. | Portable across Windows x64 and Android ARM64; supports multi-threaded Crystal Tools via per-thread `CPU *c`, `__atomic_*` ops, and `c->fs_base` TIB. Achieved `61,928` lifted functions (`99.817%` `.text`), `0` user-mode `rt_unimpl()` traps, and `46/46` hardware x86-32 difftest pass. |
 | **D2** | Guest Memory Model | Contiguous 4 GiB host reservation (`g_mem_base`) with explicit 32-bit guest VA translation (`MEM32(va)`). | Eliminates OS low-address mapping assumptions and keeps identical guest pointer semantics on Windows x64 (LLP64) and Android ARM64 (LP64). |
-| **D3** | Graphics Backend Strategy | **M2/M3 Host:** 32-to-64 COM bridge directly to native Windows `d3d9.dll`. **M4/M5 Android:** swap backend to **DXVK-Native** (D3D9 -> Vulkan) with `libadrenotools` Turnip/system driver support. | Isolates lifter/HLE bugs from Vulkan/DXVK driver issues during bring-up. |
-| **D4** | Bink2 Video (`.wmp`, 20.36 GB) | **M2–M4:** clean 22-function `bink2w32.dll` stub (immediate safe skip). **M5:** FFmpeg `libavcodec` Bink2 decoder uploading YUV frames to D3D9/DXVK + PCM to XAudio2 HLE. | Cuts time to first playable and avoids deploying 20 GB of video assets during early Android iteration. |
-| **D5** | Target Binary & FF13Fix Quirk Policy | Recompile `ffxiiiimg.exe` only. Never recompile `untouched.exe` or `FF13Fix` (`d3d9.dll`). Implement FF13Fix lessons (59.94 FPS cutscene-safe frame pacing and dynamic UI vertex buffer discard behavior) natively in M3/M5 runtime. | Guarantees clean upstream input without SteamStub DRM or proxy indirection. |
+| **D3** | Graphics Backend Strategy | **Windows Host:** 32-to-64 COM bridge directly to native Windows `d3d9.dll`. **Android ARM64:** **DXVK-Native** (D3D9 -> Vulkan) with out-of-tree mobile patches (TBDR `VK_KHR_load_store_op_none`, 128-entry `VkFramebuffer` cache, flicker-free async VFX pipeline compiler), `libadrenotools` Turnip/system driver support, AMD FSR 1.0, and optional Vulkan LSFG. | Isolates lifter/HLE bugs from Vulkan/DXVK driver issues during bring-up and keeps `refs/` strictly read-only. |
+| **D4** | Bink2 Video (`.wmp`, 20.36 GB) | **M2–M4:** clean 22-function `bink2w32.dll` stub (immediate safe skip). **M5+:** **statically recompiled `bink2w32.dll`** (`tools/recomp/lift_bink2.py`, relocated to `0x04000000`, `659` functions, `0` traps) decoding proprietary RAD Bink 2 (`KB2i`) frames + 5.1 XAudio2 audio natively, with automatic 1-frame skip fallback when `White_Data/movie/` is omitted. | FF13 `.win32.wmp` files use proprietary RAD Bink 2 (`KB2i`), which stock FFmpeg cannot decode; static recompilation provides 60 FPS native playback on both Windows x64 and Android ARM64 while keeping Lite installs (without movies) fully playable. |
+| **D5** | Target Binary & CLEAN Policy | Recompile CLEAN PC `ffxiiiimg.exe` and `bink2w32.dll` only (verified by SHA-256). Never recompile `untouched.exe` (SteamStub `.bind`) or `FF13Fix` (`d3d9.dll`). Implement frame-pacing unlock (`0x00E8D220`/`0x00E8D460`) and dynamic UI vertex buffer discard natively in the runtime. | Guarantees clean upstream input without SteamStub DRM or proxy indirection. |
 
 ---
 
@@ -74,12 +76,12 @@ Every file in `ff13-recomp` belongs to one strictly defined top-level directory.
 | `RULES.md` | Tracked | Mandatory project, coding, verification, legal, and Git/commit rules. |
 | `ARCHITECTURE.md` | Tracked | Locked technical architecture, binary identity, pipeline, directory standard, and runtime contracts (this file). |
 | `CHANGELOG.md` | Tracked | Chronological log of every notable change across milestones and commits. |
-| `ROADMAP.md` | Tracked | Living milestone tracker (M0–M5), HLE checklist, unknowns table, and session log. |
+| `ROADMAP.md` | Tracked | Living milestone tracker (M0–M7), HLE checklist, unknowns table, and session log. |
 | `LICENSES/` | Tracked | Third-party notices and upstream license texts (`README.md`, `THIRD-PARTY-NOTICES.md`, `*.txt`). |
 | `config/` | Tracked | Declarative target config and compact verification metrics only (`config/ff13/ff13_config.json`, `config/ff13/overrides.json`, `config/reports/*.json`). Never store raw game bytes or disassembly. |
-| `tools/` | Tracked | Permanent, reusable pipeline and build scripts. Single path registry at `tools/paths.py`; grouped into `tools/recomp/` (analysis/lift), `tools/verify/` (difftest/checks), and `tools/build/` (Windows/Android build drivers). No one-off throwaway scripts. |
-| `runtime/` | Tracked | Portable C11/C++20 host & Android runtime: `cpu/`, `loader/`, `win32/`, `com/`, `graphics/`, `input/`, `middleware/`. |
-| `android/` | Tracked (M4) | Gradle/NDK CMake module, JNI/SDL2 glue, DXVK-Native integration, `libadrenotools`. |
+| `tools/` | Tracked | Permanent, reusable pipeline and build scripts. Single path registry at `tools/paths.py`; grouped into `tools/recomp/` (analysis/lift), `tools/verify/` (difftest/checks), and `tools/build/` (Windows/Android build drivers & code generators). No one-off throwaway scripts. |
+| `runtime/` | Tracked | Portable C11/C++20 host & Android runtime: `cpu/`, `loader/`, `win32/`, `com/`, `graphics/`, `input/`, `middleware/`, `platform/`. |
+| `android/` | Tracked | Android `com.shiinobu.ff13` (Release/Beta/Test channels), Portrait Launcher, 2-column Landscape Quick Menu, `BetaGate`, `LogShareProvider`, unified `FF13Log`, NDK CMake, out-of-tree DXVK patches, `libadrenotools`, AMD FSR 1.0, and Vulkan LSFG. |
 | `docs/` | **Git-ignored** *(temp)* | Local census and research notes (`ff13-census.md`, `starting-playbook.md`, `base-comparison.md`, `performance-analysis.md`). |
 | `generated/` | **Git-ignored** | Local generated non-build artifacts: `analysis/`, `lifted/`, `cache/{pgo,shaders}/`, `data/{saves,symbols}/`, `logs/`, `runs/`, `tasks/<milestone>/<task>/`. |
 | `build/` | **Git-ignored** | Disposable compiler/linker/test build trees: `win/`, `android/`, `android-native/`, `tests/{difftest,m1_check}/`. |
@@ -104,7 +106,7 @@ Every file in `ff13-recomp` belongs to one strictly defined top-level directory.
 - **COM & Audio (`runtime/com/`):** `ole32` (6), `OLEAUT32` (5 resolved ordinals), dynamic `XAudio2_0.dll` via `CoCreateInstance` -> host audio (M3) / Android AAudio or SDL2 Audio (M4).
 - **Graphics (`runtime/graphics/`):** `d3d9.dll` (3: `Direct3DCreate9` COM vtable bridge + `D3DPERF_*` no-op) and `d3dx9_43.dll` (13 texture/surface/volume/shader CTAB utilities).
 - **Input (`runtime/input/`):** `DINPUT8.dll` (1: `DirectInput8Create` COM bridge) + `USER32` keyboard/mouse -> SDL2 / Android gamepad + touch overlay.
-- **Middleware (`runtime/middleware/`):** `bink2w32.dll` (22 `_Bink*` functions: clean stub M2–M4, FFmpeg M5) and dynamic `sgw.dll` (`white_steam_init` offline stub).
+- **Middleware (`runtime/middleware/`):** `bink2w32.dll` (22 `_Bink*` functions backed by statically recompiled `bink2_lifted.c` for native `KB2i` video + 5.1 XAudio2 playback, with automatic 1-frame skip fallback when `movie/` is absent) and dynamic `sgw.dll` (`white_steam_init` offline stub).
 
 ---
 
@@ -113,8 +115,8 @@ Every file in `ff13-recomp` belongs to one strictly defined top-level directory.
 1. **LLP64 vs LP64 Safety (Windows x64 vs Android ARM64):** Never use bare `long`, `unsigned long`, `size_t`, or `wchar_t` in guest-facing structs or HLE parameter decoding. Always use fixed-width types (`int32_t`, `uint32_t`, `uint64_t`) and `uint16_t` for guest UTF-16 strings.
 2. **No No-Op Recording APIs:** D3D9 recording APIs (`BeginStateBlock`, `EndStateBlock`, `ApplyStateBlock`, queries) must forward to the real device or record full state; never stub them as silent no-ops.
 3. **Anti-Deadlock Window Pumping:** Keep the window message pump on the window-owning thread and avoid blocking cross-thread `SendMessageA`/`ShowWindow`/`UpdateWindow`/`SetWindowPos` calls from worker threads.
-4. **FF13 Engine Quirks:** Respect the 59.94 FPS frame-pacing ceiling (cutscene facial animation stability), eliminate `Sleep(0)` busy-spin waits, and handle dynamic UI vertex buffer discard cleanly on DXVK/Vulkan.
-5. **Profile-Guided Optimization (M5):** Hot-function NEON rewrites must be driven by measured `simpleperf`/`Perfetto` profiles on real Android hardware, never guesswork.
+4. **FF13 Engine Quirks:** Break the `16.683 ms` (`59.94 Hz`) frame-pacer quantization trap safely while pumping Crystal Tools streaming queues (`0x0040E880`), eliminate `Sleep(0)` busy-spin waits, deduplicate redundant D3D9 state/sampler/stream calls, and handle dynamic UI vertex buffer discard cleanly on DXVK/Vulkan.
+5. **Profile-Guided Optimization (M5–M7):** Hot-function NEON/SSE2 overrides and full-program `-fprofile-instr-use` + ThinLTO builds must be driven by measured `simpleperf`/`llvm-profdata` profiles on real hardware, never guesswork.
 
 ---
 

@@ -6,6 +6,34 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 
 ---
 
+## [M7 — Track 7] — 2026-12-19 (Package Migration `com.shiinobu.ff13`, Beta Channel & `BetaGate`, Title-Case CLEAN Workspace, DOAX3S Portrait Launcher & Quick Menu, Auto-Pause & Top-Center Performance Overlay)
+
+> **Scope note:** Added under Milestone M7 to prepare public Beta distribution; M7 Track 4 remains intentionally deferred per user instruction.
+
+### Added
+- **Release / Beta / Closed Test Channel Architecture & `BetaGate` ([BetaGate.java](android/app/src/main/java/com/shiinobu/ff13/BetaGate.java), [build_android.ps1](tools/build/build_android.ps1), [build.gradle](android/app/build.gradle), [AndroidManifest.xml](android/app/src/main/AndroidManifest.xml)):**
+  - Migrated Android package namespace to `com.shiinobu.ff13` (Release), `com.shiinobu.ff13.beta` (Public Beta, side-by-side installable), and `com.shiinobu.ff13.beta.<track>` (Closed Test Tracks), with build-time generated `BuildConfig.java` and staged manifest `versionCode`/`versionName` substitution (`-Beta`, `-BetaNumber`, `-BetaLabel`, `-BetaTrack`, `-VersionName`, `-VersionCode`; outputs `ff13-recomp-android-arm64.apk` / `ff13-beta<N>-android-arm64.apk`).
+  - Added remote Beta kill-switch & minimum-version gate (`BetaGate.java`) backed by public repository `https://github.com/shiinobu/ff13-beta-android` (`beta-channel.json` and `beta-channel-<track>.json`, plus `debug.ff13.beta_url` override and persistent `betaEnded` lock).
+- **Title-Case CLEAN Workspace & Unified Newest-First Logging ([AppSettings.java](android/app/src/main/java/com/shiinobu/ff13/AppSettings.java), [FF13Log.java](android/app/src/main/java/com/shiinobu/ff13/FF13Log.java), [LogShareProvider.java](android/app/src/main/java/com/shiinobu/ff13/LogShareProvider.java), [entry_android.c](runtime/loader/entry_android.c), [dispatch.c](runtime/loader/dispatch.c), [diag_posix.c](runtime/loader/diag_posix.c), [rt.h](runtime/loader/rt.h)):**
+  - Standardized internal workspace at `/sdcard/FF13-Recomp/` (Release) and `/sdcard/FF13-Recomp-Beta/` (Beta) with Title-Case folders: `White_Data/` (automatic lowercase `white_data/` fallback), `Saves/`, `Cache/Dxvk/`, `Cache/Lsfg_Spv/`, `Config/`, `Logs/ff13.log`, `Mods/` (`.nomedia`), `Texture/` (`.nomedia`), bilingual EN+ID `README.txt`, and non-destructive legacy save migration.
+  - Added unified newest-first `Logs/ff13.log` (`2 MiB` cap, atomic prepend) combining Launcher logs, timestamped native `rt_log` (`[YYYY-MM-DD HH:MM:SS.mmm]`), Java uncaught exceptions (`Launcher` & `:game`), POSIX signal crashes (`rt_log_sync_to_master`), package-filtered `ApplicationExitInfo` (`ctx.getPackageName()`), Android 12+ native tombstone `.pb` archival, and one-tap `Share Log (.zip)` via pure-Framework read-only `LogShareProvider`.
+- **DOAX3S-Style Portrait Launcher, Custom Branding & 2-Column Landscape Quick Menu ([LauncherActivity.java](android/app/src/main/java/com/shiinobu/ff13/LauncherActivity.java), [SettingsDialog.java](android/app/src/main/java/com/shiinobu/ff13/SettingsDialog.java), [FF13Activity.java](android/app/src/main/java/com/shiinobu/ff13/FF13Activity.java)):**
+  - Redesigned `LauncherActivity` (portrait-locked) with custom hero banner (`drawable-nodpi/ff13_banner.png`, `1266×350`) and app icon (`drawable-nodpi/ic_launcher.png`, `512×512`), inline scrollable cards (CLEAN SHA-256 game-data verifier with `Browse` / `Auto-Detect` / `Re-Verify`, Graphics, Effects, Performance/Audio, GPU/DXVK, simplified `Frame Generation (Lossless)` auto-disabling sub-controls when `Lossless.dll` is missing or `Off`, `View / Share Log`, `Reset Settings`), sticky bottom `Play` bar, and seamless `EXTRA_RESTART` handoff.
+  - Redesigned in-game `SettingsDialog` as a 2-column landscape Quick Menu (`Display`, `Effects`, `Performance`, `GPU & DXVK`, `LSFG`, `Controls`) with `● GAME PAUSED` status badge, dark-styled custom selectors, simplified `LSFG` auto-disable, `Edit Layout`, `Restart`, true `Exit Game` (returns straight to Android Home Screen and terminates `:game`), and `Resume`.
+- **Native Game Auto-Pause & Top-Center 1 Hz Performance Overlay ([d3d9_bridge.cpp](runtime/graphics/d3d9_bridge.cpp), [platform_sdl.c](runtime/platform/platform_sdl.c), [TouchOverlayView.java](android/app/src/main/java/com/shiinobu/ff13/TouchOverlayView.java)):**
+  - Added `rt_d3d9_set_game_paused()` and `nativeSetGamePaused` (`23` JNI exports total, migrated to `Java_com_shiinobu_ff13_FF13Activity_*`) so opening in-game Settings or Layout Editor cleanly pauses `T1` and resets frame timing on resume; routed Android PGO recorder flushes (`FF13_PGO_GENERATE`) to internal storage `<workspace>/PGO/ff13.profraw` (`FF13_PGO_DIR`, `-pgorec` APK suffix) for easy sharing.
+  - Hid the `PAD` toggle button, centered `⚙` (`x=0.50`) flanked by `SKIP` (`0.415`) and `PAUSE` (`0.585`), and implemented a MangoHud-style Top-Center glass-pill Performance Overlay (`Off`, `Minimal`, `Compact`, `Full + Graph` with 48-sample frametime sparkline) driven by a smoothed `1 Hz` integer-only (`0`-decimal) FPS/frametime calculator with automatic vertical spacing above `SKIP / ⚙ / PAUSE`.
+
+### Verified (Live Android `2209116AG` & Beta Channel Repository)
+- **Android Build & ELF/JNI Audit:** `tools/build/build_android.ps1 -LiftedOpt -O2 -LiftedJobs 4` (`exit code 0`, `ff13-recomp-android-arm64.apk` `133.26 MB`, v3-signed, `23/23` `Java_com_shiinobu_ff13_FF13Activity_*` JNI exports verified via `llvm-nm`).
+- **Live on `2209116AG` (Snapdragon 732G, Adreno 618, Android 13):**
+  - Verified Portrait DOAX3S Launcher (`CLEAN Verified · Partial FMV (2/18)`), Title-Case `/sdcard/FF13-Recomp/` directory creation (`.nomedia`, bilingual `README.txt`), and package-filtered newest-first `Logs/ff13.log`.
+  - Verified hidden `PAD` toggle, centered `SKIP — ⚙ — PAUSE`, and native auto-pause during Settings (`0` presents over 3 seconds, CPU dropped `21% -> 4%`, resumed immediately at `59.8 FPS`).
+  - Verified 2-column landscape Quick Menu, `LSFG` auto-disable when `Lossless.dll` is missing/off, `Restart` (`:game` PID `28513 -> 28681`), `Exit Game` returning cleanly to `com.miui.home/.launcher.Launcher` with `:game` terminated, and Top-Center `Compact` / `Full + Graph` Performance Overlay with zero overlap.
+- **Public Beta Channel Repo:** Created `https://github.com/shiinobu/ff13-beta-android` (`093c6d5` on `main`) and verified `https://raw.githubusercontent.com/shiinobu/ff13-beta-android/main/beta-channel.json` returns HTTP 200 valid JSON.
+
+---
+
 ## [M7 — Track 6] — 2026-12-18 (PC 65k-Function PGO Census, Engine Frame-Pacer Unlock, 24 Bit-Exact C/NEON/SSE2 Overrides, D3D9 State Deduplication, Flicker-Free `dxvk-async` & Full PGO + ThinLTO)
 
 > **Scope note:** Added under Milestone M7 per user instruction; M7 Track 4 remains intentionally deferred.

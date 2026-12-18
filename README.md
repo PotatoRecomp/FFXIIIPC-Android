@@ -1,122 +1,167 @@
 # Final Fantasy XIII Static Recompilation (`ff13-recomp`)
 
-An unofficial static recompilation port of *Final Fantasy XIII (PC)* (`ffxiiiimg.exe`) to native 64-bit C/C++ for **Windows x64** (host validation and debugging) and **Android ARM64** (target APK).
+An unofficial native static recompilation port of **Final Fantasy XIII (PC)** (`ffxiiiimg.exe`) to 64-bit C/C++ for **Android ARM64** and **Windows x64**.
 
-The game's x86-32 machine code is lifted ahead of time into portable C and compiled natively. A custom HLE runtime replaces the Win32, Direct3D 9 / D3DX9, XAudio2, DirectInput8, and Bink2 layers, targeting native D3D9 on Windows and DXVK-Native (Vulkan) on Android. No dynamic CPU emulator or JIT runs at runtime.
+The game's x86-32 machine code (`ffxiiiimg.exe` and `bink2w32.dll`) is lifted ahead of time into portable C and compiled natively with Clang, paired with a custom HLE runtime for Win32, Direct3D 9 / D3DX9, XAudio2, DirectInput8, and Bink2. No dynamic CPU emulator or JIT runs at runtime.
 
 > [!NOTE]
-> This repository contains **no game assets, no game binaries, and no recompiled game code**. You must supply your own legally acquired PC installation of *Final Fantasy XIII* (`white_data/prog/win/bin/ffxiiiimg.exe`).
+> This repository contains **no game assets, no game binaries, and no recompiled game code**. You must supply your own legally acquired PC installation of *Final Fantasy XIII*.
 >
 > This is an unofficial fan project and is not affiliated with or endorsed by Square Enix. *Final Fantasy XIII*, its characters, assets, and trademarks belong to Square Enix.
 
-**Contents:** [Status](#status) · [Target Binary](#target-binary) · [Repository Layout](#repository-layout) · [Pipeline & Usage](#pipeline--usage) · [Documentation](#documentation) · [Credits & Licenses](#credits--licenses)
+**Contents:** [Features](#features) · [Verified Performance](#verified-performance) · [Supported Game Data](#supported-game-data) · [Android Setup](#android-setup) · [Beta Channel](#beta-channel) · [Building from Source](#building-from-source) · [Documentation](#documentation) · [Credits & Licenses](#credits--licenses)
 
 ---
 
-## Status
+## Features
 
-**All Milestones M0–M5 Complete (Windows x64 + Android ARM64).** Both the Windows x64 executable and the Android `arm64-v8a` Vulkan APK (`0.5-m5`) boot and run *Final Fantasy XIII* live with native Touch HUD, ARM64 NEON optimizations, XAudio2 5.1/stereo audio, and **statically recompiled Bink2 (`KB2i`) `.win32.wmp` video playback**, using zero dynamic emulator or JIT.
-
-| Milestone | Scope | Status | Verified Result |
-|---|---|---|---|
-| **M0** | Binary census & workspace setup | Done | PE32 audit, ISA/shader/import census of `ffxiiiimg.exe` |
-| **M1** | Function discovery, C lifter & difftest | Done | `62,329` functions discovered (`99.817%` `.text`), `61,928` functions lifted to 64 C chunks (`0` user-mode `rt_unimpl()` traps), **`46/46` hardware x86-32 difftest pass** |
-| **M2** | Windows x64 host validation build | Done | Full 64-chunk `ff13_host.exe` (`exit 0`), SHA-256 PE/TLS loader, VEH/ICALL diagnostics, all 271 static imports + `sgw.dll` + `IDxDiagProvider`; `--stop-at-d3d9` regression gate passes cleanly (`exit 0`) |
-| **M3** | Windows full bring-up | Done | 297-method / 15-interface native D3D9 bridge, full `d3dx9_43` HLE (SM3.0 `CTAB`), XAudio2 2.7 COM HLE + software mixer (`waveOut`), `DINPUT8`, real Win32 `HWND`, O(1) page bitmap (~60 FPS); live verified through Title Screen, Chapter 1 3D Hanging Edge, and live 3D Manasvin Warmech battle (3,400 frames, 978 PS / 594 VS / 412 textures / 350,646 `DrawIndexedPrimitive`, `exit 0`) |
-| **M4** | Android ARM64 bring-up | Done | NDK `arm64-v8a` cross-compile of all 64 chunks (`libmain.so` 85.0 MB) + `libdxvk_d3d9.so` + `libSDL2.so` + software BC1–BC5 fallback, signed `ff13-recomp-debug.apk` (119.0 MB, `exit 0`), real Snapdragon 732G ARM64 CPU difftest (`45/46` exact + 1 IEEE-754 qNaN sign bit), and **live on-device 3D verification** on `2209116AG` (Adreno 618 Vulkan, Android 13, 4,290+ frames, 1,300+ shaders, AAudio, touch controls, `TOTAL PSS 1.00 GB`, 0 crashes) |
-| **M5** | Profiling, optimization & Bink2 `KB2i` video | Done | `simpleperf`-driven optimization on `2209116AG`: per-`Waitable` fair sync, lock-free COM table, `FastEventQuery` (`vkGetEventStatus` `5.36% -> 0%`), XAudio2 NEON mixer, big-core affinity, `-O2 -march=armv8.2-a` LSE, 4 NEON/`qsort` overrides (**-53% CPU samples**, Title **25–43.2 FPS**, 3D Hanging Edge **21.3–28.0 FPS**, `595 MB` PSS), native Android Touch HUD + FPS badge, and **statically recompiled `bink2w32.dll` (`659` funcs, `0` traps)** decoding real `1280x736` `KB2i` FMVs + 5.1 XAudio2 audio at **60.0 FPS** |
-
----
-
-## Target Binary
-
-The pipeline validates the input binary against a single verified PC build before generating any output:
-
-- **File:** `white_data/prog/win/bin/ffxiiiimg.exe` (do **not** use `untouched.exe` / SteamStub `.bind`)
-- **SHA-256:** `0E48F3F374A28958493BE97A77A76764E33854F92714FE7CFBB01E12D606EB75`
-- **Format:** PE32 (`x86` 32-bit), MSVC 9.0 static CRT, fixed `ImageBase = 0x00400000`, `EntryVA = 0x01013B3C`
-- **Imports:** 15 static DLLs (271 functions, 0 delay-load) + 2 dynamic DLLs (`sgw.dll`, `XAudio2_0.dll`)
+- **Ahead-of-Time Static Recompilation:** Recompiles `61,928` functions from `ffxiiiimg.exe` and `659` functions from `bink2w32.dll` into native x64 and ARM64 machine code with `-O2`, full-program PGO, ThinLTO, and bit-exact NEON / SSE2 hot-function overrides.
+- **Vulkan Graphics on Android (DXVK-Native):** Translates D3D9 to Vulkan with mobile TBDR optimization (`VK_KHR_load_store_op_none`), D3D9 redundant state deduplication, flicker-free async VFX pipeline compilation, and a universal BC1–BC5 software texture fallback for GPUs without hardware BC support.
+- **Custom GPU Drivers, Upscaling & Frame Generation:** Built-in `libadrenotools` Turnip driver loader (with 20-second crash guard), AMD FidelityFX FSR 1.0 (`EASU` + `RCAS`), and optional Vulkan Lossless Frame Generation (LSFG using a user-supplied `Lossless.dll`, with automatic FMV bypass).
+- **Native Bink2 (`KB2i`) Video & Audio:** Plays `.win32.wmp` FMVs at 60 FPS with 5.1 / stereo XAudio2 audio (AAudio/SDL2 on Android, WinMM on Windows), or cleanly skips FMVs if the optional movie pack is omitted.
+- **Android Launcher & In-Game Quick Menu:**
+  - Portrait launcher with automatic CLEAN SHA-256 verification, folder picker, graphics/performance configuration, and one-tap crash log sharing (`Logs/ff13.log`).
+  - Full 16-button + dual-stick touch gamepad with interactive Layout Editor and physical controller auto-hide.
+  - 2-column landscape in-game Quick Menu with automatic native game pause, live graphics/effect presets (`Default`, `Performance`, `Ultra Raw FPS`), live Engine Frame Pacer unlock, `Restart`, and clean `Exit Game`.
+  - Top-center Performance Overlay (`Off`, `Minimal`, `Compact`, `Full + Graph` with frametime sparkline).
 
 ---
 
-## Repository Layout
+## Verified Performance
 
-| Path | Tracked | Purpose |
+All figures below were measured directly on real hardware using the `-O2 + PGO + ThinLTO` build (zero synthetic benchmarks):
+
+| Platform & Test Setup | Scene | Measured Result |
 |---|---|---|
-| [ARCHITECTURE.md](ARCHITECTURE.md) | Yes | Locked technical architecture (D1–D5), pipeline design, and cross-platform contracts |
-| [RULES.md](RULES.md) | Yes | Mandatory project, directory, verification, legal, and Git commit rules |
-| [ROADMAP.md](ROADMAP.md) | Yes | Detailed M0–M5 checklists, HLE inventory, and `UNKNOWN` measurement tracker |
-| [CHANGELOG.md](CHANGELOG.md) | Yes | Chronological log of every notable change |
-| [LICENSES/](LICENSES/) | Yes | Third-party notices and upstream license texts |
-| [config/](config/) | Yes | Verified PE metadata (`config/ff13/`), manual overrides, and compact pipeline reports (`config/reports/`) |
-| [tools/](tools/) | Yes | Permanent pipeline scripts (`paths.py`, `recomp/`, `verify/`, `build/`) |
-| `runtime/` | Yes | Portable C11/C++20 runtime (`cpu/`, plus M2+ `loader/`, `win32/`, `com/`, `graphics/`, `input/`, `middleware/`) |
-| `generated/` | Git-ignored | Local analysis maps (`analysis/`), lifted C chunks (`lifted/`), caches, logs, saves, and agent task scratch |
-| `build/` | Git-ignored | Disposable compiler/linker/test build outputs (`win/`, `android/`, `android-native/`, `tests/`) |
-| `refs/` | Git-ignored | Read-only local clones of upstream reference projects |
+| **Windows x64** (`1280×720`, Native D3D9) | Full 3,400-frame run (Boot → Title → Chapter 1 → ATB Battle) | **58.9 FPS avg** (`~60 FPS` steady, `57.7 s` total) |
+| **Android ARM64** (Snapdragon 732G / Adreno 618, `2209116AG`, Android 13) | Bink2 `KB2i` `1280×736` FMVs + 5.1 audio | **59.6–60.5 FPS** |
+| **Android ARM64** (Snapdragon 732G / Turnip T30, `240p Ultra Raw`, Pacer Unlocked) | Chapter 1 3D Cutscenes & Mid-Battle Cinematics | **32.0–44.4 FPS** (`0` character blink-out) |
+| **Android ARM64** (Snapdragon 732G / Turnip T30, `240p Ultra Raw`, Pacer Unlocked) | Full-HUD 3D ATB Battle (`224–264 draws/frame`) | **27.4–32.0 FPS** (`30.4 FPS` avg, `1.08 GB` PSS, `37–39°C`) |
+| **Android ARM64** (Snapdragon 732G / Turnip T30, `240p Ultra Raw`, Pacer Unlocked) | Hanging Edge 3D Field Exploration (`218 draws/frame`) | **29.7–31.4 FPS** (vs `19.3–19.7 FPS` with Pacer locked) |
 
 ---
 
-## Pipeline & Usage
+## Supported Game Data
 
-### Prerequisites (Windows Host)
-- Legal PC installation of *Final Fantasy XIII* (set `FF13_EXE` environment variable to point to `ffxiiiimg.exe`, or pass `--exe`)
+Only the **CLEAN PC (US/English)** unpacked build of *Final Fantasy XIII* is supported. Do **not** use the SteamStub-encrypted `untouched.exe` or third-party proxy DLLs (such as `d3d9.dll`).
+
+The launcher and runtime verify your game files against these exact SHA-256 hashes:
+
+| Required File | Verified SHA-256 |
+|---|---|
+| `White_Data/prog/win/bin/ffxiiiimg.exe` | `0E48F3F374A28958493BE97A77A76764E33854F92714FE7CFBB01E12D606EB75` |
+| `White_Data/prog/win/bin/bink2w32.dll` | `6FCA2816B77584A5CFC96F567C0B808890CDEB85CBB390810CE26FA7CB531E66` |
+
+- **Lite setup (~8.6 GB uncompressed):** Copy `White_Data/prog/`, `White_Data/sys/`, and `White_Data/zone/` without `White_Data/movie/`. Pre-rendered FMVs skip automatically while all 3D real-time cutscenes and gameplay remain intact.
+- **Full setup (~29 GB uncompressed):** Include `White_Data/movie/` (`*.win32.wmp`) for complete 60 FPS Bink2 FMV playback.
+
+---
+
+## Android Setup
+
+### Requirements
+- **CPU / OS:** ARM64 (`arm64-v8a`), Android 9+ (API 28+), Vulkan 1.1+
+- **RAM:** 6 GB or more recommended
+
+### Workspace Directory Layout
+
+On first launch, the app initializes its workspace on internal storage (with `.nomedia` files in `Mods/` and `Texture/` so Android Gallery does not scan game assets):
+
+```text
+/sdcard/FF13-Recomp/          (or /sdcard/FF13-Recomp-Beta/ for Beta builds)
+├── White_Data/               ← Place your CLEAN game data here (lowercase white_data/ also works)
+│   ├── prog/win/bin/         ← ffxiiiimg.exe & bink2w32.dll
+│   ├── sys/                  ← System & language archives
+│   ├── zone/                 ← Chapter / zone archives
+│   └── movie/                ← Optional .win32.wmp FMV pack
+├── Saves/                    ← Game save files (SquareEnix/FinalFantasyXIII/save/)
+├── Cache/
+│   ├── Dxvk/                 ← Persistent Vulkan shader & state cache
+│   └── Lsfg_Spv/             ← Cached SPIR-V shaders (when using Lossless.dll)
+├── Config/                   ← App settings & custom touch layouts
+├── Logs/
+│   └── ff13.log              ← Unified newest-first runtime & crash log
+├── Mods/                     ← Mod files (future/user overrides)
+└── Texture/                  ← Texture packs (future/user overrides)
+```
+
+1. Install the APK (`com.shiinobu.ff13` or `com.shiinobu.ff13.beta`).
+2. Grant All Files Access when prompted by the launcher.
+3. Copy your CLEAN `White_Data` folder into `/sdcard/FF13-Recomp/White_Data/` (or pick any custom folder via **Browse** in the launcher).
+4. Wait for the **CLEAN Verified** badge, adjust graphics/driver settings if desired, and tap **Play**.
+
+---
+
+## Beta Channel
+
+Release and Beta builds use separate Android package IDs and workspaces so they can be installed side by side without sharing saves or caches:
+
+| Channel | Package ID | Workspace Path |
+|---|---|---|
+| **Release** | `com.shiinobu.ff13` | `/sdcard/FF13-Recomp/` |
+| **Beta** | `com.shiinobu.ff13.beta` | `/sdcard/FF13-Recomp-Beta/` |
+
+Beta builds check channel status online against [`shiinobu/ff13-beta-android`](https://github.com/shiinobu/ff13-beta-android).
+
+---
+
+## Building from Source
+
+### Prerequisites (Windows Build Host)
+- Your own legal PC copy of *Final Fantasy XIII* (`FF13_EXE` pointing to `white_data/prog/win/bin/ffxiiiimg.exe`)
 - Python 3.10+ with `capstone` (`pip install capstone`)
 - Visual Studio 2022 Build Tools with Clang-CL (`clang-cl` x86 & x64), CMake, and Ninja
-- Local read-only clone of `Skyrim_Android` at `refs/Skyrim_Android/` (used by `tools/recomp/lift.py`)
+- Local read-only clone of `Skyrim_Android` at `refs/Skyrim_Android/` (used by `tools/recomp/lift.py` and the out-of-tree DXVK/SDL2 Android build)
+- For Android APKs: Android SDK (`platforms/android-34`, `build-tools/34.0.0`), Android NDK 28+, and JDK 17
 
-### Run the M1 Static Recompilation & Verification Pipeline
+### 1. Recompile Game Binaries (`ffxiiiimg.exe` & `bink2w32.dll`)
 
 ```powershell
-# Optional: point to your own ffxiiiimg.exe path
 $env:FF13_EXE = "D:\path\to\Final Fantasy XIII\white_data\prog\win\bin\ffxiiiimg.exe"
 
-# 1. Verify PE32 SHA-256, sections, IAT, and SysWOW64 ordinals -> config/ff13/ff13_config.json
 python tools/recomp/pe_analyze.py
-
-# 2. Discover all functions, jump tables, and mnemonic census -> generated/analysis/functions.json
 python tools/recomp/discover.py
-
-# 3. Audit lifter opcode coverage across all discovered mnemonics -> config/reports/opcode_audit.json
-python tools/recomp/audit_opcodes.py
-
-# 4. Lift all functions to 64 C chunks + dispatch & IAT tables, plus bink2w32.dll -> generated/lifted/
 python tools/recomp/lift.py
 python tools/recomp/lift_bink2.py
-
-# 5. Run hardware x86-32 silicon vs lifted 64-bit C bit-for-bit difftest -> build/tests/difftest/
 python tools/verify/difftest.py
+```
 
-# 6. Build the Windows x64 host executable -> build/win/ff13_host.exe
+### 2. Build Windows x64 Executable
+
+```powershell
+# Standard build -> build/win/ff13_host.exe
 powershell -ExecutionPolicy Bypass -File tools/build/build_win.ps1
 
-# 7. Run Final Fantasy XIII on Windows x64 (windowed 1280x720, isolated saves in generated/data/saves)
+# Run windowed 720p (saves isolated under generated/data/saves)
 .\build\win\ff13_host.exe -FullScreenMode=Disable -Width=1280 -Height=720
+```
 
-# Optional: run the M2 regression gate (stops cleanly at engine Direct3DCreate9 #2)
-.\build\win\ff13_host.exe --log generated/logs/m2_boot.log --stop-at-d3d9 -FullScreenMode=Disable -Width=1280 -Height=720
+### 3. Build Android ARM64 APK
 
-# 8. Build and verify the Android ARM64 debug APK (0.5-m5, -O2 ARMv8.2-A) -> build/android/ff13-recomp-debug.apk
-#    Requires Android SDK (platforms/android-34, build-tools/34.0.0), Android NDK 28+, JDK 17, CMake, and Ninja
+```powershell
+# Standard Release APK -> build/android/ff13-recomp-android-arm64.apk
 powershell -ExecutionPolicy Bypass -File tools/build/build_android.ps1 -LiftedOpt -O2 -LiftedJobs 4
 
-# 9. Install on an ARM64 Android device (Vulkan 1.1+, API 28+) after copying white_data to /sdcard/ff13
-adb install -r build/android/ff13-recomp-debug.apk
+# Beta APK -> build/android/ff13-beta1-android-arm64.apk
+powershell -ExecutionPolicy Bypass -File tools/build/build_android.ps1 -LiftedOpt -O2 -LiftedJobs 4 -Beta -BetaNumber 1
+
+# Maximum performance build (Full-Program PGO + ThinLTO)
+powershell -ExecutionPolicy Bypass -File tools/build/build_android.ps1 -LiftedOpt -O2 -ThinLto -PgoProfile "build\android\ff13_android.profdata" -LiftedJobs 4 -Beta -BetaNumber 1
 ```
 
 ---
 
 ## Documentation
 
-- [ARCHITECTURE.md](ARCHITECTURE.md) — Architecture, locked decisions (D1–D5), memory/threading/HLE design, and LP64/LLP64 rules
-- [RULES.md](RULES.md) — Mandatory contributor & AI agent rules (directory standards, ground truth, legal, `Co-Authored-By:` trailer)
-- [ROADMAP.md](ROADMAP.md) — Milestone progress, 271-import HLE checklist, unknowns tracker, and risk log
-- [CHANGELOG.md](CHANGELOG.md) — Full history of changes
+- [ARCHITECTURE.md](ARCHITECTURE.md) — Technical architecture, locked design decisions (D1–D5), memory/threading/HLE layout, and cross-platform contracts
+- [CHANGELOG.md](CHANGELOG.md) — Chronological history of all changes and verified measurements
+- [ROADMAP.md](ROADMAP.md) — Milestone progress, HLE surface inventory, and verification log
+- [RULES.md](RULES.md) — Repository standards, verification discipline, and contributor guidelines
 
 ---
 
 ## Credits & Licenses
 
-See [LICENSES/THIRD-PARTY-NOTICES.md](LICENSES/THIRD-PARTY-NOTICES.md) and [LICENSES/README.md](LICENSES/README.md) for full third-party attribution and upstream license texts (`Skyrim_Android`, `pcrecomp`, `Capstone`).
+See [LICENSES/THIRD-PARTY-NOTICES.md](LICENSES/THIRD-PARTY-NOTICES.md) and [LICENSES/README.md](LICENSES/README.md) for full third-party attribution and upstream license texts (`Skyrim_Android`, `pcrecomp`, `Capstone`, `SDL2`, `DXVK-Native`, `libadrenotools`, `lsfg-vk-android`).
 
 A root project license for `ff13-recomp` itself has not yet been selected.
