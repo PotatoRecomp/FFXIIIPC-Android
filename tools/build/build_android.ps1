@@ -29,16 +29,18 @@ if ($TrackLower -ne "") {
 $TrackCap = if ($TrackLower -ne "") { $TrackLower.Substring(0,1).ToUpperInvariant() + $TrackLower.Substring(1) } else { "" }
 $CleanBetaLabel = $BetaLabel.Replace('"', '')
 
-$AppId = if ($Beta) {
+$AppIdBase = if ($Beta) {
     if ($TrackLower -ne "") { "com.shiinobu.ff13.beta.$TrackLower" } else { "com.shiinobu.ff13.beta" }
 } else {
     "com.shiinobu.ff13"
 }
-$AppLabel = if ($Beta) {
+$AppId = if ($PgoGenerate) { "$AppIdBase.pgorec" } else { $AppIdBase }
+$AppLabelBase = if ($Beta) {
     if ($TrackCap -ne "") { "FF13 $TrackCap" } else { "FF13 Beta" }
 } else {
     "FF13 Recomp"
 }
+$AppLabel = if ($PgoGenerate) { "$AppLabelBase PGO" } else { $AppLabelBase }
 $EffVerCode = if ($Beta) { $BetaNumber } else { $VersionCode }
 $EffVerName = if ($Beta) {
     if ($CleanBetaLabel -ne "") { $CleanBetaLabel } else { "Beta $BetaNumber" }
