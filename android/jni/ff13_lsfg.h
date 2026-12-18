@@ -9,15 +9,22 @@ extern "C" {
 
 __attribute__((visibility("default"))) void  ff13_lsfg_init_from_env(const char *cache_dir);
 __attribute__((visibility("default"))) void  ff13_lsfg_set_config(int multiplier, int flow_scale, int perf_mode, const char *dll_path);
+__attribute__((visibility("default"))) void  ff13_lsfg_set_bypass_fmv(int enabled);
+__attribute__((visibility("default"))) void  ff13_lsfg_set_fmv_active(int active);
 __attribute__((visibility("default"))) int   ff13_lsfg_validate_dll(const char *dll_path, char *err_buf, size_t err_sz);
 __attribute__((visibility("default"))) void  ff13_lsfg_get_status(char *buf, size_t buf_sz);
 __attribute__((visibility("default"))) float ff13_lsfg_get_output_fps(void);
 
+/* AMD FidelityFX FSR 1.0 presenter upscaler (0=Off, 1=RCAS Sharpen, 2=EASU+RCAS). */
+__attribute__((visibility("default"))) void  ff13_fsr_init_from_env(void);
+__attribute__((visibility("default"))) void  ff13_fsr_set_config(int mode, int sharpness_pct);
+__attribute__((visibility("default"))) int   ff13_fsr_get_mode(void);
+
 /* Called from DXVK Presenter (vulkan_presenter_lsfg.cpp).
  * Uses opaque 64-bit / void* Vulkan handles to stay decoupled from DXVK's bundled Vulkan headers.
  * Returns:
- *   0  -> LSFG inactive or unavailable; caller should execute standard vkQueuePresentKHR.
- *   1  -> LSFG handled presentation of generated + native frames cleanly.
+ *   0  -> LSFG & FSR inactive; caller should execute standard vkQueuePresentKHR.
+ *   1  -> LSFG and/or FSR handled presentation cleanly.
  *  -1  -> Swapchain out-of-date / error; caller should pass VK_ERROR_OUT_OF_DATE_KHR.
  */
 typedef struct {
@@ -30,7 +37,8 @@ typedef struct {
     uint32_t  width;
     uint32_t  height;
     uint32_t  vkFormat;          /* VkFormat */
-    const uint64_t *swapImages;  /* const VkImage* */
+    const uint64_t *swapImages;     /* const VkImage* */
+    const uint64_t *swapImageViews; /* const VkImageView* */
     uint32_t  swapImageCount;
     uint32_t  curImageIndex;
     uint64_t  waitPresentSem;    /* VkSemaphore */

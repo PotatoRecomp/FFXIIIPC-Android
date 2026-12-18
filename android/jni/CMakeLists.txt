@@ -41,6 +41,7 @@ add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/third_party/lsfgvk" "${CMAKE_BINAR
 # stay 100% encapsulated and never collide with DXVK-Native 1.9.2b in libdxvk_d3d9.so.
 add_library(ff13_gpu_lsfg SHARED
     "${CMAKE_CURRENT_SOURCE_DIR}/ff13_gpu_driver.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ff13_fsr.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ff13_lsfg.cpp"
 )
 target_include_directories(ff13_gpu_lsfg PRIVATE
@@ -64,15 +65,17 @@ target_link_options(ff13_gpu_lsfg PRIVATE
 target_link_libraries(ff13_gpu_lsfg PRIVATE adrenotools lsfg-vk-framegen aurora_lsfg_extract volk log android)
 
 # Apply out-of-tree DXVK patches (refs/ stays read-only):
-#   - dxvk_device_cached.cpp: 64-entry LRU VkFramebuffer cache
-#   - dxvk_adapter_ahb.cpp: enable Android AHardwareBuffer external memory extensions
+#   - dxvk_device_cached.cpp: 128-entry LRU VkFramebuffer cache
+#   - dxvk_adapter_ahb.cpp: enable Android AHardwareBuffer + VK_EXT_load_store_op_none
+#   - dxvk_renderpass_tbdr.cpp: TBDR read-only depth STORE_OP_NONE & stencil DONT_CARE
 #   - vulkan_loader_custom.cpp: route vkGetInstanceProcAddr through libadrenotools Turnip driver
-#   - vulkan_presenter_lsfg.cpp: hook swapchain present for Vulkan LSFG frame generation
+#   - vulkan_presenter_lsfg.cpp: hook swapchain present for Vulkan LSFG + FSR 1.0
 #   - wsi_presenter_sdl2_custom.cpp: create VkSurfaceKHR directly via DXVK's active vki
 get_target_property(DXVK_D3D9_SRCS dxvk_d3d9 SOURCES)
 list(REMOVE_ITEM DXVK_D3D9_SRCS
     "src/dxvk/dxvk_device.cpp"
     "src/dxvk/dxvk_adapter.cpp"
+    "src/dxvk/dxvk_renderpass.cpp"
     "src/vulkan/vulkan_loader.cpp"
     "src/vulkan/vulkan_presenter.cpp"
     "src/wsi/sdl2/wsi_presenter_sdl2.cpp"
@@ -80,6 +83,7 @@ list(REMOVE_ITEM DXVK_D3D9_SRCS
 list(APPEND DXVK_D3D9_SRCS
     "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_device_cached.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_adapter_ahb.cpp"
+    "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_renderpass_tbdr.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/vulkan_loader_custom.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/vulkan_presenter_lsfg.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/wsi_presenter_sdl2_custom.cpp"
