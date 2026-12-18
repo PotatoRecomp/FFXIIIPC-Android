@@ -15,6 +15,7 @@
 
 #ifdef __ANDROID__
 #include <android/log.h>
+extern "C" uint32_t ff13_vk_select_api_version(void* gipa_fn);
 #define LSFG_FRAMEGEN_LOGI(...) \
     __android_log_print(ANDROID_LOG_INFO, "lsfg-vk-framegen", __VA_ARGS__)
 #define LSFG_FRAMEGEN_LOGW(...) \
@@ -92,6 +93,7 @@ Device::Device(const Instance& instance, uint64_t deviceUUID) {
     // get device by uuid
     std::optional<VkPhysicalDevice> physicalDevice;
     uint32_t apiVersion = VK_API_VERSION_1_0;
+    uint32_t vendorId = 0;
     for (const auto& device : devices) {
         VkPhysicalDeviceProperties properties;
         vkGetPhysicalDeviceProperties(device, &properties);
@@ -101,6 +103,7 @@ Device::Device(const Instance& instance, uint64_t deviceUUID) {
         if (deviceUUID == uuid || deviceUUID == 0x1463ABAC) {
             physicalDevice = device;
             apiVersion = properties.apiVersion;
+            vendorId = properties.vendorID;
             break;
         }
     }
@@ -108,6 +111,17 @@ Device::Device(const Instance& instance, uint64_t deviceUUID) {
         throw LSFG::vulkan_error(VK_ERROR_INITIALIZATION_FAILED,
             "Could not find physical device with UUID");
 
+#ifdef __ANDROID__
+    if (vkGetInstanceProcAddr != nullptr) {
+        const uint32_t instApi = ff13_vk_select_api_version(
+            reinterpret_cast<void*>(vkGetInstanceProcAddr));
+        if (instApi > 0 && instApi < apiVersion) {
+            apiVersion = instApi;
+        }
+    }
+#endif
+
+    const bool api11 = apiVersion >= VK_API_VERSION_1_1;
     const bool api12 = apiVersion >= VK_API_VERSION_1_2;
     const bool api13 = apiVersion >= VK_API_VERSION_1_3;
 
@@ -137,20 +151,18 @@ Device::Device(const Instance& instance, uint64_t deviceUUID) {
         throw LSFG::vulkan_error(res, "Failed to get device extensions");
 
     std::vector<const char*> enabledExtensions;
-    enabledExtensions.reserve(requiredExtensions.size() + 1);
+    enabledExtensions.reserve(requiredExtensions.size() + 4);
     for (const char* extension : requiredExtensions) {
-        if (!hasExtension(availableExtensions, extension)) {
+        if (hasExtension(availableExtensions, extension)) {
+            enabledExtensions.push_back(extension);
+        } else if (!api11 || std::strcmp(extension, "VK_ANDROID_external_memory_android_hardware_buffer") == 0) {
             throw LSFG::vulkan_error(VK_ERROR_EXTENSION_NOT_PRESENT,
                 std::string("Missing required device extension: ") + extension);
         }
-        enabledExtensions.push_back(extension);
     }
 
-    const bool hasRobustness2 =
+    const bool hasRobustness2Ext =
         hasExtension(availableExtensions, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
-    if (hasRobustness2) {
-        enabledExtensions.push_back(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
-    }
 
     // The compute chain (BarrierBuilder, external acquire/release) calls
     // vkCmdPipelineBarrier2. That entry point is core in Vulkan 1.3 and comes
@@ -220,18 +232,12 @@ Device::Device(const Instance& instance, uint64_t deviceUUID) {
     // advertises it (the validation layers reject create_device with features
     // the device doesn't support, and several PowerVR/Adreno revisions only
     // expose a subset).
+    VkPhysicalDeviceRobustness2FeaturesEXT rob2Probe{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT,
+    };
     VkPhysicalDeviceShaderFloat16Int8Features fp16Probe{
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES,
     };
-    // Probe vulkanMemoryModel / timelineSemaphore through the core 1.2 feature
-    // struct on api>=1.2 devices. vulkanMemoryModel is *optional* in core 1.2/1.3
-    // and notoriously absent on Mali Bifrost/Valhall (G57/G68/G77). Some Mali
-    // drivers silently accept a request for the unsupported feature at
-    // vkCreateDevice time, then DEVICE_LOST on the first compute dispatch — which
-    // is exactly what we see on the Mali-G57 (API 1.3.225) field log: device
-    // creation succeeds, the first presentContext submits a command buffer, and
-    // the driver returns VK_ERROR_DEVICE_LOST (-4) because the shader's
-    // OpCapability VulkanMemoryModel was never legally enabled.
     VkPhysicalDeviceVulkan12Features vk12Probe{
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
     };
@@ -239,6 +245,10 @@ Device::Device(const Instance& instance, uint64_t deviceUUID) {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
     };
     void* probeNext = &fp16Probe;
+    if (hasRobustness2Ext) {
+        rob2Probe.pNext = probeNext;
+        probeNext = &rob2Probe;
+    }
     if (api12) {
         vk12Probe.pNext = probeNext;
         probeNext = &vk12Probe;
@@ -252,6 +262,11 @@ Device::Device(const Instance& instance, uint64_t deviceUUID) {
         .pNext = probeNext,
     };
     vkGetPhysicalDeviceFeatures2(*physicalDevice, &featsProbe);
+    const bool hasRobustness2 =
+        hasRobustness2Ext && (rob2Probe.nullDescriptor == VK_TRUE) && (vendorId != 0x13B5u);
+    if (hasRobustness2) {
+        enabledExtensions.push_back(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
+    }
     const bool hasFloat16 = fp16Probe.shaderFloat16 == VK_TRUE;
     const VkPhysicalDeviceFeatures& probedCore = featsProbe.features;
     // Promoted-core probe results. On api<1.2 these stay false and we fall

@@ -78,27 +78,52 @@ void fail_driver(const std::string &reason) {
     }
 }
 
-void probe_driver(void *loader, const std::string &caps_path) {
+static uint32_t select_vk_api_version(PFN_vkGetInstanceProcAddr gipa) {
+    uint32_t instVer = VK_API_VERSION_1_1;
+    if (gipa) {
+        auto enumVer = reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
+            gipa(VK_NULL_HANDLE, "vkEnumerateInstanceVersion"));
+        if (enumVer) {
+            uint32_t queried = 0;
+            if (enumVer(&queried) == VK_SUCCESS && queried >= VK_API_VERSION_1_1) {
+                instVer = queried;
+            }
+        }
+    }
+    if (instVer >= VK_API_VERSION_1_3) return VK_API_VERSION_1_3;
+    if (instVer >= VK_API_VERSION_1_2) return VK_API_VERSION_1_2;
+    return VK_API_VERSION_1_1;
+}
+
+static void *resolve_system_libvulkan() {
+    static void *s_sys_vk = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+    return s_sys_vk;
+}
+
+void probe_driver(void *loader, const std::string &caps_path, bool is_custom) {
     auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(loader, "vkGetInstanceProcAddr"));
     if (!gipa) return;
     auto createInst = reinterpret_cast<PFN_vkCreateInstance>(gipa(VK_NULL_HANDLE, "vkCreateInstance"));
     if (!createInst) return;
-    auto enumVer = reinterpret_cast<PFN_vkEnumerateInstanceVersion>(gipa(VK_NULL_HANDLE, "vkEnumerateInstanceVersion"));
-    uint32_t instVer = VK_API_VERSION_1_1;
-    if (enumVer) enumVer(&instVer);
+
+    uint32_t reqApi = select_vk_api_version(gipa);
 
     VkApplicationInfo app{};
     app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     app.pApplicationName = "ff13-driver-probe";
-    app.apiVersion = (instVer >= VK_API_VERSION_1_2) ? VK_API_VERSION_1_2 : VK_API_VERSION_1_1;
+    app.apiVersion = reqApi;
 
     VkInstanceCreateInfo ici{};
     ici.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     ici.pApplicationInfo = &app;
 
     VkInstance inst = VK_NULL_HANDLE;
-    if (createInst(&ici, nullptr, &inst) != VK_SUCCESS) {
-        write_caps(caps_path, {{"probe", "no_instance"}});
+    if (createInst(&ici, nullptr, &inst) != VK_SUCCESS && reqApi > VK_API_VERSION_1_1) {
+        app.apiVersion = VK_API_VERSION_1_1;
+        createInst(&ici, nullptr, &inst);
+    }
+    if (inst == VK_NULL_HANDLE) {
+        if (is_custom) write_caps(caps_path, {{"probe", "no_instance"}});
         return;
     }
 
@@ -116,7 +141,7 @@ void probe_driver(void *loader, const std::string &caps_path) {
     VkPhysicalDevice gpu = VK_NULL_HANDLE;
     VkResult lr = vkEnumeratePhysicalDevices ? vkEnumeratePhysicalDevices(inst, &count, &gpu) : VK_ERROR_INITIALIZATION_FAILED;
     if ((lr != VK_SUCCESS && lr != VK_INCOMPLETE) || count == 0 || gpu == VK_NULL_HANDLE) {
-        write_caps(caps_path, {{"probe", "no_gpu"}});
+        if (is_custom) write_caps(caps_path, {{"probe", "no_gpu"}});
         if (vkDestroyInstance) vkDestroyInstance(inst, nullptr);
         return;
     }
@@ -125,7 +150,21 @@ void probe_driver(void *loader, const std::string &caps_path) {
     vkGetPhysicalDeviceProperties(gpu, &props);
     std::string drvText = vk_ver_str(props.driverVersion);
 
-    if (vkGetPhysicalDeviceProperties2 && props.apiVersion >= VK_API_VERSION_1_2) {
+    std::unordered_set<std::string> exts;
+    if (vkEnumerateDeviceExtensionProperties) {
+        uint32_t ec = 0;
+        vkEnumerateDeviceExtensionProperties(gpu, nullptr, &ec, nullptr);
+        std::vector<VkExtensionProperties> ev(ec);
+        if (ec > 0) {
+            vkEnumerateDeviceExtensionProperties(gpu, nullptr, &ec, ev.data());
+            for (const auto &e : ev) exts.insert(e.extensionName);
+        }
+    }
+    auto hasExt = [&](const char *n) { return exts.find(n) != exts.end(); };
+
+    if (vkGetPhysicalDeviceProperties2 &&
+        ((app.apiVersion >= VK_API_VERSION_1_2 && props.apiVersion >= VK_API_VERSION_1_2) ||
+         hasExt(VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME))) {
         VkPhysicalDeviceDriverProperties dp{};
         dp.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES;
         VkPhysicalDeviceProperties2 p2{};
@@ -140,17 +179,6 @@ void probe_driver(void *loader, const std::string &caps_path) {
     VkPhysicalDeviceFeatures f{};
     vkGetPhysicalDeviceFeatures(gpu, &f);
 
-    std::unordered_set<std::string> exts;
-    if (vkEnumerateDeviceExtensionProperties) {
-        uint32_t ec = 0;
-        vkEnumerateDeviceExtensionProperties(gpu, nullptr, &ec, nullptr);
-        std::vector<VkExtensionProperties> ev(ec);
-        if (ec > 0) {
-            vkEnumerateDeviceExtensionProperties(gpu, nullptr, &ec, ev.data());
-            for (const auto &e : ev) exts.insert(e.extensionName);
-        }
-    }
-    auto hasExt = [&](const char *n) { return exts.find(n) != exts.end(); };
     bool hasRob2 = hasExt(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
     bool hasAhb  = hasExt(VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME);
 
@@ -163,25 +191,35 @@ void probe_driver(void *loader, const std::string &caps_path) {
         vkGetPhysicalDeviceFeatures2(gpu, &f2);
     }
 
-    std::map<std::string, std::string> caps;
-    caps["probe"]           = "ok";
-    caps["device"]          = props.deviceName;
-    caps["driver"]          = drvText;
-    caps["api"]             = vk_ver_str(props.apiVersion);
-    caps["bc"]              = f.textureCompressionBC ? "1" : "0";
-    caps["robustness2"]     = hasRob2 ? "1" : "0";
-    caps["null_descriptor"] = (hasRob2 && rob2.nullDescriptor) ? "1" : "0";
-    caps["ahb"]             = hasAhb ? "1" : "0";
-    write_caps(caps_path, caps);
+    if (is_custom) {
+        std::map<std::string, std::string> caps;
+        caps["probe"]           = "ok";
+        caps["device"]          = props.deviceName;
+        caps["driver"]          = drvText;
+        caps["api"]             = vk_ver_str(props.apiVersion);
+        caps["bc"]              = f.textureCompressionBC ? "1" : "0";
+        caps["etc2"]            = f.textureCompressionETC2 ? "1" : "0";
+        caps["robustness2"]     = hasRob2 ? "1" : "0";
+        caps["null_descriptor"] = (hasRob2 && rob2.nullDescriptor) ? "1" : "0";
+        caps["ahb"]             = hasAhb ? "1" : "0";
+        write_caps(caps_path, caps);
+    }
 
     {
         std::lock_guard<std::mutex> lk(g_meta_mutex);
-        g_driver_display_name = drvText.empty() ? std::string(props.deviceName) : drvText;
+        if (is_custom) {
+            g_driver_display_name = drvText.empty() ? std::string(props.deviceName) : drvText;
+        } else {
+            g_driver_display_name = std::string("System Vulkan (") + props.deviceName + ")";
+        }
     }
 
-    DRV_LOGI("Active custom Vulkan driver: %s | %s | Vulkan %s | HW_BC=%d | Rob2(nullDesc)=%d | AHB=%d",
-             props.deviceName, drvText.c_str(), vk_ver_str(props.apiVersion).c_str(),
-             f.textureCompressionBC ? 1 : 0, (hasRob2 && rob2.nullDescriptor) ? 1 : 0, hasAhb ? 1 : 0);
+    DRV_LOGI("Active %s Vulkan driver: %s | %s | instApi=%s devApi=%s | HW_BC=%d | HW_ETC2=%d | Rob2(nullDesc)=%d | AHB=%d",
+             is_custom ? "custom" : "system",
+             props.deviceName, drvText.c_str(),
+             vk_ver_str(app.apiVersion).c_str(), vk_ver_str(props.apiVersion).c_str(),
+             f.textureCompressionBC ? 1 : 0, f.textureCompressionETC2 ? 1 : 0,
+             (hasRob2 && rob2.nullDescriptor) ? 1 : 0, hasAhb ? 1 : 0);
 
     if (vkDestroyInstance) vkDestroyInstance(inst, nullptr);
 }
@@ -204,10 +242,14 @@ int ff13_gpu_driver_begin(void) {
         g_marker = marker;
     }
     if (!driver || !*driver) {
+        if (void *sys = resolve_system_libvulkan()) {
+            probe_driver(sys, "", false);
+        }
         return 0;
     }
     if (!hooks || !*hooks) {
         fail_driver("missing hook directory");
+        if (void *sys = resolve_system_libvulkan()) probe_driver(sys, "", false);
         return 0;
     }
 
@@ -215,6 +257,7 @@ int ff13_gpu_driver_begin(void) {
     size_t slash = path.rfind('/');
     if (slash == std::string::npos) {
         fail_driver("driver path is not absolute");
+        if (void *sys = resolve_system_libvulkan()) probe_driver(sys, "", false);
         return 0;
     }
     std::string dir = path.substr(0, slash + 1);
@@ -237,12 +280,13 @@ int ff13_gpu_driver_begin(void) {
     );
     if (!loader || !dlsym(loader, "vkGetInstanceProcAddr")) {
         fail_driver("adrenotools_open_libvulkan failed for " + libName);
+        if (void *sys = resolve_system_libvulkan()) probe_driver(sys, "", false);
         return 0;
     }
 
     g_loader.store(loader, std::memory_order_release);
     DRV_LOGI("Loaded custom Vulkan driver via adrenotools: %s (hooks=%s)", path.c_str(), hookDir.c_str());
-    probe_driver(loader, dir + "caps.txt");
+    probe_driver(loader, dir + "caps.txt", true);
     return 1;
 }
 
@@ -270,6 +314,27 @@ void *aurora_custom_vulkan_loader(void) {
     return g_loader.load(std::memory_order_acquire);
 }
 
+void *ff13_vk_get_instance_proc_addr(void) {
+    ff13_gpu_driver_begin();
+    if (void *custom = g_loader.load(std::memory_order_acquire)) {
+        if (void *fn = dlsym(custom, "vkGetInstanceProcAddr")) {
+            return fn;
+        }
+    }
+    if (void *sys = resolve_system_libvulkan()) {
+        if (void *fn = dlsym(sys, "vkGetInstanceProcAddr")) {
+            return fn;
+        }
+    }
+    return dlsym(RTLD_DEFAULT, "vkGetInstanceProcAddr");
+}
+
+uint32_t ff13_vk_select_api_version(void *gipa_fn) {
+    auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
+        gipa_fn ? gipa_fn : ff13_vk_get_instance_proc_addr());
+    return select_vk_api_version(gipa);
+}
+
 const char *ff13_gpu_driver_get_name(void) {
     static thread_local char tls_buf[128];
     std::lock_guard<std::mutex> lk(g_meta_mutex);
@@ -286,6 +351,8 @@ int ff13_gpu_driver_begin(void) { return 0; }
 void ff13_gpu_driver_start_watchdog(void) {}
 void *ff13_custom_vulkan_loader(void) { return nullptr; }
 void *aurora_custom_vulkan_loader(void) { return nullptr; }
+void *ff13_vk_get_instance_proc_addr(void) { return nullptr; }
+uint32_t ff13_vk_select_api_version(void *) { return 0; }
 const char *ff13_gpu_driver_get_name(void) { return "System Vulkan"; }
 }
 

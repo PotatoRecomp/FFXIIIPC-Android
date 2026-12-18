@@ -1,11 +1,10 @@
 /* Out-of-tree DXVK vulkan_loader.cpp replacement (refs/ stays read-only).
- * Routes vkGetInstanceProcAddr through libadrenotools custom Vulkan driver when armed,
- * falling back transparently to the system libvulkan.so loader when inactive.
+ * Routes all DXVK Vulkan symbol lookups through ff13_vk_get_instance_proc_addr() so
+ * custom adrenotools/PanVK/Turnip drivers and System Stock Vulkan share one unified loader.
  */
 #include "vulkan_loader.h"
 
 #ifdef __ANDROID__
-#include <dlfcn.h>
 #include "../ff13_gpu_driver.h"
 #endif
 
@@ -13,11 +12,8 @@ namespace dxvk::vk {
 
   static PFN_vkGetInstanceProcAddr resolveGetInstanceProcAddr() {
 #ifdef __ANDROID__
-    ff13_gpu_driver_begin();
-    if (void *custom = ff13_custom_vulkan_loader()) {
-      auto fn = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(custom, "vkGetInstanceProcAddr"));
-      if (fn)
-        return fn;
+    if (void *fn = ff13_vk_get_instance_proc_addr()) {
+      return reinterpret_cast<PFN_vkGetInstanceProcAddr>(fn);
     }
 #endif
     return vkGetInstanceProcAddr;

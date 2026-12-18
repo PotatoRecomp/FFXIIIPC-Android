@@ -3,9 +3,12 @@
 #include "dxvk/dxvk_format.h"
 #include "wsi/wsi_presenter.h"
 #ifdef __ANDROID__
-#include <dlfcn.h>
+#include <atomic>
 #include "../ff13_gpu_driver.h"
 #include "../ff13_lsfg.h"
+namespace {
+std::atomic<uint32_t> g_swapImageUsage{0};
+}
 #endif
 
 namespace dxvk::vk {
@@ -76,11 +79,8 @@ namespace dxvk::vk {
 #ifdef __ANDROID__
     int lsfgHandled = 0;
     if (m_swapchain != VK_NULL_HANDLE && !m_images.empty() && m_imageIndex < m_images.size()) {
-      PFN_vkGetInstanceProcAddr gipa = vkGetInstanceProcAddr;
-      if (void* custom = ff13_custom_vulkan_loader()) {
-        auto fn = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(custom, "vkGetInstanceProcAddr"));
-        if (fn) gipa = fn;
-      }
+      PFN_vkGetInstanceProcAddr gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(ff13_vk_get_instance_proc_addr());
+      if (!gipa) gipa = vkGetInstanceProcAddr;
       auto gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(gipa(m_vki->instance(), "vkGetDeviceProcAddr"));
       std::vector<uint64_t> rawImages;
       std::vector<uint64_t> rawViews;
@@ -101,6 +101,7 @@ namespace dxvk::vk {
       largs.width             = m_info.imageExtent.width;
       largs.height            = m_info.imageExtent.height;
       largs.vkFormat          = static_cast<uint32_t>(m_info.format.format);
+      largs.swapImageUsage    = g_swapImageUsage.load(std::memory_order_relaxed);
       largs.swapImages        = rawImages.data();
       largs.swapImageViews    = rawViews.data();
       largs.swapImageCount    = static_cast<uint32_t>(rawImages.size());
@@ -216,6 +217,9 @@ namespace dxvk::vk {
                                     | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     if (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
       swapInfo.imageUsage          |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+#ifdef __ANDROID__
+    g_swapImageUsage.store(swapInfo.imageUsage, std::memory_order_relaxed);
+#endif
     swapInfo.imageSharingMode       = VK_SHARING_MODE_EXCLUSIVE;
     swapInfo.queueFamilyIndexCount  = 0;
     swapInfo.pQueueFamilyIndices    = nullptr;

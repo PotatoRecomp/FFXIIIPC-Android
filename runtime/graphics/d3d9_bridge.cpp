@@ -12,7 +12,9 @@
 //   - D3DLOCKED_BOX:                x86=12 B,   x64=16 B   (void* pBits)
 #include "d3d9_bridge.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -274,9 +276,15 @@ static constexpr uint32_t k_com_magic = 0x46463133u; // 'FF13'
 /* Removed from the history: pp_to_guest(). Taken over from another project, rewritten later. */
 
 namespace {
+struct BcEmulInfo {
+    D3DFORMAT bc_fmt   = D3DFMT_UNKNOWN;
+    D3DFORMAT host_fmt = D3DFMT_UNKNOWN;
+};
 bool is_block_format(D3DFORMAT f);
-D3DFORMAT bc_emul_get(void *obj);
-void bc_emul_set(void *obj, D3DFORMAT fmt);
+D3DFORMAT etc2_for_bc(D3DFORMAT bc);
+bool allow_etc2_transcode(void);
+BcEmulInfo bc_emul_get(void *obj);
+void bc_emul_set(void *obj, D3DFORMAT bc_fmt, D3DFORMAT host_fmt);
 } // namespace
 
 // ----------------------------------------------------------------- IDirect3D9 hand-written
@@ -297,7 +305,15 @@ void B_IDirect3D9_CheckDeviceFormat(CPU *c) {
     if (FAILED(hr) && is_block_format(check_fmt) &&
         !(usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL)) &&
         (rtype == D3DRTYPE_TEXTURE || rtype == D3DRTYPE_CUBETEXTURE || rtype == D3DRTYPE_SURFACE)) {
-        hr = d3d->CheckDeviceFormat(adapter, dev_type, adapter_fmt, usage, rtype, D3DFMT_A8R8G8B8);
+        if (allow_etc2_transcode()) {
+            D3DFORMAT etc_fmt = etc2_for_bc(check_fmt);
+            if (etc_fmt != D3DFMT_UNKNOWN) {
+                hr = d3d->CheckDeviceFormat(adapter, dev_type, adapter_fmt, usage, rtype, etc_fmt);
+            }
+        }
+        if (FAILED(hr)) {
+            hr = d3d->CheckDeviceFormat(adapter, dev_type, adapter_fmt, usage, rtype, D3DFMT_A8R8G8B8);
+        }
     }
     RET((uint32_t)hr, 7);
 }
@@ -415,13 +431,27 @@ void B_IDirect3DDevice9_CreateTexture(CPU *c) {
     IDirect3DTexture9 *tex = nullptr;
     HRESULT hr = d->CreateTexture(w, h, levels, usage, fmt, pool, &tex, nullptr);
     if (FAILED(hr) && is_block_format(fmt)) {
-        hr = d->CreateTexture(w, h, levels, usage, D3DFMT_A8R8G8B8, pool, &tex, nullptr);
-        if (SUCCEEDED(hr) && tex) {
-            bc_emul_set(tex, fmt);
-            static uint32_t s_bc_fallback_count = 0;
-            if (++s_bc_fallback_count <= 8u || (s_bc_fallback_count % 100u) == 0u) {
-                LOG("[d3d9] BC software fallback #%u: CreateTexture(%ux%u mips=%u fmt=0x%08X -> A8R8G8B8)",
-                    s_bc_fallback_count, w, h, levels, (uint32_t)fmt);
+        D3DFORMAT etc_fmt = allow_etc2_transcode() ? etc2_for_bc(fmt) : D3DFMT_UNKNOWN;
+        if (etc_fmt != D3DFMT_UNKNOWN) {
+            hr = d->CreateTexture(w, h, levels, usage, etc_fmt, pool, &tex, nullptr);
+            if (SUCCEEDED(hr) && tex) {
+                bc_emul_set(tex, fmt, etc_fmt);
+                static uint32_t s_etc2_count = 0;
+                if (++s_etc2_count <= 8u || (s_etc2_count % 200u) == 0u) {
+                    LOG("[d3d9] BC->ETC2 hardware transcode #%u: CreateTexture(%ux%u mips=%u fmt=0x%08X -> 0x%08X)",
+                        s_etc2_count, w, h, levels, (uint32_t)fmt, (uint32_t)etc_fmt);
+                }
+            }
+        }
+        if (FAILED(hr)) {
+            hr = d->CreateTexture(w, h, levels, usage, D3DFMT_A8R8G8B8, pool, &tex, nullptr);
+            if (SUCCEEDED(hr) && tex) {
+                bc_emul_set(tex, fmt, D3DFMT_A8R8G8B8);
+                static uint32_t s_bc_fallback_count = 0;
+                if (++s_bc_fallback_count <= 8u || (s_bc_fallback_count % 100u) == 0u) {
+                    LOG("[d3d9] BC software fallback #%u: CreateTexture(%ux%u mips=%u fmt=0x%08X -> A8R8G8B8)",
+                        s_bc_fallback_count, w, h, levels, (uint32_t)fmt);
+                }
             }
         }
     }
@@ -441,11 +471,22 @@ void B_IDirect3DDevice9_CreateCubeTexture(CPU *c) {
     IDirect3DCubeTexture9 *tex = nullptr;
     HRESULT hr = d->CreateCubeTexture(edge, levels, usage, fmt, pool, &tex, nullptr);
     if (FAILED(hr) && is_block_format(fmt)) {
-        hr = d->CreateCubeTexture(edge, levels, usage, D3DFMT_A8R8G8B8, pool, &tex, nullptr);
-        if (SUCCEEDED(hr) && tex) {
-            bc_emul_set(tex, fmt);
-            LOG("[d3d9] BC software fallback: CreateCubeTexture(%u mips=%u fmt=0x%08X -> A8R8G8B8)",
-                edge, levels, (uint32_t)fmt);
+        D3DFORMAT etc_fmt = allow_etc2_transcode() ? etc2_for_bc(fmt) : D3DFMT_UNKNOWN;
+        if (etc_fmt != D3DFMT_UNKNOWN) {
+            hr = d->CreateCubeTexture(edge, levels, usage, etc_fmt, pool, &tex, nullptr);
+            if (SUCCEEDED(hr) && tex) {
+                bc_emul_set(tex, fmt, etc_fmt);
+                LOG("[d3d9] BC->ETC2 hardware transcode: CreateCubeTexture(%u mips=%u fmt=0x%08X -> 0x%08X)",
+                    edge, levels, (uint32_t)fmt, (uint32_t)etc_fmt);
+            }
+        }
+        if (FAILED(hr)) {
+            hr = d->CreateCubeTexture(edge, levels, usage, D3DFMT_A8R8G8B8, pool, &tex, nullptr);
+            if (SUCCEEDED(hr) && tex) {
+                bc_emul_set(tex, fmt, D3DFMT_A8R8G8B8);
+                LOG("[d3d9] BC software fallback: CreateCubeTexture(%u mips=%u fmt=0x%08X -> A8R8G8B8)",
+                    edge, levels, (uint32_t)fmt);
+            }
         }
     }
     M32(out_va) = SUCCEEDED(hr) ? d3d9_wrap(tex, IFACE_IDirect3DCubeTexture9) : 0u;
@@ -459,8 +500,8 @@ void B_IDirect3DTexture9_GetSurfaceLevel(CPU *c) {
     IDirect3DSurface9 *surf = nullptr;
     HRESULT hr = t->GetSurfaceLevel(ARG(1), &surf);
     if (SUCCEEDED(hr) && surf) {
-        D3DFORMAT bc = bc_emul_get(t);
-        if (bc != D3DFMT_UNKNOWN) bc_emul_set(surf, bc);
+        BcEmulInfo bc = bc_emul_get(t);
+        if (bc.bc_fmt != D3DFMT_UNKNOWN) bc_emul_set(surf, bc.bc_fmt, bc.host_fmt);
     }
     M32(out_va) = SUCCEEDED(hr) ? d3d9_wrap(surf, IFACE_IDirect3DSurface9) : 0u;
     RET((uint32_t)hr, 3);
@@ -473,8 +514,8 @@ void B_IDirect3DCubeTexture9_GetCubeMapSurface(CPU *c) {
     IDirect3DSurface9 *surf = nullptr;
     HRESULT hr = t->GetCubeMapSurface((D3DCUBEMAP_FACES)ARG(1), ARG(2), &surf);
     if (SUCCEEDED(hr) && surf) {
-        D3DFORMAT bc = bc_emul_get(t);
-        if (bc != D3DFMT_UNKNOWN) bc_emul_set(surf, bc);
+        BcEmulInfo bc = bc_emul_get(t);
+        if (bc.bc_fmt != D3DFMT_UNKNOWN) bc_emul_set(surf, bc.bc_fmt, bc.host_fmt);
     }
     M32(out_va) = SUCCEEDED(hr) ? d3d9_wrap(surf, IFACE_IDirect3DSurface9) : 0u;
     RET((uint32_t)hr, 4);
@@ -1109,6 +1150,7 @@ struct Shadow {
     bool      persist;
     uint64_t  tid;
     D3DFORMAT bc_fmt;
+    D3DFORMAT host_fmt;
     uint32_t  bc_w;
     uint32_t  bc_h;
     INT       bc_dst_pitch;
@@ -1130,18 +1172,49 @@ std::mutex g_shadow_lock;
 std::map<std::pair<void *, uint32_t>, std::vector<Shadow>> g_shadows;
 std::map<std::pair<void *, uint32_t>, Persist> g_persist;
 std::unordered_map<void *, BufMirror> g_bufmirror; // host obj -> guest mirror + total size + dynamic flag
-std::unordered_map<void *, D3DFORMAT> g_bc_emul; // host tex/surf emulated via A8R8G8B8 fallback
+std::unordered_map<void *, BcEmulInfo> g_bc_emul; // host tex/surf emulated via ETC2/EAC or A8R8G8B8
 
-D3DFORMAT bc_emul_get(void *obj) {
-    std::lock_guard<std::mutex> lock(g_shadow_lock);
-    auto it = g_bc_emul.find(obj);
-    return (it != g_bc_emul.end()) ? it->second : D3DFMT_UNKNOWN;
+bool allow_etc2_transcode(void) {
+#ifdef DXVK_NATIVE
+    static int s_allow = -1;
+    if (s_allow < 0) {
+        const char *e = getenv("FF13_DISABLE_ETC2");
+        s_allow = (e && e[0] == '1') ? 0 : 1;
+    }
+    return s_allow != 0;
+#else
+    return false;
+#endif
 }
 
-void bc_emul_set(void *obj, D3DFORMAT fmt) {
-    if (!obj || fmt == D3DFMT_UNKNOWN) return;
+D3DFORMAT etc2_for_bc(D3DFORMAT bc) {
+    switch ((uint32_t)bc) {
+    case D3DFMT_DXT1:
+        return FF13_FMT_ETC2_RGB8A1;
+    case D3DFMT_DXT2:
+    case D3DFMT_DXT3:
+    case D3DFMT_DXT4:
+    case D3DFMT_DXT5:
+        return FF13_FMT_ETC2_RGBA8;
+    case MAKEFOURCC('A', 'T', 'I', '1'):
+        return FF13_FMT_EAC_R11;
+    case MAKEFOURCC('A', 'T', 'I', '2'):
+        return FF13_FMT_EAC_RG11;
+    default:
+        return D3DFMT_UNKNOWN;
+    }
+}
+
+BcEmulInfo bc_emul_get(void *obj) {
     std::lock_guard<std::mutex> lock(g_shadow_lock);
-    g_bc_emul[obj] = fmt;
+    auto it = g_bc_emul.find(obj);
+    return (it != g_bc_emul.end()) ? it->second : BcEmulInfo{};
+}
+
+void bc_emul_set(void *obj, D3DFORMAT bc_fmt, D3DFORMAT host_fmt) {
+    if (!obj || bc_fmt == D3DFMT_UNKNOWN) return;
+    std::lock_guard<std::mutex> lock(g_shadow_lock);
+    g_bc_emul[obj] = BcEmulInfo{bc_fmt, host_fmt};
 }
 
 static inline uint32_t pack_argb8888(uint32_t a, uint32_t r, uint32_t g, uint32_t b) {
@@ -1266,6 +1339,416 @@ static void bc_decode_to_argb8888(D3DFORMAT fmt, const uint8_t *src, uint8_t *ds
     }
 }
 
+// ---- Fast O(1) BC1..BC5 -> Mobile Hardware ETC2 / EAC Block Transcoder ----
+static const int kEtc1Mod[8][4] = {
+    {  2,   8,  -2,   -8 },
+    {  5,  17,  -5,  -17 },
+    {  9,  29,  -9,  -29 },
+    { 13,  42, -13,  -42 },
+    { 18,  60, -18,  -60 },
+    { 24,  80, -24,  -80 },
+    { 33, 106, -33, -106 },
+    { 47, 183, -47, -183 },
+};
+
+static const int kEtc2Dist[8] = { 3, 6, 11, 16, 23, 32, 41, 64 };
+
+static const int kEacMod[16][8] = {
+    { -3, -6,  -9, -15, 2, 5, 8, 14 },
+    { -3, -7, -10, -13, 2, 6, 9, 12 },
+    { -2, -5,  -8, -13, 1, 4, 7, 12 },
+    { -2, -4,  -6, -13, 1, 3, 5, 12 },
+    { -3, -6,  -8, -12, 2, 5, 7, 11 },
+    { -3, -7,  -9, -11, 2, 6, 8, 10 },
+    { -4, -7,  -8, -11, 3, 6, 7, 10 },
+    { -3, -5,  -8, -11, 2, 4, 7, 10 },
+    { -2, -6,  -8, -10, 1, 5, 7,  9 },
+    { -2, -5,  -8, -10, 1, 4, 7,  9 },
+    { -2, -4,  -8, -10, 1, 3, 7,  9 },
+    { -2, -5,  -7, -10, 1, 4, 6,  9 },
+    { -3, -4,  -7, -10, 2, 3, 6,  9 },
+    { -1, -2,  -3, -10, 0, 1, 2,  9 },
+    { -4, -6,  -8,  -9, 3, 5, 7,  8 },
+    { -3, -5,  -7,  -9, 2, 4, 6,  8 },
+};
+
+static inline int etc_clamp8(int v) { return v < 0 ? 0 : (v > 255 ? 255 : v); }
+static inline int etc_ext4to8(int v) { v &= 15; return (v << 4) | v; }
+static inline int etc_ext5to8(int v) { v &= 31; return (v << 3) | (v >> 2); }
+
+static inline int pick_etc1_cw(int half_span) {
+    if (half_span <=  12) return 0;
+    if (half_span <=  23) return 1;
+    if (half_span <=  35) return 2;
+    if (half_span <=  51) return 3;
+    if (half_span <=  70) return 4;
+    if (half_span <=  93) return 5;
+    if (half_span <= 144) return 6;
+    return 7;
+}
+
+static inline void encode_eac_channel(const uint8_t src16[16], uint8_t dst[8], bool is_11bit) {
+    uint8_t vmin = 255u, vmax = 0u;
+    for (int i = 0; i < 16; ++i) {
+        if (src16[i] < vmin) vmin = src16[i];
+        if (src16[i] > vmax) vmax = src16[i];
+    }
+    if (vmin == vmax) {
+        dst[0] = vmin;
+        dst[1] = (uint8_t)(((is_11bit ? 1u : 0u) << 4) | 13u);
+        dst[2] = 0x92u; dst[3] = 0x49u; dst[4] = 0x24u;
+        dst[5] = 0x92u; dst[6] = 0x49u; dst[7] = 0x24u;
+        return;
+    }
+
+    static const int kCandTbl[3] = { 13, 11, 0 };
+    int span = (int)vmax - (int)vmin;
+    int bestErr = 0x7fffffff;
+    uint8_t bestBase = vmin;
+    uint8_t bestB1 = 0u;
+    uint64_t bestBits = 0ull;
+
+    for (int tc = 0; tc < 3; ++tc) {
+        int tbl = kCandTbl[tc];
+        int negMin = kEacMod[tbl][3];
+        int posMax = kEacMod[tbl][7];
+        int tblSpan = posMax - negMin;
+        int mult = (span + tblSpan - 1) / tblSpan;
+        if (mult < 1) mult = 1;
+        if (mult > 15) mult = 15;
+        int base = etc_clamp8((int)vmin - negMin * mult);
+
+        int dec[8];
+        for (int m = 0; m < 8; ++m) dec[m] = etc_clamp8(base + kEacMod[tbl][m] * mult);
+
+        uint64_t bits = 0ull;
+        int totErr = 0;
+        for (int x = 0; x < 4; ++x) {
+            for (int y = 0; y < 4; ++y) {
+                int v = src16[y * 4 + x];
+                int bestM = 0, bErr = 9999;
+                for (int m = 0; m < 8; ++m) {
+                    int e = v - dec[m];
+                    if (e < 0) e = -e;
+                    if (e < bErr) { bErr = e; bestM = m; }
+                }
+                totErr += bErr * bErr;
+                int p = x * 4 + y;
+                bits |= (uint64_t)bestM << (45 - 3 * p);
+            }
+        }
+        if (totErr < bestErr) {
+            bestErr = totErr;
+            bestBase = (uint8_t)base;
+            bestB1 = (uint8_t)((mult << 4) | tbl);
+            bestBits = bits;
+            if (totErr == 0) break;
+        }
+    }
+
+    dst[0] = bestBase;
+    dst[1] = bestB1;
+    for (int i = 0; i < 6; ++i) {
+        dst[2 + i] = (uint8_t)((bestBits >> (40 - 8 * i)) & 0xFFu);
+    }
+}
+
+static inline void encode_etc2_color(const uint8_t px[16][4], bool punchthrough, bool has_transp,
+                                     const uint8_t endpoint0[3], const uint8_t endpoint1[3], uint8_t dst[8]) {
+    uint32_t bestErr = 0xFFFFFFFFu;
+    uint8_t bestBlk[8] = {0};
+
+    // Fast path 1: solid opaque block (c0 == c1)
+    if (!has_transp &&
+        endpoint0[0] == endpoint1[0] &&
+        endpoint0[1] == endpoint1[1] &&
+        endpoint0[2] == endpoint1[2]) {
+        int r5 = ((int)endpoint0[0] * 31 + 127) / 255;
+        int g5 = ((int)endpoint0[1] * 31 + 127) / 255;
+        int b5 = ((int)endpoint0[2] * 31 + 127) / 255;
+        int br = etc_ext5to8(r5), bg = etc_ext5to8(g5), bb = etc_ext5to8(b5);
+        int lumDelta = ((int)endpoint0[0] - br) + ((int)endpoint0[1] - bg) + ((int)endpoint0[2] - bb);
+        uint16_t msb16 = (lumDelta < 0) ? 0xFFFFu : 0x0000u;
+        dst[0] = (uint8_t)(r5 << 3);
+        dst[1] = (uint8_t)(g5 << 3);
+        dst[2] = (uint8_t)(b5 << 3);
+        dst[3] = 0x02u; // cw0=0, cw1=0, diff/opaque=1, flip=0
+        dst[4] = (uint8_t)(msb16 >> 8);
+        dst[5] = (uint8_t)(msb16 & 0xFFu);
+        dst[6] = 0u;
+        dst[7] = 0u;
+        return;
+    }
+
+    bool anySubblockValid = false;
+    if (!(punchthrough && has_transp)) {
+        for (int flip = 0; flip < 2; ++flip) {
+            int sum[2][3] = {{0}}, lumMin[2] = {9999, 9999}, lumMax[2] = {-9999, -9999};
+            for (int y = 0; y < 4; ++y) {
+                for (int x = 0; x < 4; ++x) {
+                    int sub = flip ? (y >= 2 ? 1 : 0) : (x >= 2 ? 1 : 0);
+                    int r = px[y * 4 + x][0], g = px[y * 4 + x][1], b = px[y * 4 + x][2];
+                    sum[sub][0] += r; sum[sub][1] += g; sum[sub][2] += b;
+                    int l = r + 2 * g + b;
+                    if (l < lumMin[sub]) lumMin[sub] = l;
+                    if (l > lumMax[sub]) lumMax[sub] = l;
+                }
+            }
+            int avg[2][3] = {
+                { (sum[0][0] + 4) >> 3, (sum[0][1] + 4) >> 3, (sum[0][2] + 4) >> 3 },
+                { (sum[1][0] + 4) >> 3, (sum[1][1] + 4) >> 3, (sum[1][2] + 4) >> 3 },
+            };
+            int r5_0 = (avg[0][0] * 31 + 127) / 255, r5_1 = (avg[1][0] * 31 + 127) / 255;
+            int g5_0 = (avg[0][1] * 31 + 127) / 255, g5_1 = (avg[1][1] * 31 + 127) / 255;
+            int b5_0 = (avg[0][2] * 31 + 127) / 255, b5_1 = (avg[1][2] * 31 + 127) / 255;
+            int dr = r5_1 - r5_0, dg = g5_1 - g5_0, db = b5_1 - b5_0;
+            bool canDiff = (dr >= -4 && dr <= 3 && dg >= -4 && dg <= 3 && db >= -4 && db <= 3);
+            if (!canDiff && punchthrough) continue;
+            anySubblockValid = true;
+
+            int base[2][3];
+            uint8_t h0, h1, h2;
+            bool useDiff = canDiff;
+            if (useDiff) {
+                base[0][0] = etc_ext5to8(r5_0); base[1][0] = etc_ext5to8(r5_1);
+                base[0][1] = etc_ext5to8(g5_0); base[1][1] = etc_ext5to8(g5_1);
+                base[0][2] = etc_ext5to8(b5_0); base[1][2] = etc_ext5to8(b5_1);
+                h0 = (uint8_t)((r5_0 << 3) | (dr & 7));
+                h1 = (uint8_t)((g5_0 << 3) | (dg & 7));
+                h2 = (uint8_t)((b5_0 << 3) | (db & 7));
+            } else {
+                int r4_0 = (avg[0][0] * 15 + 127) / 255, r4_1 = (avg[1][0] * 15 + 127) / 255;
+                int g4_0 = (avg[0][1] * 15 + 127) / 255, g4_1 = (avg[1][1] * 15 + 127) / 255;
+                int b4_0 = (avg[0][2] * 15 + 127) / 255, b4_1 = (avg[1][2] * 15 + 127) / 255;
+                base[0][0] = etc_ext4to8(r4_0); base[1][0] = etc_ext4to8(r4_1);
+                base[0][1] = etc_ext4to8(g4_0); base[1][1] = etc_ext4to8(g4_1);
+                base[0][2] = etc_ext4to8(b4_0); base[1][2] = etc_ext4to8(b4_1);
+                h0 = (uint8_t)((r4_0 << 4) | r4_1);
+                h1 = (uint8_t)((g4_0 << 4) | g4_1);
+                h2 = (uint8_t)((b4_0 << 4) | b4_1);
+            }
+
+            int cw[2] = {
+                pick_etc1_cw((lumMax[0] - lumMin[0]) >> 3),
+                pick_etc1_cw((lumMax[1] - lumMin[1]) >> 3)
+            };
+
+            uint32_t msbs = 0u, lsbs = 0u, err = 0u;
+            for (int x = 0; x < 4; ++x) {
+                for (int y = 0; y < 4; ++y) {
+                    int s = y * 4 + x;
+                    int p = x * 4 + y;
+                    int sub = flip ? (y >= 2 ? 1 : 0) : (x >= 2 ? 1 : 0);
+                    int bestIdx = 0;
+                    uint32_t peBest = 0xFFFFFFFFu;
+                    for (int k = 0; k < 4; ++k) {
+                        int m = kEtc1Mod[cw[sub]][k];
+                        int dr2 = (int)px[s][0] - etc_clamp8(base[sub][0] + m);
+                        int dg2 = (int)px[s][1] - etc_clamp8(base[sub][1] + m);
+                        int db2 = (int)px[s][2] - etc_clamp8(base[sub][2] + m);
+                        uint32_t pe = (uint32_t)(dr2 * dr2 + dg2 * dg2 + db2 * db2);
+                        if (pe < peBest) { peBest = pe; bestIdx = k; }
+                    }
+                    err += peBest;
+                    if (bestIdx & 2) msbs |= (1u << p);
+                    if (bestIdx & 1) lsbs |= (1u << p);
+                }
+            }
+            if (err < bestErr) {
+                bestErr = err;
+                bestBlk[0] = h0;
+                bestBlk[1] = h1;
+                bestBlk[2] = h2;
+                bestBlk[3] = (uint8_t)((cw[0] << 5) | (cw[1] << 2) | ((useDiff ? 1 : 0) << 1) | flip);
+                bestBlk[4] = (uint8_t)(msbs >> 8);
+                bestBlk[5] = (uint8_t)(msbs & 0xFFu);
+                bestBlk[6] = (uint8_t)(lsbs >> 8);
+                bestBlk[7] = (uint8_t)(lsbs & 0xFFu);
+                if (err <= 256u) {
+                    memcpy(dst, bestBlk, 8);
+                    return;
+                }
+            }
+        }
+    }
+
+    // ETC2 T-mode fallback for punchthrough transparency or high-contrast 2-color BC1 blocks
+    if (!anySubblockValid || (punchthrough && has_transp) || bestErr > 2400u) {
+        bool opq = !(punchthrough && has_transp);
+        int maxDiff = std::max({ std::abs((int)endpoint0[0] - (int)endpoint1[0]),
+                                 std::abs((int)endpoint0[1] - (int)endpoint1[1]),
+                                 std::abs((int)endpoint0[2] - (int)endpoint1[2]) }) / 3;
+        int targetDi = 2;
+        int bestDiDelta = 9999;
+        for (int di = 0; di < 8; ++di) {
+            int dd = std::abs(kEtc2Dist[di] - maxDiff);
+            if (dd < bestDiDelta) { bestDiDelta = dd; targetDi = di; }
+        }
+        for (int swapEnd = 0; swapEnd < 2; ++swapEnd) {
+            const uint8_t *e1 = swapEnd ? endpoint1 : endpoint0;
+            const uint8_t *e2 = swapEnd ? endpoint0 : endpoint1;
+            int r1_4 = ((int)e1[0] * 15 + 127) / 255;
+            int g1_4 = ((int)e1[1] * 15 + 127) / 255;
+            int b1_4 = ((int)e1[2] * 15 + 127) / 255;
+            int r2_4 = ((int)e2[0] * 15 + 127) / 255;
+            int g2_4 = ((int)e2[1] * 15 + 127) / 255;
+            int b2_4 = ((int)e2[2] * 15 + 127) / 255;
+            int c1[3] = { etc_ext4to8(r1_4), etc_ext4to8(g1_4), etc_ext4to8(b1_4) };
+            int c2[3] = { etc_ext4to8(r2_4), etc_ext4to8(g2_4), etc_ext4to8(b2_4) };
+            int d = kEtc2Dist[targetDi];
+            int pal[4][3] = {
+                { c1[0], c1[1], c1[2] },
+                { etc_clamp8(c2[0] + d), etc_clamp8(c2[1] + d), etc_clamp8(c2[2] + d) },
+                { c2[0], c2[1], c2[2] },
+                { etc_clamp8(c2[0] - d), etc_clamp8(c2[1] - d), etc_clamp8(c2[2] - d) },
+            };
+            uint32_t msbs = 0u, lsbs = 0u, err = 0u;
+            for (int x = 0; x < 4; ++x) {
+                for (int y = 0; y < 4; ++y) {
+                    int s = y * 4 + x;
+                    int p = x * 4 + y;
+                    int bestIdx = 0;
+                    if (!opq && px[s][3] < 128) {
+                        bestIdx = 2;
+                    } else {
+                        uint32_t peBest = 0xFFFFFFFFu;
+                        for (int k = 0; k < 4; ++k) {
+                            if (!opq && k == 2) continue;
+                            int dr2 = (int)px[s][0] - pal[k][0];
+                            int dg2 = (int)px[s][1] - pal[k][1];
+                            int db2 = (int)px[s][2] - pal[k][2];
+                            uint32_t pe = (uint32_t)(dr2 * dr2 + dg2 * dg2 + db2 * db2);
+                            if (pe < peBest) { peBest = pe; bestIdx = k; }
+                        }
+                        err += peBest;
+                    }
+                    if (bestIdx & 2) msbs |= (1u << p);
+                    if (bestIdx & 1) lsbs |= (1u << p);
+                }
+            }
+            if (err < bestErr) {
+                bestErr = err;
+                int r1a = (r1_4 >> 2) & 3;
+                int r1b = r1_4 & 3;
+                uint8_t b0 = (r1a + r1b < 4)
+                    ? (uint8_t)((0x0u << 5) | (r1a << 3) | 0x4u | r1b)
+                    : (uint8_t)((0x7u << 5) | (r1a << 3) | 0x0u | r1b);
+                bestBlk[0] = b0;
+                bestBlk[1] = (uint8_t)((g1_4 << 4) | b1_4);
+                bestBlk[2] = (uint8_t)((r2_4 << 4) | g2_4);
+                bestBlk[3] = (uint8_t)((b2_4 << 4) | (((targetDi >> 1) & 3) << 2) | ((opq ? 1 : 0) << 1) | (targetDi & 1));
+                bestBlk[4] = (uint8_t)(msbs >> 8);
+                bestBlk[5] = (uint8_t)(msbs & 0xFFu);
+                bestBlk[6] = (uint8_t)(lsbs >> 8);
+                bestBlk[7] = (uint8_t)(lsbs & 0xFFu);
+            }
+        }
+    }
+
+    memcpy(dst, bestBlk, 8);
+}
+
+static void bc_transcode_to_etc2(D3DFORMAT src_fmt, D3DFORMAT dst_fmt,
+                                 const uint8_t *src, uint8_t *dst,
+                                 uint32_t w, uint32_t h, INT dst_pitch, uint32_t src_pitch = 0) {
+    if (!src || !dst || !w || !h || dst_pitch <= 0) return;
+    uint32_t bw = (w + 3u) / 4u;
+    uint32_t bh = (h + 3u) / 4u;
+    bool is_bc1 = (src_fmt == D3DFMT_DXT1);
+    bool is_bc2 = (src_fmt == D3DFMT_DXT2 || src_fmt == D3DFMT_DXT3);
+    bool is_bc3 = (src_fmt == D3DFMT_DXT4 || src_fmt == D3DFMT_DXT5);
+    bool is_bc4 = (src_fmt == (D3DFORMAT)MAKEFOURCC('A', 'T', 'I', '1'));
+    bool is_bc5 = (src_fmt == (D3DFORMAT)MAKEFOURCC('A', 'T', 'I', '2'));
+    size_t src_bsz = (is_bc1 || is_bc4) ? 8u : 16u;
+    size_t dst_bsz = (dst_fmt == FF13_FMT_ETC2_RGB8A1 || dst_fmt == FF13_FMT_EAC_R11) ? 8u : 16u;
+    size_t src_stride = (src_pitch >= bw * src_bsz) ? (size_t)src_pitch : ((size_t)bw * src_bsz);
+
+    for (uint32_t by = 0; by < bh; ++by) {
+        const uint8_t *row_src = src + (size_t)by * src_stride;
+        uint8_t *row_dst = dst + (size_t)by * (size_t)dst_pitch;
+        for (uint32_t bx = 0; bx < bw; ++bx) {
+            const uint8_t *blk = row_src + (size_t)bx * src_bsz;
+            uint8_t *out = row_dst + (size_t)bx * dst_bsz;
+            if (is_bc4 || is_bc5) {
+                uint8_t rpal[8], r16[16];
+                uint64_t rbits = 0ull;
+                bc_alpha_block_pal(blk, rpal, rbits);
+                for (int i = 0; i < 16; ++i) r16[i] = rpal[(rbits >> (3 * i)) & 7u];
+                encode_eac_channel(r16, out, true);
+                if (is_bc5 && dst_bsz == 16u) {
+                    uint8_t gpal[8], g16[16];
+                    uint64_t gbits = 0ull;
+                    bc_alpha_block_pal(blk + 8, gpal, gbits);
+                    for (int i = 0; i < 16; ++i) g16[i] = gpal[(gbits >> (3 * i)) & 7u];
+                    encode_eac_channel(g16, out + 8, true);
+                }
+            } else {
+                const uint8_t *cblk = is_bc1 ? blk : (blk + 8);
+                uint16_t c0 = (uint16_t)(cblk[0] | ((uint16_t)cblk[1] << 8));
+                uint16_t c1 = (uint16_t)(cblk[2] | ((uint16_t)cblk[3] << 8));
+                uint32_t cbits = (uint32_t)cblk[4] | ((uint32_t)cblk[5] << 8) |
+                                 ((uint32_t)cblk[6] << 16) | ((uint32_t)cblk[7] << 24);
+                uint32_t r0, g0, b0, r1, g1, b1;
+                unpack_rgb565(c0, r0, g0, b0);
+                unpack_rgb565(c1, r1, g1, b1);
+                uint8_t cpal[4][4];
+                cpal[0][0] = (uint8_t)r0; cpal[0][1] = (uint8_t)g0; cpal[0][2] = (uint8_t)b0; cpal[0][3] = 255u;
+                cpal[1][0] = (uint8_t)r1; cpal[1][1] = (uint8_t)g1; cpal[1][2] = (uint8_t)b1; cpal[1][3] = 255u;
+                if (!is_bc1 || c0 > c1) {
+                    cpal[2][0] = (uint8_t)div3_exact(2u * r0 + r1 + 1u);
+                    cpal[2][1] = (uint8_t)div3_exact(2u * g0 + g1 + 1u);
+                    cpal[2][2] = (uint8_t)div3_exact(2u * b0 + b1 + 1u);
+                    cpal[2][3] = 255u;
+                    cpal[3][0] = (uint8_t)div3_exact(r0 + 2u * r1 + 1u);
+                    cpal[3][1] = (uint8_t)div3_exact(g0 + 2u * g1 + 1u);
+                    cpal[3][2] = (uint8_t)div3_exact(b0 + 2u * b1 + 1u);
+                    cpal[3][3] = 255u;
+                } else {
+                    cpal[2][0] = (uint8_t)((r0 + r1) >> 1);
+                    cpal[2][1] = (uint8_t)((g0 + g1) >> 1);
+                    cpal[2][2] = (uint8_t)((b0 + b1) >> 1);
+                    cpal[2][3] = 255u;
+                    cpal[3][0] = 0u; cpal[3][1] = 0u; cpal[3][2] = 0u; cpal[3][3] = 0u;
+                }
+
+                uint8_t apal[8], a16[16];
+                uint64_t abits = 0ull;
+                if (is_bc3) bc_alpha_block_pal(blk, apal, abits);
+
+                uint8_t px[16][4];
+                bool has_transp = false;
+                for (int i = 0; i < 16; ++i) {
+                    uint32_t ci = (cbits >> (2 * i)) & 3u;
+                    px[i][0] = cpal[ci][0];
+                    px[i][1] = cpal[ci][1];
+                    px[i][2] = cpal[ci][2];
+                    if (is_bc2) {
+                        uint32_t a4 = (blk[i >> 1] >> ((i & 1) * 4)) & 0xFu;
+                        a16[i] = (uint8_t)((a4 << 4) | a4);
+                        px[i][3] = a16[i];
+                    } else if (is_bc3) {
+                        a16[i] = apal[(abits >> (3 * i)) & 7u];
+                        px[i][3] = a16[i];
+                    } else {
+                        px[i][3] = cpal[ci][3];
+                        a16[i] = px[i][3];
+                        if (px[i][3] == 0u) has_transp = true;
+                    }
+                }
+
+                uint8_t ep0[3] = { (uint8_t)r0, (uint8_t)g0, (uint8_t)b0 };
+                uint8_t ep1[3] = { (uint8_t)r1, (uint8_t)g1, (uint8_t)b1 };
+                if (dst_fmt == FF13_FMT_ETC2_RGB8A1) {
+                    encode_etc2_color(px, true, has_transp, ep0, ep1, out);
+                } else {
+                    encode_eac_channel(a16, out, false);
+                    encode_etc2_color(px, false, false, ep0, ep1, out + 8);
+                }
+            }
+        }
+    }
+}
+
 /* Removed from the history: shadow_begin(). Taken over from another project, rewritten later. */
 
 /* Removed from the history: shadow_end(). Taken over from another project, rewritten later. */
@@ -1282,6 +1765,24 @@ static void bc_decode_to_argb8888(D3DFORMAT fmt, const uint8_t *src, uint8_t *ds
 
 /* Removed from the history: lock_box_common(). Taken over from another project, rewritten later. */
 } // namespace
+
+bool d3d9_is_etc2_format(D3DFORMAT fmt) {
+    switch ((uint32_t)fmt) {
+    case (uint32_t)FF13_FMT_ETC2_RGB8A1:
+    case (uint32_t)FF13_FMT_ETC2_RGBA8:
+    case (uint32_t)FF13_FMT_EAC_R11:
+    case (uint32_t)FF13_FMT_EAC_RG11:
+        return true;
+    default:
+        return false;
+    }
+}
+
+void d3d9_bc_transcode_to_etc2(D3DFORMAT src_bc_fmt, D3DFORMAT dst_etc_fmt,
+                               const uint8_t *src, uint8_t *dst,
+                               uint32_t w, uint32_t h, INT dst_pitch, uint32_t src_pitch) {
+    bc_transcode_to_etc2(src_bc_fmt, dst_etc_fmt, src, dst, w, h, dst_pitch, src_pitch);
+}
 
 void d3d9_bc_decode_to_argb8888(D3DFORMAT fmt, const uint8_t *src, uint8_t *dst,
                                 uint32_t w, uint32_t h, INT dst_pitch, uint32_t src_pitch) {
@@ -1321,14 +1822,6 @@ void B_IDirect3DDevice9_CreateVertexBuffer(CPU *c) {
     DWORD fvf   = ARG(3);
     D3DPOOL pool = (D3DPOOL)ARG(4);
     uint32_t out_va = ARG(5);
-#ifdef DXVK_NATIVE
-    /* On Android unified memory, promote MANAGED VBs to DEFAULT|DYNAMIC|WRITEONLY so DXVK uses
-     * DIRECT host-visible/device-local mapping and never calls FlushBuffer() staging memcpy on draw. */
-    if (pool == D3DPOOL_MANAGED) {
-        pool = D3DPOOL_DEFAULT;
-        usage |= D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY;
-    }
-#endif
     IDirect3DVertexBuffer9 *vb = nullptr;
     HRESULT hr = d->CreateVertexBuffer(length, usage, fvf, pool, &vb, nullptr);
     if (SUCCEEDED(hr) && vb) {
@@ -1348,12 +1841,6 @@ void B_IDirect3DDevice9_CreateIndexBuffer(CPU *c) {
     D3DFORMAT fmt = (D3DFORMAT)ARG(3);
     D3DPOOL pool = (D3DPOOL)ARG(4);
     uint32_t out_va = ARG(5);
-#ifdef DXVK_NATIVE
-    if (pool == D3DPOOL_MANAGED) {
-        pool = D3DPOOL_DEFAULT;
-        usage |= D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY;
-    }
-#endif
     IDirect3DIndexBuffer9 *ib = nullptr;
     HRESULT hr = d->CreateIndexBuffer(length, usage, fmt, pool, &ib, nullptr);
     if (SUCCEEDED(hr) && ib) {

@@ -37,6 +37,7 @@ typedef struct {
     uint32_t  width;
     uint32_t  height;
     uint32_t  vkFormat;          /* VkFormat */
+    uint32_t  swapImageUsage;    /* VkImageUsageFlags created on swapchain */
     const uint64_t *swapImages;     /* const VkImage* */
     const uint64_t *swapImageViews; /* const VkImageView* */
     uint32_t  swapImageCount;

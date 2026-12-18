@@ -164,7 +164,7 @@ struct StandaloneSlot {
     bool            submitted = false;
 };
 
-constexpr size_t kDescRingSize = 8;
+constexpr size_t kDescRingSize = 32;
 
 struct FsrState {
     std::mutex mtx;
@@ -712,6 +712,7 @@ bool record_upscale_to_swap(
 int present_standalone(const FF13LsfgPresentArgs *args) {
     int mode = g_fsr_mode.load(std::memory_order_relaxed);
     if (mode <= 0 || !args || args->curImageIndex >= args->swapImageCount) return 0;
+    if ((args->swapImageUsage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) == 0) return 0;
 
     std::lock_guard<std::mutex> lk(F.mtx);
     if (!ensure_init_locked(args)) return 0;

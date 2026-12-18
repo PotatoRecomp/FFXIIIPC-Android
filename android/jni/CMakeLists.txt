@@ -68,28 +68,42 @@ target_link_options(ff13_gpu_lsfg PRIVATE
 target_link_libraries(ff13_gpu_lsfg PRIVATE adrenotools lsfg-vk-framegen aurora_lsfg_extract volk log android)
 
 # Apply out-of-tree DXVK patches (refs/ stays read-only):
+#   - dxvk_instance_custom.cpp: dynamic Vulkan 1.1..1.3 API negotiation via unified loader
+#   - dxvk_sdl2_exts_custom.cpp: Android WSI instance extensions without duplicate SDL2 libvulkan
+#   - dxvk_log_android.cpp: route DXVK logs to Android logcat + DXVK_LOG_PATH
 #   - dxvk_device_cached.cpp: 128-entry LRU VkFramebuffer cache
-#   - dxvk_adapter_ahb.cpp: enable Android AHardwareBuffer + VK_EXT_load_store_op_none
+#   - dxvk_adapter_ahb.cpp: AHB + TBDR load_store_op_none + ETC2 + Mali Stock Vulkan quirks
+#   - dxvk_format_etc2.cpp + d3d9_format_etc2.cpp: hardware ETC2/EAC block format tables
 #   - dxvk_renderpass_tbdr.cpp: TBDR read-only depth STORE_OP_NONE & stencil DONT_CARE
-#   - dxvk_graphics_async.cpp: asynchronous background VkPipeline compilation (eliminates 300-2482ms shader stutter)
-#   - vulkan_loader_custom.cpp: route vkGetInstanceProcAddr through libadrenotools Turnip driver
+#   - dxvk_graphics_async.cpp: asynchronous background VkPipeline compilation
+#   - vulkan_loader_custom.cpp: unified custom/system Vulkan loader
 #   - vulkan_presenter_lsfg.cpp: hook swapchain present for Vulkan LSFG + FSR 1.0
 #   - wsi_presenter_sdl2_custom.cpp: create VkSurfaceKHR directly via DXVK's active vki
 get_target_property(DXVK_D3D9_SRCS dxvk_d3d9 SOURCES)
 list(REMOVE_ITEM DXVK_D3D9_SRCS
+    "src/d3d9/d3d9_format.cpp"
     "src/dxvk/dxvk_device.cpp"
     "src/dxvk/dxvk_adapter.cpp"
+    "src/dxvk/dxvk_format.cpp"
+    "src/dxvk/dxvk_instance.cpp"
     "src/dxvk/dxvk_renderpass.cpp"
     "src/dxvk/dxvk_graphics.cpp"
+    "src/dxvk/platform/dxvk_sdl2_exts.cpp"
+    "src/util/log/log.cpp"
     "src/vulkan/vulkan_loader.cpp"
     "src/vulkan/vulkan_presenter.cpp"
     "src/wsi/sdl2/wsi_presenter_sdl2.cpp"
 )
 list(APPEND DXVK_D3D9_SRCS
+    "${FF13_ROOT}/android/jni/dxvk_patches/d3d9_format_etc2.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_device_cached.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_adapter_ahb.cpp"
+    "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_format_etc2.cpp"
+    "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_instance_custom.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_renderpass_tbdr.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_graphics_async.cpp"
+    "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_sdl2_exts_custom.cpp"
+    "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_log_android.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/vulkan_loader_custom.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/vulkan_presenter_lsfg.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/wsi_presenter_sdl2_custom.cpp"
@@ -220,6 +234,13 @@ elseif(FF13_PGO_PROFILE AND EXISTS "${FF13_PGO_PROFILE}")
             -Wno-profile-instr-unprofiled
             -Wno-profile-instr-out-of-date
         )
+        get_target_property(_pgo_srcs ${_pgo_tgt} SOURCES)
+        foreach(_pgo_src ${_pgo_srcs})
+            if(NOT _pgo_src MATCHES "^\\$<")
+                set_property(SOURCE "${_pgo_src}" TARGET_DIRECTORY ${_pgo_tgt}
+                    APPEND PROPERTY OBJECT_DEPENDS "${FF13_PGO_PROFILE}")
+            endif()
+        endforeach()
     endforeach()
     target_link_options(main PRIVATE "-fprofile-instr-use=${FF13_PGO_PROFILE}")
 endif()
@@ -251,6 +272,7 @@ target_link_libraries(main PRIVATE
     dxvk_d3d9
     z
     m
+    dl
     log
     android
 )

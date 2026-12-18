@@ -317,6 +317,43 @@ namespace dxvk {
       enabledFeatures.khrBufferDeviceAddress.bufferDeviceAddress = VK_TRUE;
     }
 
+#ifdef __ANDROID__
+    // Disable VK_EXT_extended_dynamic_state on Android by default: DXVK 1.9.2b only uses it
+    // to call vkCmdBindVertexBuffers2EXT(..., pSizes != nullptr), which triggers a severe
+    // vertex-range clamping bug on ARM Mali proprietary drivers (collapsing vertices to (0,0)).
+    // Standard Vulkan 1.0 vkCmdBindVertexBuffers is faster and rock-solid on all mobile drivers.
+    const char* envExtDyn = std::getenv("FF13_ENABLE_EXT_DYN_STATE");
+    const bool allowExtDynState = (envExtDyn && envExtDyn[0] == '1');
+    if (!allowExtDynState) {
+      devExtensions.extExtendedDynamicState.setMode(DxvkExtMode::Disabled);
+    }
+
+    // Detect proprietary ARM Mali Vulkan drivers (vendorID 0x13B5, non-Mesa/PanVK).
+    // ARM's proprietary driver exhibits VBO zero-clamping bugs when VK_EXT_robustness2
+    // robustBufferAccess2 is combined with sub-allocated DxvkBuffer slices.
+    const char* devName = m_deviceInfo.core.properties.deviceName;
+    const char* drvName = m_deviceInfo.khrDeviceDriverProperties.driverName;
+    const uint32_t drvId = static_cast<uint32_t>(m_deviceInfo.khrDeviceDriverProperties.driverID);
+    constexpr uint32_t kVkDriverIdMesaTurnip = 18u;
+    constexpr uint32_t kVkDriverIdMesaPanvk  = 20u;
+    const bool isMesaOrPanVk =
+      (devName && (std::strstr(devName, "PanVK") || std::strstr(devName, "Panfrost") || std::strstr(devName, "Turnip"))) ||
+      (drvName && (std::strstr(drvName, "panvk") || std::strstr(drvName, "Mesa") || std::strstr(drvName, "turnip"))) ||
+      (drvId == kVkDriverIdMesaPanvk) ||
+      (drvId == kVkDriverIdMesaTurnip);
+    const bool isProprietaryMali =
+      (m_deviceInfo.khrDeviceDriverProperties.driverID == VK_DRIVER_ID_ARM_PROPRIETARY) ||
+      ((m_deviceInfo.core.properties.vendorID == 0x13B5u) && !isMesaOrPanVk);
+    const char* envMaliRob2 = std::getenv("FF13_ENABLE_MALI_ROBUSTNESS2");
+    if (isProprietaryMali && !(envMaliRob2 && envMaliRob2[0] == '1')) {
+      devExtensions.extRobustness2.setMode(DxvkExtMode::Disabled);
+      enabledFeatures.extRobustness2.robustBufferAccess2 = VK_FALSE;
+      enabledFeatures.extRobustness2.robustImageAccess2  = VK_FALSE;
+      enabledFeatures.extRobustness2.nullDescriptor      = VK_FALSE;
+      Logger::info("Mali Stock Vulkan quirk: disabled VK_EXT_robustness2 & VK_EXT_extended_dynamic_state");
+    }
+#endif
+
     DxvkNameSet extensionsEnabled;
 
     if (!m_deviceExtensions.enableExtensions(
@@ -330,7 +367,9 @@ namespace dxvk {
 #ifdef __ANDROID__
     // Enable Android AHardwareBuffer external memory extensions when supported so
     // optional Vulkan LSFG frame generation can share images directly with DXVK's device.
+    bool hasAhbExt = false;
     if (m_deviceExtensions.supports("VK_ANDROID_external_memory_android_hardware_buffer")) {
+      hasAhbExt = true;
       static const char* kAhbExts[] = {
         "VK_ANDROID_external_memory_android_hardware_buffer",
         "VK_EXT_queue_family_foreign",
@@ -366,7 +405,31 @@ namespace dxvk {
     DxvkNameList extensionNameList = extensionsEnabled.toNameList();
 
     // Enable additional device features if supported
+#ifdef __ANDROID__
+    enabledFeatures.extExtendedDynamicState.extendedDynamicState =
+      allowExtDynState ? m_deviceFeatures.extExtendedDynamicState.extendedDynamicState : VK_FALSE;
+    // Enable mandatory mobile hardware ETC2/EAC block compression for BC1..BC5 transcoding on System Vulkan.
+    enabledFeatures.core.features.textureCompressionETC2 =
+      m_deviceFeatures.core.features.textureCompressionETC2;
+    __android_log_print(ANDROID_LOG_INFO, "FF13Vk",
+      "DXVK Device: %s (vendor=0x%04x dev=0x%04x api=%u.%u.%u drv=%u.%u.%u) | BC=%d ETC2=%d AHB=%d TBDR_NONE=%d MaliQuirk=%d",
+      m_deviceInfo.core.properties.deviceName,
+      m_deviceInfo.core.properties.vendorID,
+      m_deviceInfo.core.properties.deviceID,
+      VK_VERSION_MAJOR(m_deviceInfo.core.properties.apiVersion),
+      VK_VERSION_MINOR(m_deviceInfo.core.properties.apiVersion),
+      VK_VERSION_PATCH(m_deviceInfo.core.properties.apiVersion),
+      VK_VERSION_MAJOR(m_deviceInfo.core.properties.driverVersion),
+      VK_VERSION_MINOR(m_deviceInfo.core.properties.driverVersion),
+      VK_VERSION_PATCH(m_deviceInfo.core.properties.driverVersion),
+      enabledFeatures.core.features.textureCompressionBC ? 1 : 0,
+      enabledFeatures.core.features.textureCompressionETC2 ? 1 : 0,
+      hasAhbExt ? 1 : 0,
+      g_dxvkHasLoadStoreOpNone ? 1 : 0,
+      isProprietaryMali ? 1 : 0);
+#else
     enabledFeatures.extExtendedDynamicState.extendedDynamicState = m_deviceFeatures.extExtendedDynamicState.extendedDynamicState;
+#endif
 
     enabledFeatures.ext4444Formats.formatA4B4G4R4 = m_deviceFeatures.ext4444Formats.formatA4B4G4R4;
     enabledFeatures.ext4444Formats.formatA4R4G4B4 = m_deviceFeatures.ext4444Formats.formatA4R4G4B4;

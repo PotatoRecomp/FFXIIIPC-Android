@@ -203,7 +203,9 @@ public final class GpuDrivers {
                 String lo = f.getName().toLowerCase(Locale.ROOT);
                 if (lo.endsWith(".zip") && (lo.contains("turnip") || lo.contains("adreno")
                         || lo.contains("vulkan") || lo.contains("driver") || lo.contains("mesa")
-                        || lo.contains("freedreno") || lo.contains("mrpurple") || lo.contains("kimchi"))) {
+                        || lo.contains("freedreno") || lo.contains("mrpurple") || lo.contains("kimchi")
+                        || lo.contains("panvk") || lo.contains("mali") || lo.contains("fourfect")
+                        || lo.contains("vortek") || lo.contains("xclipse"))) {
                     found.add(f);
                 }
             }

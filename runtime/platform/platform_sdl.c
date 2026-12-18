@@ -477,15 +477,20 @@ void rt_platform_init(void) {
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER | SDL_INIT_EVENTS) != 0) {
         rt_fatal("[platform] SDL_Init failed: %s", SDL_GetError());
     }
-    Uint32 flags = SDL_WINDOW_VULKAN | SDL_WINDOW_SHOWN;
-    int w = 1280, h = 720;
 #ifdef __ANDROID__
-    flags |= SDL_WINDOW_FULLSCREEN;
+    /* Do not pass SDL_WINDOW_VULKAN on Android: DXVK creates VkSurfaceKHR directly
+     * via ANativeWindow + vkCreateAndroidSurfaceKHR using our unified Vulkan loader,
+     * so omitting SDL_WINDOW_VULKAN keeps SDL2 from dlopen'ing a duplicate system libvulkan.so. */
+    Uint32 flags = SDL_WINDOW_SHOWN | SDL_WINDOW_FULLSCREEN;
+    int w = 1280, h = 720;
     SDL_DisplayMode dm;
     if (SDL_GetDesktopDisplayMode(0, &dm) == 0 && dm.w > 0 && dm.h > 0) {
         w = dm.w;
         h = dm.h;
     }
+#else
+    Uint32 flags = SDL_WINDOW_VULKAN | SDL_WINDOW_SHOWN;
+    int w = 1280, h = 720;
 #endif
     g_sdl_win = SDL_CreateWindow("FINAL FANTASY XIII (ff13-recomp)",
                                  SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,

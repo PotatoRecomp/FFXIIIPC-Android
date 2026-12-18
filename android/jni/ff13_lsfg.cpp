@@ -129,6 +129,8 @@ struct DevFns {
     PFN_vkEndCommandBuffer                             endCmdBuf = nullptr;
     PFN_vkCmdPipelineBarrier                           cmdBarrier = nullptr;
     PFN_vkCmdBlitImage                                 cmdBlit = nullptr;
+    PFN_vkCmdCopyImage                                 cmdCopy = nullptr;
+    PFN_vkCmdClearColorImage                           cmdClear = nullptr;
     PFN_vkQueueSubmit                                  queueSubmit = nullptr;
     PFN_vkQueuePresentKHR                              queuePresent = nullptr;
     PFN_vkAcquireNextImageKHR                          acquireNext = nullptr;
@@ -160,6 +162,8 @@ struct DevFns {
         DFN(endCmdBuf,      vkEndCommandBuffer);
         DFN(cmdBarrier,     vkCmdPipelineBarrier);
         DFN(cmdBlit,        vkCmdBlitImage);
+        DFN(cmdCopy,        vkCmdCopyImage);
+        DFN(cmdClear,       vkCmdClearColorImage);
         DFN(queueSubmit,    vkQueueSubmit);
         DFN(queuePresent,   vkQueuePresentKHR);
         DFN(acquireNext,    vkAcquireNextImageKHR);
@@ -308,8 +312,12 @@ bool probe_gpu_locked(VkInstance inst, VkPhysicalDevice pd, PFN_vkGetInstancePro
     S.gpuOk = false;
 
     auto getProps   = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(gipa(inst, "vkGetPhysicalDeviceProperties"));
+    auto getFeats1  = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures>(gipa(inst, "vkGetPhysicalDeviceFeatures"));
     auto enumExts   = reinterpret_cast<PFN_vkEnumerateDeviceExtensionProperties>(gipa(inst, "vkEnumerateDeviceExtensionProperties"));
     auto getFeats2  = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(gipa(inst, "vkGetPhysicalDeviceFeatures2"));
+    if (!getFeats2) {
+        getFeats2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(gipa(inst, "vkGetPhysicalDeviceFeatures2KHR"));
+    }
     if (!getProps || !enumExts) {
         S.gpuWhy = why = "Vulkan instance functions missing";
         return false;
@@ -331,9 +339,6 @@ bool probe_gpu_locked(VkInstance inst, VkPhysicalDevice pd, PFN_vkGetInstancePro
         return false;
     }
 
-    bool hasRob2 = hasExt(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
-    VkPhysicalDeviceRobustness2FeaturesEXT rob2{};
-    rob2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT;
     VkPhysicalDeviceVulkan12Features vk12{};
     vk12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
     VkPhysicalDeviceTimelineSemaphoreFeaturesKHR tlExt{};
@@ -343,9 +348,9 @@ bool probe_gpu_locked(VkInstance inst, VkPhysicalDevice pd, PFN_vkGetInstancePro
     VkPhysicalDeviceFeatures2 feats2{};
     feats2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
 
-    bool api12 = props.apiVersion >= VK_API_VERSION_1_2;
+    const uint32_t instApi = ff13_vk_select_api_version(reinterpret_cast<void *>(gipa));
+    const bool api12 = (instApi >= VK_API_VERSION_1_2) && (props.apiVersion >= VK_API_VERSION_1_2);
     void **tail = &feats2.pNext;
-    if (hasRob2) { *tail = &rob2; tail = &rob2.pNext; }
     if (api12) {
         *tail = &vk12;
         tail = &vk12.pNext;
@@ -353,38 +358,51 @@ bool probe_gpu_locked(VkInstance inst, VkPhysicalDevice pd, PFN_vkGetInstancePro
         if (hasExt(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME)) { *tail = &tlExt; tail = &tlExt.pNext; }
         if (hasExt(VK_KHR_VULKAN_MEMORY_MODEL_EXTENSION_NAME)) { *tail = &vmmExt; tail = &vmmExt.pNext; }
     }
-    if (getFeats2) getFeats2(pd, &feats2);
+    if (getFeats2) {
+        getFeats2(pd, &feats2);
+    } else if (getFeats1) {
+        getFeats1(pd, &feats2.features);
+    }
 
-    if (!hasRob2 || !rob2.nullDescriptor) {
-        S.gpuWhy = why = "Driver lacks VK_EXT_robustness2/nullDescriptor (select Turnip driver in Settings > GPU Driver)";
+    if (feats2.features.shaderStorageImageExtendedFormats != VK_TRUE) {
+        S.gpuWhy = why = "Driver lacks shaderStorageImageExtendedFormats";
         return false;
     }
     bool hasTimeline = api12 ? (vk12.timelineSemaphore == VK_TRUE) : (tlExt.timelineSemaphore == VK_TRUE);
     bool hasVmm      = api12 ? (vk12.vulkanMemoryModel == VK_TRUE) : (vmmExt.vulkanMemoryModel == VK_TRUE);
     if (!hasTimeline || !hasVmm) {
-        S.gpuWhy = why = "Driver lacks Vulkan 1.2 timelineSemaphore/vulkanMemoryModel (select Turnip driver)";
+        S.gpuWhy = why = "Driver lacks Vulkan timelineSemaphore/vulkanMemoryModel";
         return false;
     }
 
     S.deviceUuid = (static_cast<uint64_t>(props.vendorID) << 32) | props.deviceID;
     S.gpuOk = true;
-    LSFG_LOGI("GPU ready for LSFG: %s (Vulkan %u.%u.%u, uuid=0x%016llx)",
+    LSFG_LOGI("GPU ready for LSFG: %s (Vulkan %u.%u.%u, instApi=%u.%u, uuid=0x%016llx)",
               props.deviceName,
               VK_API_VERSION_MAJOR(props.apiVersion),
               VK_API_VERSION_MINOR(props.apiVersion),
               VK_API_VERSION_PATCH(props.apiVersion),
+              VK_API_VERSION_MAJOR(instApi),
+              VK_API_VERSION_MINOR(instApi),
               (unsigned long long)S.deviceUuid);
     return true;
 }
 
 bool create_shared_ahb(SharedAhbImage &out, uint32_t w, uint32_t h, VkDevice dev, const DevFns &fn) {
+    constexpr uint64_t kAhbUsageStorage = (1ULL << 24); /* AHARDWAREBUFFER_USAGE_GPU_DATA_BUFFER */
     AHardwareBuffer_Desc desc{};
     desc.width  = w;
     desc.height = h;
     desc.layers = 1;
     desc.format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
-    desc.usage  = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT;
-    if (g_ahb.allocate(&desc, &out.ahb) != 0 || !out.ahb) return false;
+    desc.usage  = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE
+                | AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT
+                | kAhbUsageStorage;
+    if (g_ahb.allocate(&desc, &out.ahb) != 0 || !out.ahb) {
+        out.ahb = nullptr;
+        desc.usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT;
+        if (g_ahb.allocate(&desc, &out.ahb) != 0 || !out.ahb) return false;
+    }
 
     VkAndroidHardwareBufferPropertiesANDROID ahbProps{};
     ahbProps.sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID;
@@ -394,6 +412,8 @@ bool create_shared_ahb(SharedAhbImage &out, uint32_t w, uint32_t h, VkDevice dev
     extImg.sType       = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
     extImg.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
 
+    /* Include VK_IMAGE_USAGE_STORAGE_BIT on DXVK's imported VkImage so Adreno UBWC and
+     * Mali AFBC disable framebuffer-only compression identically to lsfgvk's compute VkImage. */
     VkImageCreateInfo ici{};
     ici.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     ici.pNext         = &extImg;
@@ -404,7 +424,10 @@ bool create_shared_ahb(SharedAhbImage &out, uint32_t w, uint32_t h, VkDevice dev
     ici.arrayLayers   = 1;
     ici.samples       = VK_SAMPLE_COUNT_1_BIT;
     ici.tiling        = VK_IMAGE_TILING_OPTIMAL;
-    ici.usage         = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    ici.usage         = VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+                      | VK_IMAGE_USAGE_TRANSFER_DST_BIT
+                      | VK_IMAGE_USAGE_SAMPLED_BIT
+                      | VK_IMAGE_USAGE_STORAGE_BIT;
     ici.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
     ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
@@ -631,6 +654,89 @@ bool init_chain_locked(const FF13LsfgPresentArgs *args, int mult, int flow, bool
         }
     }
 
+    /* Transition all shared AHB images (inputs[0..1] and outputs[0..genCount-1]) to
+     * VK_IMAGE_LAYOUT_GENERAL, zero-clear them, and release ownership to VK_QUEUE_FAMILY_EXTERNAL
+     * so lsfgvk's very first presentContext() acquires every image symmetrically in GENERAL layout. */
+    {
+        VkQueue queue = reinterpret_cast<VkQueue>(args->queue);
+        S.fn.resetCmdBuf(S.inCmd, 0);
+        VkCommandBufferBeginInfo bi{};
+        bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        if (S.fn.beginCmdBuf(S.inCmd, &bi) != VK_SUCCESS) {
+            why = "Failed to begin LSFG AHB init command buffer";
+            teardown_locked();
+            return false;
+        }
+
+        std::vector<SharedAhbImage *> allAhbs;
+        allAhbs.reserve(2 + genCount);
+        allAhbs.push_back(&S.inputs[0]);
+        allAhbs.push_back(&S.inputs[1]);
+        for (size_t i = 0; i < genCount; ++i) allAhbs.push_back(&S.outputs[i]);
+
+        std::vector<VkImageMemoryBarrier> toDst(allAhbs.size());
+        for (size_t i = 0; i < allAhbs.size(); ++i) {
+            VkImageMemoryBarrier &b = toDst[i];
+            b = {};
+            b.sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            b.srcAccessMask       = 0;
+            b.dstAccessMask       = VK_ACCESS_TRANSFER_WRITE_BIT;
+            b.oldLayout           = VK_IMAGE_LAYOUT_UNDEFINED;
+            b.newLayout           = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            b.image               = allAhbs[i]->image;
+            b.subresourceRange    = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        }
+        S.fn.cmdBarrier(S.inCmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        0, 0, nullptr, 0, nullptr, (uint32_t)toDst.size(), toDst.data());
+
+        if (S.fn.cmdClear) {
+            VkClearColorValue black{};
+            black.float32[3] = 1.0f;
+            VkImageSubresourceRange range{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+            for (SharedAhbImage *img : allAhbs) {
+                S.fn.cmdClear(S.inCmd, img->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
+            }
+        }
+
+        std::vector<VkImageMemoryBarrier> toExt(allAhbs.size());
+        for (size_t i = 0; i < allAhbs.size(); ++i) {
+            VkImageMemoryBarrier &b = toExt[i];
+            b = {};
+            b.sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            b.srcAccessMask       = VK_ACCESS_TRANSFER_WRITE_BIT;
+            b.dstAccessMask       = 0;
+            b.oldLayout           = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            b.newLayout           = VK_IMAGE_LAYOUT_GENERAL;
+            b.srcQueueFamilyIndex = args->queueFamily;
+            b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
+            b.image               = allAhbs[i]->image;
+            b.subresourceRange    = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        }
+        S.fn.cmdBarrier(S.inCmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                        0, 0, nullptr, 0, nullptr, (uint32_t)toExt.size(), toExt.data());
+
+        if (S.fn.endCmdBuf(S.inCmd) != VK_SUCCESS) {
+            why = "Failed to record LSFG AHB init command buffer";
+            teardown_locked();
+            return false;
+        }
+        S.fn.resetFences(dev, 1, &S.inFence);
+        VkSubmitInfo si{};
+        si.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        si.commandBufferCount = 1;
+        si.pCommandBuffers    = &S.inCmd;
+        if (S.fn.queueSubmit(queue, 1, &si, S.inFence) != VK_SUCCESS ||
+            S.fn.waitFences(dev, 1, &S.inFence, VK_TRUE, 2000000000ull) != VK_SUCCESS) {
+            why = "Failed to submit LSFG AHB init barriers";
+            teardown_locked();
+            return false;
+        }
+        for (SharedAhbImage *img : allAhbs) img->initialized = true;
+    }
+
     bool extracted = false;
     size_t hits = 0, translated = 0;
     auto shaderLoader = [&](const std::string &name) -> std::vector<uint8_t> {
@@ -727,15 +833,27 @@ bool blit_swap_to_input(const FF13LsfgPresentArgs *args, SharedAhbImage &dstInpu
                     VK_PIPELINE_STAGE_TRANSFER_BIT,
                     0, 0, nullptr, 0, nullptr, 2, pre);
 
-    VkImageBlit region{};
-    region.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-    region.srcOffsets[1]  = { (int32_t)args->width, (int32_t)args->height, 1 };
-    region.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-    region.dstOffsets[1]  = { (int32_t)S.width, (int32_t)S.height, 1 };
-    S.fn.cmdBlit(S.inCmd,
-                 swapImg, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                 dstInput.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                 1, &region, VK_FILTER_LINEAR);
+    if (S.width == args->width && S.height == args->height &&
+        args->vkFormat == VK_FORMAT_R8G8B8A8_UNORM && S.fn.cmdCopy != nullptr) {
+        VkImageCopy cp{};
+        cp.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+        cp.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+        cp.extent         = { S.width, S.height, 1 };
+        S.fn.cmdCopy(S.inCmd,
+                     swapImg, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                     dstInput.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                     1, &cp);
+    } else {
+        VkImageBlit region{};
+        region.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+        region.srcOffsets[1]  = { (int32_t)args->width, (int32_t)args->height, 1 };
+        region.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+        region.dstOffsets[1]  = { (int32_t)S.width, (int32_t)S.height, 1 };
+        S.fn.cmdBlit(S.inCmd,
+                     swapImg, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                     dstInput.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                     1, &region, VK_FILTER_LINEAR);
+    }
 
     VkImageMemoryBarrier post[2]{};
     post[0].sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -804,6 +922,7 @@ VkResult present_ahb_pipelined(const FF13LsfgPresentArgs *args, SharedAhbImage &
     if (S.fn.beginCmdBuf(sl.cmd, &bi) != VK_SUCCESS) return VK_ERROR_DEVICE_LOST;
 
     bool fsrRecorded = false;
+    bool alreadyAcquired = false;
     if (useFsr && srcAhb.view != VK_NULL_HANDLE) {
         VkImageMemoryBarrier preAhb{};
         preAhb.sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -817,6 +936,7 @@ VkResult present_ahb_pipelined(const FF13LsfgPresentArgs *args, SharedAhbImage &
         preAhb.subresourceRange    = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
         S.fn.cmdBarrier(sl.cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                         0, 0, nullptr, 0, nullptr, 1, &preAhb);
+        alreadyAcquired = true;
 
         fsrRecorded = ff13fsr::record_upscale_to_swap(args, sl.cmd, srcAhb.view, S.width, S.height, swapIdx);
         if (fsrRecorded) {
@@ -833,7 +953,7 @@ VkResult present_ahb_pipelined(const FF13LsfgPresentArgs *args, SharedAhbImage &
             S.fn.cmdBarrier(sl.cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
                             0, 0, nullptr, 0, nullptr, 1, &postAhb);
         } else {
-            /* Revert AHB back so linear blit path can run cleanly below */
+            /* Revert AHB layout locally without re-acquiring from VK_QUEUE_FAMILY_EXTERNAL. */
             VkImageMemoryBarrier fix{};
             fix.sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
             fix.srcAccessMask       = 0;
@@ -856,8 +976,8 @@ VkResult present_ahb_pipelined(const FF13LsfgPresentArgs *args, SharedAhbImage &
         pre[0].dstAccessMask       = VK_ACCESS_TRANSFER_READ_BIT;
         pre[0].oldLayout           = VK_IMAGE_LAYOUT_GENERAL;
         pre[0].newLayout           = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        pre[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
-        pre[0].dstQueueFamilyIndex = args->queueFamily;
+        pre[0].srcQueueFamilyIndex = alreadyAcquired ? VK_QUEUE_FAMILY_IGNORED : VK_QUEUE_FAMILY_EXTERNAL;
+        pre[0].dstQueueFamilyIndex = alreadyAcquired ? VK_QUEUE_FAMILY_IGNORED : args->queueFamily;
         pre[0].image               = srcAhb.image;
         pre[0].subresourceRange    = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
 
@@ -871,18 +991,32 @@ VkResult present_ahb_pipelined(const FF13LsfgPresentArgs *args, SharedAhbImage &
         pre[1].image               = swapImg;
         pre[1].subresourceRange    = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
 
-        S.fn.cmdBarrier(sl.cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+        S.fn.cmdBarrier(sl.cmd,
+                        alreadyAcquired ? VK_PIPELINE_STAGE_TRANSFER_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT,
                         0, 0, nullptr, 0, nullptr, 2, pre);
 
-        VkImageBlit region{};
-        region.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-        region.srcOffsets[1]  = { (int32_t)S.width, (int32_t)S.height, 1 };
-        region.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-        region.dstOffsets[1]  = { (int32_t)args->width, (int32_t)args->height, 1 };
-        S.fn.cmdBlit(sl.cmd,
-                     srcAhb.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                     swapImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                     1, &region, VK_FILTER_LINEAR);
+        if (S.width == args->width && S.height == args->height &&
+            args->vkFormat == VK_FORMAT_R8G8B8A8_UNORM && S.fn.cmdCopy != nullptr) {
+            VkImageCopy cp{};
+            cp.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+            cp.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+            cp.extent         = { S.width, S.height, 1 };
+            S.fn.cmdCopy(sl.cmd,
+                         srcAhb.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                         swapImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                         1, &cp);
+        } else {
+            VkImageBlit region{};
+            region.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+            region.srcOffsets[1]  = { (int32_t)S.width, (int32_t)S.height, 1 };
+            region.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+            region.dstOffsets[1]  = { (int32_t)args->width, (int32_t)args->height, 1 };
+            S.fn.cmdBlit(sl.cmd,
+                         srcAhb.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                         swapImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                         1, &region, VK_FILTER_LINEAR);
+        }
 
         VkImageMemoryBarrier post[2]{};
         post[0].sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -1018,6 +1152,10 @@ int ff13_lsfg_present(const FF13LsfgPresentArgs *args) {
     if (!args || args->width < 64 || args->height < 64) return 0;
 
     int mult = g_mult.load(std::memory_order_relaxed);
+    if ((args->swapImageUsage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) == 0) {
+        if (mult > 1) set_status("Unavailable: Swapchain lacks TRANSFER_SRC");
+        return 0;
+    }
     if (mult <= 1) {
         if (S.active) {
             std::lock_guard<std::mutex> lk(S.mtx);
@@ -1122,92 +1260,50 @@ int ff13_lsfg_present(const FF13LsfgPresentArgs *args) {
     int64_t tAfterCompute = now_monotonic_ns();
     int64_t computeNs = std::max<int64_t>(0, tAfterCompute - tStart);
 
-    // First frame warm-up: present the real swapchain image directly
+    const bool useFsr = (ff13_fsr_get_mode() > 0);
+
+    // First frame warm-up (initial boot or post-FMV resume): feature pyramid for frame 0 is now
+    // populated in lockstep with S.flip == Context::frameIdx % 2; present curInput cleanly via the
+    // unified pipeline so frame 1+ interpolates between two real consecutive frames.
     if (S.frameNo == 0) {
-        S.frameNo++;
+        CmdSlot &sl = acquire_ring_slot();
+        VkResult pr = present_ahb_pipelined(args, curInput, args->curImageIndex, VK_NULL_HANDLE, sl, useFsr);
+        S.frameNo = 1;
         S.flip ^= 1u;
-        VkQueue queue = reinterpret_cast<VkQueue>(args->queue);
-        VkSwapchainKHR sc = reinterpret_cast<VkSwapchainKHR>(args->swapchain);
-        uint32_t idx = args->curImageIndex;
-        VkPresentInfoKHR pi{};
-        pi.sType          = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-        pi.swapchainCount = 1;
-        pi.pSwapchains    = &sc;
-        pi.pImageIndices  = &idx;
-        VkResult pr = S.fn.queuePresent(queue, &pi);
         return (pr == VK_SUCCESS || pr == VK_SUBOPTIMAL_KHR) ? 1 : -1;
     }
 
     const size_t totalOutputs = S.genCount + 1;
-    const bool useFsr = (ff13_fsr_get_mode() > 0);
-    /* Zero-blit native pass-through: when FSR is Off and swapchain has >= 3 images,
-     * keep args->curImageIndex untouched for the final real frame (saves 1 full 1080p blit
-     * and preserves 100% native sharpness). */
-    const bool directNativePass = (!useFsr && args->swapImageCount >= 3u);
-
     double availNs = std::max(4e6, S.smoothIntervalNs - (double)computeNs * 0.5);
     const int64_t spacingNs = std::clamp<int64_t>((int64_t)(availNs / (double)totalOutputs), 2000000ll, 16000000ll);
     int64_t nextSlotNs = tAfterCompute;
     VkSwapchainKHR sc = reinterpret_cast<VkSwapchainKHR>(args->swapchain);
-    VkQueue queue = reinterpret_cast<VkQueue>(args->queue);
 
-    if (directNativePass) {
-        // Present generated frames on freshly acquired swapchain images first
-        for (size_t k = 0; k < S.genCount; ++k) {
-            if (k > 0) {
-                nextSlotNs += spacingNs;
-                sleep_until_ns(nextSlotNs);
-            }
-            CmdSlot &sl = acquire_ring_slot();
-            uint32_t genIdx = 0;
-            VkResult ar = S.fn.acquireNext(S.dxvkDev, sc, UINT64_MAX, sl.acqSem, VK_NULL_HANDLE, &genIdx);
+    /* Unified single-image-at-a-time presentation loop:
+     * k == 0 uses and immediately presents args->curImageIndex so we NEVER hold two swapchain
+     * images acquired simultaneously (avoiding minImageCount=3 BufferQueue stalls/glitches on
+     * Android SurfaceFlinger) and keeping color-space/FSR filtering identical across all frames. */
+    for (size_t k = 0; k < totalOutputs; ++k) {
+        SharedAhbImage &src = (k < S.genCount) ? S.outputs[k] : curInput;
+        CmdSlot &sl = acquire_ring_slot();
+        uint32_t targetIdx = args->curImageIndex;
+        VkSemaphore waitAcq = VK_NULL_HANDLE;
+
+        if (k > 0) {
+            nextSlotNs += spacingNs;
+            sleep_until_ns(nextSlotNs);
+            VkResult ar = S.fn.acquireNext(S.dxvkDev, sc, UINT64_MAX, sl.acqSem, VK_NULL_HANDLE, &targetIdx);
             if (ar != VK_SUCCESS && ar != VK_SUBOPTIMAL_KHR) {
                 S.flip ^= 1u;
                 return -1;
             }
-            VkResult pr = present_ahb_pipelined(args, S.outputs[k], genIdx, sl.acqSem, sl, false);
-            if (pr != VK_SUCCESS && pr != VK_SUBOPTIMAL_KHR) {
-                S.flip ^= 1u;
-                return -1;
-            }
+            waitAcq = sl.acqSem;
         }
-        // Present untouched real native frame directly with ZERO blit
-        nextSlotNs += spacingNs;
-        sleep_until_ns(nextSlotNs);
-        uint32_t nativeIdx = args->curImageIndex;
-        VkPresentInfoKHR pi{};
-        pi.sType          = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-        pi.swapchainCount = 1;
-        pi.pSwapchains    = &sc;
-        pi.pImageIndices  = &nativeIdx;
-        VkResult pr = S.fn.queuePresent(queue, &pi);
+
+        VkResult pr = present_ahb_pipelined(args, src, targetIdx, waitAcq, sl, useFsr);
         if (pr != VK_SUCCESS && pr != VK_SUBOPTIMAL_KHR) {
             S.flip ^= 1u;
             return -1;
-        }
-    } else {
-        for (size_t k = 0; k < totalOutputs; ++k) {
-            SharedAhbImage &src = (k < S.genCount) ? S.outputs[k] : curInput;
-            CmdSlot &sl = acquire_ring_slot();
-            uint32_t targetIdx = args->curImageIndex;
-            VkSemaphore waitAcq = VK_NULL_HANDLE;
-
-            if (k > 0) {
-                nextSlotNs += spacingNs;
-                sleep_until_ns(nextSlotNs);
-                VkResult ar = S.fn.acquireNext(S.dxvkDev, sc, UINT64_MAX, sl.acqSem, VK_NULL_HANDLE, &targetIdx);
-                if (ar != VK_SUCCESS && ar != VK_SUBOPTIMAL_KHR) {
-                    S.flip ^= 1u;
-                    return -1;
-                }
-                waitAcq = sl.acqSem;
-            }
-
-            VkResult pr = present_ahb_pipelined(args, src, targetIdx, waitAcq, sl, useFsr);
-            if (pr != VK_SUCCESS && pr != VK_SUBOPTIMAL_KHR) {
-                S.flip ^= 1u;
-                return -1;
-            }
         }
     }
 
