@@ -21,6 +21,15 @@ public final class AppSettings {
     public static final int TOUCH_MODE_ALWAYS = 1;
     public static final int TOUCH_MODE_HIDDEN = 2;
 
+    public static final int FSR_OFF        = 0;
+    public static final int FSR_RCAS       = 1;
+    public static final int FSR_EASU_RCAS  = 2;
+    public static final String[] FSR_LABELS = new String[] {
+        "Off (Linear Blit)",
+        "FSR 1.0 RCAS (Fast Sharpen)",
+        "FSR 1.0 EASU + RCAS (Edge Upscale)",
+    };
+
     public static final int[][] RES_PRESETS = new int[][] {
         { 640,  360 },
         { 854,  480 },
@@ -99,6 +108,12 @@ public final class AppSettings {
     public boolean showFps() { return prefs.getBoolean("show_fps", true); }
     public void setShowFps(boolean v) { prefs.edit().putBoolean("show_fps", v).commit(); }
 
+    public int fsrMode() { return prefs.getInt("fsr_mode", FSR_OFF); }
+    public void setFsrMode(int m) { prefs.edit().putInt("fsr_mode", Math.max(0, Math.min(2, m))).commit(); }
+
+    public int fsrSharpness() { return prefs.getInt("fsr_sharpness", 75); }
+    public void setFsrSharpness(int pct) { prefs.edit().putInt("fsr_sharpness", Math.max(0, Math.min(100, pct))).commit(); }
+
     // ---- DXVK Tweaks ----
     public int dxvkMaxLatency() { return prefs.getInt("dxvk_max_latency", 2); }
     public void setDxvkMaxLatency(int v) { prefs.edit().putInt("dxvk_max_latency", Math.max(1, Math.min(4, v))).commit(); }
@@ -114,6 +129,12 @@ public final class AppSettings {
 
     public boolean dxvkFloatEmu() { return prefs.getBoolean("dxvk_float_emu", false); }
     public void setDxvkFloatEmu(boolean v) { prefs.edit().putBoolean("dxvk_float_emu", v).commit(); }
+
+    public boolean dxvkTbdrOpt() { return prefs.getBoolean("dxvk_tbdr_opt", true); }
+    public void setDxvkTbdrOpt(boolean v) { prefs.edit().putBoolean("dxvk_tbdr_opt", v).commit(); }
+
+    public boolean thermalControl() { return prefs.getBoolean("thermal_control", true); }
+    public void setThermalControl(boolean v) { prefs.edit().putBoolean("thermal_control", v).commit(); }
 
     // ---- Custom GPU Driver ----
     public String gpuDriverId() { return prefs.getString("gpu_driver_id", ""); }
@@ -131,6 +152,9 @@ public final class AppSettings {
 
     public boolean lsfgPerfMode() { return prefs.getBoolean("lsfg_perf_mode", true); }
     public void setLsfgPerfMode(boolean v) { prefs.edit().putBoolean("lsfg_perf_mode", v).commit(); }
+
+    public boolean lsfgBypassFmv() { return prefs.getBoolean("lsfg_bypass_fmv", true); }
+    public void setLsfgBypassFmv(boolean v) { prefs.edit().putBoolean("lsfg_bypass_fmv", v).commit(); }
 
     // ---- Audio ----
     public int masterVolume() { return prefs.getInt("audio_volume", 100); }
@@ -206,11 +230,16 @@ public final class AppSettings {
             Os.setenv("FF13_DXVK_COMPILER_THREADS", String.valueOf(dxvkCompilerThreads()), true);
             Os.setenv("FF13_DXVK_LENIENT_CLEAR", dxvkLenientClear() ? "1" : "0", true);
             Os.setenv("FF13_DXVK_FLOAT_EMU", dxvkFloatEmu() ? "1" : "0", true);
+            Os.setenv("FF13_DXVK_TBDR", dxvkTbdrOpt() ? "1" : "0", true);
+            Os.setenv("FF13_THERMAL_CTRL", thermalControl() ? "1" : "0", true);
+            Os.setenv("FF13_FSR_MODE", String.valueOf(fsrMode()), true);
+            Os.setenv("FF13_FSR_SHARPNESS", String.valueOf(fsrSharpness()), true);
 
             String dll = resolveLsfgDll(ctx);
             Os.setenv("FF13_LSFG_MULT", String.valueOf(lsfgMultiplier()), true);
             Os.setenv("FF13_LSFG_FLOW", String.valueOf(lsfgFlowScale()), true);
             Os.setenv("FF13_LSFG_PERF", lsfgPerfMode() ? "1" : "0", true);
+            Os.setenv("FF13_LSFG_BYPASS_FMV", lsfgBypassFmv() ? "1" : "0", true);
             Os.setenv("FF13_LSFG_DLL", dll, true);
         } catch (Exception e) {
             Log.w(TAG, "Failed to apply process env vars: " + e.getMessage());

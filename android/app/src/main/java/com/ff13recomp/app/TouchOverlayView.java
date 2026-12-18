@@ -131,6 +131,8 @@ public class TouchOverlayView extends View {
     private float lsfgOutFps = 0f;
     private String gpuTag = "";
     private String lsfgStatus = "";
+    private float deviceTempC = 0f;
+    private int   thermalLevel = 0;
 
     // Top HUD rects
     private final RectF fpsRect = new RectF();
@@ -211,6 +213,16 @@ public class TouchOverlayView extends View {
 
     public void setListener(Listener l) {
         this.listener = l;
+    }
+
+    public void setThermalInfo(float tempC, int level) {
+        this.deviceTempC = tempC;
+        this.thermalLevel = level;
+    }
+
+    public void clearTouchState() {
+        clearAllPointers();
+        invalidate();
     }
 
     public void reloadFromSettings() {
@@ -457,8 +469,8 @@ public class TouchOverlayView extends View {
         }
         float pad = u * 0.018f;
         float pillH = u * 0.072f;
-        fpsRect.set(pad, pad, pad + u * 0.36f, pad + pillH);
-        lsfgRect.set(fpsRect.right + pad * 0.45f, pad, fpsRect.right + pad * 0.45f + u * 0.24f, pad + pillH);
+        fpsRect.set(pad, pad, pad + u * 0.40f, pad + pillH);
+        lsfgRect.set(fpsRect.right + pad * 0.45f, pad, fpsRect.right + pad * 0.45f + u * 0.25f, pad + pillH);
         float menuW = u * 0.095f;
         float padW = u * 0.135f;
         menuBtnRect.set(w - pad - menuW, pad, w - pad, pad + pillH);
@@ -755,18 +767,35 @@ public class TouchOverlayView extends View {
             canvas.drawText(line1, fpsRect.left + h * 0.016f, fpsRect.top + h * 0.036f, fpsTextPaint);
 
             String tag = gpuTag.isEmpty() ? "Vulkan" : gpuTag;
-            if (tag.length() > 22) tag = tag.substring(0, 22);
+            if (tag.length() > 14) tag = tag.substring(0, 14);
+            int fsrM = settings.fsrMode();
+            if (fsrM == AppSettings.FSR_RCAS) tag += " · RCAS";
+            else if (fsrM == AppSettings.FSR_EASU_RCAS) tag += " · FSR";
+            if (deviceTempC >= 15.0f) {
+                tag += String.format(Locale.US, " · %.0f\u00B0C", deviceTempC);
+                if (thermalLevel >= 2) tag += "!";
+            }
+            subTextPaint.setColor(thermalLevel >= 2 ? 0xFFFF8866 : (thermalLevel == 1 ? 0xFFF0D060 : 0xFFC0D4EE));
             canvas.drawText(tag, fpsRect.left + h * 0.016f, fpsRect.bottom - h * 0.011f, subTextPaint);
+            subTextPaint.setColor(0xFFC0D4EE);
 
             boolean lsfgActive = lsfgStatus != null && lsfgStatus.startsWith("Active");
-            if (lsfgActive) {
+            boolean lsfgFmv = lsfgStatus != null && lsfgStatus.startsWith("Paused (FMV");
+            if (lsfgActive || lsfgFmv) {
                 canvas.drawRoundRect(lsfgRect, corner, corner, lsfgBgPaint);
-                String lsfgLine = (lsfgOutFps > 1f)
-                    ? String.format(Locale.US, "| LSFG %.0f", lsfgOutFps)
-                    : "| LSFG ON";
-                canvas.drawText(lsfgLine, lsfgRect.left + h * 0.014f, lsfgRect.top + h * 0.036f, lsfgTextPaint);
-                String modeTag = lsfgStatus.replace("Active ", "").replace("(", "").replace(")", "");
-                canvas.drawText(modeTag, lsfgRect.left + h * 0.014f, lsfgRect.bottom - h * 0.011f, subTextPaint);
+                if (lsfgFmv) {
+                    lsfgTextPaint.setColor(0xFF90D8FF);
+                    canvas.drawText("| LSFG FMV", lsfgRect.left + h * 0.014f, lsfgRect.top + h * 0.036f, lsfgTextPaint);
+                    canvas.drawText("FMV bypassed", lsfgRect.left + h * 0.014f, lsfgRect.bottom - h * 0.011f, subTextPaint);
+                } else {
+                    lsfgTextPaint.setColor(0xFF40E8FF);
+                    String lsfgLine = (lsfgOutFps > 1f)
+                        ? String.format(Locale.US, "| LSFG %.0f", lsfgOutFps)
+                        : "| LSFG ON";
+                    canvas.drawText(lsfgLine, lsfgRect.left + h * 0.014f, lsfgRect.top + h * 0.036f, lsfgTextPaint);
+                    String modeTag = lsfgStatus.replace("Active ", "").replace("(", "").replace(")", "");
+                    canvas.drawText(modeTag, lsfgRect.left + h * 0.014f, lsfgRect.bottom - h * 0.011f, subTextPaint);
+                }
             }
         }
 

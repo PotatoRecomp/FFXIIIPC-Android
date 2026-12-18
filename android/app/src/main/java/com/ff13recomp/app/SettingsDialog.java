@@ -65,7 +65,7 @@ public final class SettingsDialog {
         // Header bar
         LinearLayout header = new LinearLayout(act);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = text(act, inGame ? "FF13 Quick Menu & Settings" : "FF13 Settings (M6)", 17, 0xFFFFFFFF, true);
+        TextView title = text(act, inGame ? "FF13 Quick Menu & Settings" : "FF13 Settings (M7)", 17, 0xFFFFFFFF, true);
         header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         outer.addView(header);
 
@@ -200,6 +200,16 @@ public final class SettingsDialog {
             s.setShowFps(checked);
             if (cb != null) cb.onSettingsChanged();
         });
+
+        addSpinnerRow(act, body, "AMD FSR 1.0 Upscaling (live)", AppSettings.FSR_LABELS, s.fsrMode(), idx -> {
+            s.setFsrMode(idx);
+            if (cb != null) cb.onSettingsChanged();
+        });
+
+        addSliderRow(act, body, "FSR Sharpness (live)", 0, 100, 5, s.fsrSharpness(), "%", val -> {
+            s.setFsrSharpness(val);
+            if (cb != null) cb.onSettingsChanged();
+        });
     }
 
     // ---- Tab 2: Custom Vulkan GPU Driver ----
@@ -331,6 +341,11 @@ public final class SettingsDialog {
             if (cb != null) cb.onSettingsChanged();
         });
 
+        addCheckRow(act, body, "Auto-Bypass LSFG during 60 FPS FMVs (live)", s.lsfgBypassFmv(), checked -> {
+            s.setLsfgBypassFmv(checked);
+            if (cb != null) cb.onSettingsChanged();
+        });
+
         String resolved = s.resolveLsfgDll(act);
         StringBuilder status = new StringBuilder();
         status.append("Lossless.dll: ").append(resolved.isEmpty() ? "NOT FOUND (import or place in /sdcard/Download/Lossless.dll)" : resolved);
@@ -422,6 +437,16 @@ public final class SettingsDialog {
 
         addCheckRow(act, body, "Lenient Clear (faster mobile tile clears)", s.dxvkLenientClear(), checked -> {
             s.setDxvkLenientClear(checked);
+            if (cb != null) cb.onSettingsChanged();
+        });
+
+        addCheckRow(act, body, "TBDR Mobile Render-Pass Opt (STORE_OP_NONE, restart)", s.dxvkTbdrOpt(), checked -> {
+            s.setDxvkTbdrOpt(checked);
+            if (cb != null) cb.onSettingsChanged();
+        });
+
+        addCheckRow(act, body, "Thermal Control & ADPF Adaptive Backoff (live)", s.thermalControl(), checked -> {
+            s.setThermalControl(checked);
             if (cb != null) cb.onSettingsChanged();
         });
 
