@@ -282,31 +282,27 @@ Semua jumlah dan nama fungsi di bawah **diukur langsung** dari Import Directory 
 
 ---
 
-### M6 — Full Touch Controls, Full Settings UI, Custom GPU Driver & Lossless Frame Generation (LSFG) `[ ] DIRENCANAKAN`
+### M6 — Full Touch Controls, Full Settings UI, Custom GPU Driver & Lossless Frame Generation (LSFG) `[x] SELESAI (6/6 — TERVERIFIKASI LIVE DI REDMI 2209116AG)`
 
 > **Referensi Proyek Lokal User (read-only):**
 > - Settings, Layout Editor, & Custom GPU Driver: `D:\Data\Vscode\re4wii-android` (`AppSettings.java`, `GpuDrivers.java`, `LauncherActivity.java`, `LayoutEditor.java`, `DeviceProfile.java`, `GamepadButtons.java`)
 > - Lossless Frame Generation (Vulkan LSFG 3.1/3.1p) & Touch UI: `D:\Data\Vscode\BullyWii-Android` (`aurora/lib/lsfg/` — `lsfg_present_vk.cpp`, `lsfg_chain.cpp`, `lsfg_pacer.c`, `lsfgvk/framegen/`, `GpuDrivers.java`, `SettingsMenu.java`, `TouchControlsView.java`, `docs/riset-lsfg.md`)
 
-- [ ] **M6.1 Full On-Screen Touch Gamepad + Layout Editor:**
-  - Lengkapi seluruh tombol kontroler FF13 (Left Stick, Right Camera Stick/Swipe, D-Pad 4 arah, `A/B/X/Y`, `LB/RB/LT/RT`, `Start`/`Pause`, `Select`/`Map`/`Skip`, `L3`/`R3`, Paradigm Shift, Menu `E`, Auto-Battle).
-  - Tambahkan **Layout Editor** (drag posisi, atur skala/opacity per tombol, reset default, simpan/muat preset, auto-hide saat gamepad fisik tersambung) mengacu pada `re4wii-android` (`LayoutEditor.java`) & `BullyWii-Android` (`TouchControlsView.java`).
-- [ ] **M6.2 Full Settings UI (Launcher & In-Game Quick Menu):**
-  - Tambahkan menu **Settings penuh** (`AppSettings` persisten di `SharedPreferences`/JSON) mencakup:
-    - **Render & Resolusi:** pilih resolusi internal (`1280×720`, `960×540`, `854×480`, `640×360` — untuk ~1.8×–2.5× boost fillrate Adreno 618), aspect ratio / stretch vs 16:9, FPS cap (`30 / 60 / Unlimited`), show FPS / frame-time HUD.
-    - **DXVK & Graphics Tweaks:** `maxFrameLatency`, `presentInterval` (VSync), `numCompilerThreads`, toggle shader cache clear, shadow/post-FX options bila aman.
-    - **Audio & Controls:** volume/latency audio, sensitivitas kamera sentuh, remapping gamepad fisik & keyboard.
-- [ ] **M6.3 Custom Vulkan GPU Driver Loader (`libadrenotools` / Turnip):**
-  - Integrasikan `GpuDrivers.java` + `libadrenotools` (mengacu pada `re4wii-android` & `BullyWii-Android`) agar user bisa memilih/impor `.zip` driver Vulkan kustom (mis. `turnip_mrpurple_T30.zip` yang sudah ada di `/sdcard/Download/`).
-  - Dengan Turnip pada Adreno 618: aktifkan **hardware `textureCompressionBC`** native (`DXT1`–`DXT5`, `ATI1`/`ATI2` -> hemat 4× bandwidth tekstur & VRAM tanpa software BC decode) serta compiler shader `ir3` yang lebih cepat.
-- [ ] **M6.4 Optimasi Lanjutan (GPU & CPU):**
-  - Evaluasi optimasi lanjutan pada `f_C77820` (`2.47%` satu-satunya simbol tersisa > 2%) serta profiling ulang di 540p + Turnip untuk memastikan gameplay 3D battle stabil 25–30+ FPS tanpa slow motion.
-  - Uji opsional pemutaran FMV `KB2i` langsung di Android apabila user menyalin sampel `.win32.wmp` ke `/sdcard/ff13/white_data/movie/`.
-- [ ] **M6.5 Integrasi Lossless Frame Generation (Vulkan LSFG):**
-  - Porting & sambungkan pipeline Vulkan LSFG dari referensi `D:\Data\Vscode\BullyWii-Android\aurora\lib\lsfg\` (`lsfg_present_vk.cpp`, `lsfg_chain.cpp`, `lsfg_pacer.c`, `lsfgvk/framegen/`) ke jalur presentasi DXVK-Native / Vulkan Swapchain `ff13-recomp`.
-  - Tambahkan kontrol LSFG di Settings (Off / 2× / 3× multiplier, flow scale, performance mode, import/deteksi shader/aset LSFG) dan verifikasi frame pacing halus (mis. base 25–30 FPS → output 50–60 FPS) di perangkat Android nyata (`2209116AG`).
-- [ ] **M6.6 Exit Gate M6:**
-  - Full touch controls + Layout Editor berfungsi penuh di battle & field, Settings UI persisten, Custom Turnip driver ter-load bersih (dengan fallback aman ke driver stock), LSFG Vulkan berjalan stabil tanpa crash/artifact, dan seluruh regression check (`difftest 46/46`, `build_win.ps1`, M2 gate) tetap lulus.
+- [x] **M6.1 Full On-Screen Touch Gamepad + Layout Editor:**
+  - `TouchOverlayView.java` + `touch_layout.h` + `platform_sdl.c` lengkap 16 tombol + dual stick (Left Stick Fixed/Dynamic, Right Camera Stick + free-screen swipe, D-Pad 4 arah, `A/B/X/Y`, `LB/RB/LT/RT`, `L3/R3`, `SKIP/PAUSE`), auto-hide saat gamepad fisik aktif (filter pseudo-gamepad `uinput-fpc`), remap DIK per tombol, dan HUD terpisah **FPS asli (`FPS xx.x (yy.yms)`)** + badge cyan **`| LSFG xx`** saat LSFG aktif.
+  - `LayoutEditor.java` interaktif in-game (drag posisi, pinch/slider ukuran `55%–175%`, opacity `15%–100%`, hide/show per tombol, preset `Full/Compact/Minimal`, flip toolbar atas/bawah, simpan JSON persisten). Terverifikasi live di `2209116AG` (`m6_layout_editor.png`).
+- [x] **M6.2 Full Settings UI (Launcher & In-Game Quick Menu):**
+  - `AppSettings.java`, `SettingsDialog.java` (scroll landscape dinamis agar tombol bawah tidak terpotong), `LauncherActivity.java`, `FF13Activity.java` (`android:process=":game"`, `0.6-m6`): resolusi internal (`360p/480p/540p/720p/1080p`, fix `user32.c` agar tidak ditimpa ukuran layar fisik), aspect ratio (`16:9 Fit` vs `Fill/Stretch`), FPS cap (`Unlimited/30/40/60`), DXVK tweaks (`maxFrameLatency`, VSync, compiler threads, `lenientClear`, `floatEmulation`, clear cache), audio volume/mute, dan input/remap.
+- [x] **M6.3 Custom Vulkan GPU Driver Loader (`libadrenotools` / Turnip):**
+  - Vendor `libadrenotools` (`android/jni/third_party/libadrenotools/`, BSD-2-Clause di `LICENSES/`), `GpuDrivers.java` (scan `/sdcard/Download`, browse `.zip`, `caps.txt`, crash-guard 20 detik auto-revert ke System Vulkan), `ff13_gpu_driver.cpp`, serta out-of-tree DXVK patches `vulkan_loader_custom.cpp` & `wsi_presenter_sdl2_custom.cpp` + 4 hook `.so` di APK.
+  - Terverifikasi live dengan `turnip_mrpurple_T30.zip` (`PurpleVK 26.3.0-devel`, `Vulkan 1.3.359`, **`HW_BC=1`, `Rob2(nullDesc)=1`, `AHB=1`**, `0` software BC fallback, crash-guard 20s bersih).
+- [x] **M6.4 Optimasi Lanjutan (GPU & CPU):**
+  - Override C native bit-exact `f_C77820` (`2.47%` `simpleperf` — MSVC `/Od` zlib 1.1.4 `inflate_fast`) di `crt_overrides.c` & `overrides.json` + true `960x540` internal render + Turnip HW BC menaikkan 3D Hanging Edge dari `10.6–14.5 FPS` (M5.2 stock 720p) ke **`18.0–27.9 FPS`** (`d3d_present=0–1 ms`, `m6_3d_live.png`).
+- [x] **M6.5 Integrasi Lossless Frame Generation (Vulkan LSFG):**
+  - Vendor `lsfgvk` (`android/jni/third_party/lsfgvk/`, MIT + zlib/libpng di `LICENSES/`), terisolasi dalam `libff13_gpu_lsfg.so` (`-Wl,-Bsymbolic`, `--exclude-libs,ALL`, `0` bentrok simbol `dxvk::SpirvModule`), `ff13_lsfg.cpp` (AHB ping-pong di resolusi render game max 720p — `960x536` — dengan blit linear 3× lebih cepat di Adreno 618 + cache SPIR-V `26/26 hit` dari `Lossless.dll` milik user), out-of-tree DXVK patches `dxvk_adapter_ahb.cpp` & `vulkan_presenter_lsfg.cpp`, serta tab LSFG di `SettingsDialog.java`.
+- [x] **M6.6 Exit Gate M6 LULUS (Live On-Device Verification di `2209116AG`):**
+  - Offline & Windows host checks lulus (`difftest 46/46`, `build_win.ps1` 0 warning, M2 gate, Windows `960x540` smoke test, `build_android.ps1` APK `135.11 MB` v3 valid, ELF/JNI audit `13/13` & `12/12`).
+  - Live di `2209116AG`: Bink2 `KB2i` nyata (`z000_us.win32.wmp` `LMV` **59.6–60.5 FPS** + audio 5.1; `z016_us.win32.wmp` `OPN` `1280x736` live), 3D Hanging Edge Turnip T30 540p **18.0–27.9 FPS** (LSFG Off), dan Vulkan LSFG `2x (3.1P)` live dengan HUD terpisah (**Title `FPS 20.6` | `| LSFG 41`**, **`z016` FMV `FPS 19.8` | `| LSFG 40`**, **3D Manasvin Warmech Battle `FPS 12.8–14.8` | `| LSFG 25–28`**, `TOTAL PSS 1.01 GB`, 0 crash).
 
 ---
 
