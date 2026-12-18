@@ -83,6 +83,15 @@ int SDL_main(int argc, char *argv[]) {
 
     mkdir(game_dir, 0755);
     mkdir(save_dir, 0755);
+    {
+        char sq_dir[1024], ff_dir[1024], slot_dir[1024];
+        snprintf(sq_dir,   sizeof(sq_dir),   "%s/SquareEnix", save_dir);
+        snprintf(ff_dir,   sizeof(ff_dir),   "%s/SquareEnix/FinalFantasyXIII", save_dir);
+        snprintf(slot_dir, sizeof(slot_dir), "%s/SquareEnix/FinalFantasyXIII/save", save_dir);
+        mkdir(sq_dir, 0755);
+        mkdir(ff_dir, 0755);
+        mkdir(slot_dir, 0755);
+    }
     mkdir(cache_dir, 0755);
     mkdir(dxvk_cache_dir, 0755);
     mkdir(lsfg_cache, 0755);
@@ -112,10 +121,11 @@ int SDL_main(int argc, char *argv[]) {
     rt_k32_set_thermal_level(0, env_int("FF13_THERMAL_CTRL", 1, 0, 1));
     rt_gfx_init_from_env();
 
-    /* Persist DXVK Vulkan pipeline state cache under <game_root>/cache/dxvk. */
+    /* Persist DXVK Vulkan pipeline state cache under <game_root>/Cache/Dxvk and logs under <game_root>/Logs. */
     setenv("DXVK_STATE_CACHE_PATH", dxvk_cache_dir, 1);
+    setenv("DXVK_LOG_PATH", log_dir, 1);
 
-    /* Write DXVK config from current UI settings (unless user placed config/dxvk_override.conf). */
+    /* Write DXVK config from current UI settings (unless user placed Config/dxvk_override.conf). */
     char dxvk_override[1024];
     snprintf(dxvk_override, sizeof(dxvk_override), "%s/dxvk_override.conf", config_dir);
     char dxvk_cfg[1024];
@@ -123,6 +133,19 @@ int SDL_main(int argc, char *argv[]) {
     struct stat st_ov;
     if (stat(dxvk_override, &st_ov) == 0) {
         setenv("DXVK_CONFIG_FILE", dxvk_override, 1);
+        FILE *ovf = fopen(dxvk_override, "rb");
+        if (ovf) {
+            char ovbuf[2048];
+            size_t n = fread(ovbuf, 1, sizeof(ovbuf) - 1u, ovf);
+            ovbuf[n] = '\0';
+            fclose(ovf);
+            if (strstr(ovbuf, "shaderModel") != NULL) {
+                rt_log("[config] WARNING: %s overrides d3d9.shaderModel (forcing shaderModel=2 breaks FF13 SM3.0 character vertex skinning; delete dxvk_override.conf to restore clean rendering)",
+                       dxvk_override);
+            } else {
+                rt_log("[config] Using user DXVK override file: %s", dxvk_override);
+            }
+        }
     } else {
         int max_lat   = env_int("FF13_DXVK_MAX_LATENCY", 2, 1, 4);
         int vsync     = env_int("FF13_DXVK_VSYNC", 0, 0, 1);

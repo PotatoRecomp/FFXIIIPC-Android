@@ -289,8 +289,23 @@ public final class FF13Log {
 
                 addFileToZip(zos, masterLogFile(logDir), "Logs/ff13.log");
                 addFileToZip(zos, new File(logDir, "last_crash_tombstone.pb"), "Logs/last_crash_tombstone.pb");
+                // Include any DXVK Vulkan diagnostic logs (e.g. *_d3d9.log) written to Logs/
+                if (logDir != null && logDir.isDirectory()) {
+                    File[] extras = logDir.listFiles();
+                    if (extras != null) {
+                        for (File f : extras) {
+                            if (f != null && f.isFile()) {
+                                String n = f.getName();
+                                if (n.endsWith("_d3d9.log") || n.startsWith("dxvk")) {
+                                    addFileToZip(zos, f, "Logs/" + n);
+                                }
+                            }
+                        }
+                    }
+                }
                 if (settings != null) {
                     addFileToZip(zos, new File(settings.configDir(), "dxvk.conf"), "Config/dxvk.conf");
+                    addFileToZip(zos, new File(settings.configDir(), "dxvk_override.conf"), "Config/dxvk_override.conf");
                 }
             }
 

@@ -480,6 +480,16 @@ SHIM(CreateWindowExA) {
             gfree(cs);
         }
     }
+#ifndef _WIN32
+    /* If the main guest window was created initially visible (WS_VISIBLE), enqueue Win32
+     * activation & focus messages immediately so FF13's WndProc sets *(uint8_t*)0x283EAD0 = 1
+     * and polls DirectInput SysMouse (used by both touchscreen drag and gamepad right-stick camera). */
+    if (gw->is_main && gw->visible) {
+        enqueue_guest_msg(gw->hwnd, 0x001Cu /* WM_ACTIVATEAPP */, 1u, 0u, 0u, 0, 0);
+        enqueue_guest_msg(gw->hwnd, 0x0006u /* WM_ACTIVATE */,    1u /* WA_ACTIVE */, 0u, 0u, 0, 0);
+        enqueue_guest_msg(gw->hwnd, 0x0007u /* WM_SETFOCUS */,    0u, 0u, 0u, 0, 0);
+    }
+#endif
     RET(gw->hwnd, 12);
 }
 
@@ -522,6 +532,12 @@ SHIM(ShowWindow) {
             } else {
                 ShowWindowAsync(gw->host_hwnd, (int)cmd);
             }
+        }
+#else
+        if (gw->is_main && !prev && gw->visible) {
+            enqueue_guest_msg(gw->hwnd, 0x001Cu /* WM_ACTIVATEAPP */, 1u, 0u, 0u, 0, 0);
+            enqueue_guest_msg(gw->hwnd, 0x0006u /* WM_ACTIVATE */,    1u /* WA_ACTIVE */, 0u, 0u, 0, 0);
+            enqueue_guest_msg(gw->hwnd, 0x0007u /* WM_SETFOCUS */,    0u, 0u, 0u, 0, 0);
         }
 #endif
     }

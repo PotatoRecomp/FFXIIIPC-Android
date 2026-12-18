@@ -157,6 +157,77 @@ static uint32_t errno_to_w32(int e) {
     }
 }
 
+static uint32_t errno_to_w32_for_path(int err, const char *hpath) {
+    if (err == ENOENT && hpath && hpath[0]) {
+        char parent[1024];
+        snprintf(parent, sizeof(parent), "%s", hpath);
+        char *s1 = strrchr(parent, '/');
+        char *s2 = strrchr(parent, '\\');
+        char *sl = (s2 && (!s1 || s2 > s1)) ? s2 : s1;
+        if (sl && sl != parent) {
+            *sl = '\0';
+            struct stat pst;
+            if (stat(parent, &pst) != 0 || !S_ISDIR(pst.st_mode)) {
+                return W32_ERROR_PATH_NOT_FOUND;
+            }
+        }
+    }
+    return errno_to_w32(err);
+}
+
+static int mkdir_recursive_host(const char *hpath, int *out_already_existed) {
+    if (out_already_existed) *out_already_existed = 0;
+    if (!hpath || !hpath[0]) return 0;
+
+    char tmp[1024];
+    snprintf(tmp, sizeof(tmp), "%s", hpath);
+    size_t len = strlen(tmp);
+    while (len > 1 && (tmp[len - 1] == '/' || tmp[len - 1] == '\\')) {
+        if (len == 3 && isalpha((unsigned char)tmp[0]) && tmp[1] == ':') break;
+        tmp[--len] = '\0';
+    }
+
+    struct stat st;
+    if (stat(tmp, &st) == 0) {
+        if (S_ISDIR(st.st_mode)) {
+            if (out_already_existed) *out_already_existed = 1;
+            return 1;
+        }
+        return 0;
+    }
+
+    for (char *p = tmp + 1; *p; ++p) {
+        if (*p == '/' || *p == '\\') {
+            if (p == tmp + 2 && isalpha((unsigned char)tmp[0]) && tmp[1] == ':') continue;
+            char saved = *p;
+            *p = '\0';
+            if (stat(tmp, &st) != 0) {
+                (void)mkdir(tmp, 0755);
+            }
+            *p = saved;
+        }
+    }
+    if (mkdir(tmp, 0755) == 0) return 1;
+    if (errno == EEXIST && stat(tmp, &st) == 0 && S_ISDIR(st.st_mode)) {
+        if (out_already_existed) *out_already_existed = 1;
+        return 1;
+    }
+    return 0;
+}
+
+static void ensure_parent_dirs_host(const char *hpath) {
+    if (!hpath || !hpath[0]) return;
+    char parent[1024];
+    snprintf(parent, sizeof(parent), "%s", hpath);
+    char *s1 = strrchr(parent, '/');
+    char *s2 = strrchr(parent, '\\');
+    char *sl = (s2 && (!s1 || s2 > s1)) ? s2 : s1;
+    if (sl && sl != parent) {
+        *sl = '\0';
+        (void)mkdir_recursive_host(parent, NULL);
+    }
+}
+
 /* Case-insensitive component-wise resolution on POSIX/Android filesystems. */
 static void posix_resolve_icase(char *path, size_t cap) {
     struct stat st;
@@ -1264,10 +1335,17 @@ SHIM(CreateFileA) {
     default: break;
     }
     int fd = open(hpath, oflags, 0644);
+    if (fd < 0 && errno == ENOENT && (oflags & O_CREAT)) {
+        /* Auto-create missing intermediate save/cache directories (e.g. SquareEnix/FinalFantasyXIII/save)
+         * and retry open(), while also preserving Win32 ERROR_PATH_NOT_FOUND (3) if still unreachable. */
+        ensure_parent_dirs_host(hpath);
+        fd = open(hpath, oflags, 0644);
+    }
     if (fd < 0) {
-        uint32_t werr = errno_to_w32(errno);
-        rt_log("[file] CreateFileA FAILED: guest=\"%s\" host=\"%s\" (access=0x%X disp=%u errno=%d)",
-               gname, hpath, access, disp, errno);
+        int saved_err = errno;
+        uint32_t werr = errno_to_w32_for_path(saved_err, hpath);
+        rt_log("[file] CreateFileA FAILED: guest=\"%s\" host=\"%s\" (access=0x%X disp=%u errno=%d werr=%u)",
+               gname, hpath, access, disp, saved_err, werr);
         rt_set_last_error(c, werr);
         RET(W32_INVALID_HANDLE_VALUE, 7);
     }
@@ -1553,9 +1631,18 @@ SHIM(CreateDirectoryA) {
     if (!ok) rt_set_last_error(c, (uint32_t)GetLastError());
     RET(ok ? 1u : 0u, 2);
 #else
-    int ok = (mkdir(hpath, 0755) == 0);
-    if (!ok) rt_set_last_error(c, errno_to_w32(errno));
-    RET(ok ? 1u : 0u, 2);
+    int existed = 0;
+    int ok = mkdir_recursive_host(hpath, &existed);
+    if (!ok) {
+        rt_set_last_error(c, errno_to_w32_for_path(errno, hpath));
+        RET(0u, 2);
+    }
+    if (existed) {
+        rt_set_last_error(c, W32_ERROR_ALREADY_EXISTS);
+        RET(0u, 2);
+    }
+    rt_set_last_error(c, W32_ERROR_SUCCESS);
+    RET(1u, 2);
 #endif
 }
 
@@ -1570,7 +1657,7 @@ SHIM(GetFileAttributesA) {
 #else
     struct stat st;
     if (stat(hpath, &st) != 0) {
-        rt_set_last_error(c, errno_to_w32(errno));
+        rt_set_last_error(c, errno_to_w32_for_path(errno, hpath));
         RET(0xFFFFFFFFu, 1);
     }
     RET(S_ISDIR(st.st_mode) ? 0x10u : 0x80u, 1);
