@@ -202,6 +202,7 @@ JNIEXPORT void JNICALL
 Java_com_ff13recomp_app_FF13Activity_nativeSetAppPaused(JNIEnv *env, jclass cls, jboolean paused) {
     (void)env; (void)cls;
     rt_xaudio2_set_paused(paused ? 1 : 0);
+    if (paused) rt_pgo_flush();
 }
 
 JNIEXPORT jint JNICALL
@@ -227,6 +228,12 @@ JNIEXPORT void JNICALL
 Java_com_ff13recomp_app_FF13Activity_nativeSetAudioPerfMode(JNIEnv *env, jclass cls, jint mode) {
     (void)env; (void)cls;
     rt_xaudio2_set_perf_mode((int)mode);
+}
+
+JNIEXPORT void JNICALL
+Java_com_ff13recomp_app_FF13Activity_nativeSetFramePacerUnlock(JNIEnv *env, jclass cls, jboolean unlock) {
+    (void)env; (void)cls;
+    rt_set_frame_pacer_unlock(unlock ? 1 : 0);
 }
 #endif
 

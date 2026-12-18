@@ -309,6 +309,13 @@ uint64_t rt_bink2_last_close_frame(void);
 /* ---- Thermal adaptive backoff (Android PowerManager / ADPF -> kernel32.c Sleep(0)) ---- */
 void rt_k32_set_thermal_level(int level, int control_enabled);
 
+/* ---- Frame pacer unlock & T1 wait telemetry / PGO flush ---- */
+void     rt_set_frame_pacer_unlock(int unlock);
+int      rt_get_frame_pacer_unlock(void);
+void     rt_perf_add_t1_wait_us(uint64_t wait_us);
+uint64_t rt_perf_take_t1_wait_us(void);
+void     rt_pgo_flush(void);
+
 /* ---- D3D9 frame telemetry & pacing ---- */
 uint64_t rt_d3d9_get_present_count(void);
 float    rt_d3d9_get_fps(void);

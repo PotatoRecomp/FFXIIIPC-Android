@@ -1,7 +1,7 @@
 {
   "binary_sha256": "0E48F3F374A28958493BE97A77A76764E33854F92714FE7CFBB01E12D606EB75",
   "lifter_base": "refs/Skyrim_Android/tools/lift.py",
-  "elapsed_seconds": 133.86,
+  "elapsed_seconds": 140.54,
   "input_functions": 62329,
   "lifted_functions": 61928,
   "rejected_functions": 401,
@@ -28,7 +28,7 @@
     "reg fs": 1
   },
   "chunk_files": 64,
-  "total_c_lines": 5973660,
+  "total_c_lines": 5973668,
   "total_c_megabytes": 287.34,
   "iat_entries_emitted": 271,
   "rt_unimpl_trap_total": 30,

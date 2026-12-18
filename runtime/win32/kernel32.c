@@ -91,6 +91,30 @@ int h_type(uint32_t h) {
     return s ? s->type : H_FREE;
 }
 
+static volatile uint64_t g_t1_wait_us = 0;
+
+static uint64_t k32_mono_us(void) {
+#ifdef _WIN32
+    static LARGE_INTEGER s_freq = {0};
+    if (s_freq.QuadPart == 0) QueryPerformanceFrequency(&s_freq);
+    LARGE_INTEGER q;
+    QueryPerformanceCounter(&q);
+    return (uint64_t)((double)q.QuadPart * 1000000.0 / (double)s_freq.QuadPart);
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)ts.tv_nsec / 1000ull;
+#endif
+}
+
+void rt_perf_add_t1_wait_us(uint64_t wait_us) {
+    __atomic_fetch_add(&g_t1_wait_us, wait_us, __ATOMIC_RELAXED);
+}
+
+uint64_t rt_perf_take_t1_wait_us(void) {
+    return __atomic_exchange_n(&g_t1_wait_us, 0ull, __ATOMIC_RELAXED);
+}
+
 /* =========================================================================
  * UTF-16 helpers (strictly uint16_t)
  * ========================================================================= */
@@ -633,6 +657,7 @@ SHIM(WaitForSingleObject) {
     }
 
     w->waiters++;
+    uint64_t t1_w0 = (tid == 1u) ? k32_mono_us() : 0ull;
 #ifdef _WIN32
     ULONGLONG t_start = GetTickCount64();
     ULONGLONG deadline = (ms == 0xFFFFFFFFu) ? 0 : (t_start + ms);
@@ -648,6 +673,7 @@ SHIM(WaitForSingleObject) {
                     else rt_cond_signal(&w->cond);
                 }
                 rt_mutex_unlock(&w->lock);
+                if (tid == 1u) rt_perf_add_t1_wait_us(k32_mono_us() - t1_w0);
                 if (ms >= 50u) {
                     TRACE("[k32] WaitForSingleObject TIMEOUT h=0x%X type=%d ms=%u caller=0x%08X tid=%u",
                           h, s->type, ms, M32(c->r[4]), tid);
@@ -678,6 +704,7 @@ SHIM(WaitForSingleObject) {
                     else rt_cond_signal(&w->cond);
                 }
                 rt_mutex_unlock(&w->lock);
+                if (tid == 1u) rt_perf_add_t1_wait_us(k32_mono_us() - t1_w0);
                 RET(W32_WAIT_TIMEOUT, 2);
             }
             rem = (uint32_t)(deadline - now);
@@ -688,6 +715,7 @@ SHIM(WaitForSingleObject) {
     w->waiters--;
     waitable_acquire(w, tid);
     rt_mutex_unlock(&w->lock);
+    if (tid == 1u) rt_perf_add_t1_wait_us(k32_mono_us() - t1_w0);
     RET(W32_WAIT_OBJECT_0, 2);
 }
 
@@ -955,8 +983,10 @@ static void sleep0_adaptive(CPU *c) {
 
 SHIM(Sleep) {
     uint32_t ms = ARG(0);
+    uint32_t tid = cur_guest_tid(c);
+    uint64_t t1_w0 = (tid == 1u && ms > 0u) ? k32_mono_us() : 0ull;
     if (ms >= 50u) {
-        TRACE("[k32] Sleep(%u ms) caller=0x%08X tid=%u", ms, M32(c->r[4]), cur_guest_tid(c));
+        TRACE("[k32] Sleep(%u ms) caller=0x%08X tid=%u", ms, M32(c->r[4]), tid);
     }
 #ifdef _WIN32
     Sleep(ms);
@@ -969,6 +999,7 @@ SHIM(Sleep) {
         nanosleep(&req, NULL);
     }
 #endif
+    if (t1_w0 != 0ull) rt_perf_add_t1_wait_us(k32_mono_us() - t1_w0);
     RET(0, 1);
 }
 

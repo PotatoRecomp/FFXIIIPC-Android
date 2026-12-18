@@ -69,6 +69,86 @@
     "0x00FFFFB0": {
       "symbol": "SpinlockListTransfer",
       "reason": "Measured in M7 simpleperf (0.89% post-M7 / 1.74% pre-M7 CPU): tight xchg [ecx+4],1 spinlock without yield/backoff protecting doubly-linked list node transfer (thiscall ret 8); native C atomic backoff + exact list transfer override."
+    },
+    "0x0100DD36": {
+      "symbol": "__security_check_cookie",
+      "reason": "Measured #1 most called function in M7.6 PC PGO census (45,903,968 calls in 3,400 frames across 7,686 call sites): MSVC 9.0 /GS cookie check (fastcall: ecx=cookie, ret 0); inlineable fast-path preserving all GPRs/XMMs under ThinLTO."
+    },
+    "0x00EC1FF0": {
+      "symbol": "RenderResourceTable_Remove",
+      "reason": "Measured #1 total block execution hotspot in M7.6 PC PGO census (1,024,763,931 blocks / 341.58M volatile scalar loop iterations): 32,768-slot backwards table scan @ 0x02846A88 (thiscall: ecx=ptr, ret 0); bit-exact 4-wide NEON/SSE2 backwards scan."
+    },
+    "0x00536990": {
+      "symbol": "Mat4_Inverse",
+      "reason": "Measured #5 total block execution hotspot in M7.6 PC PGO census (149,601,980 blocks / 618,190 calls, 1.51% Android simpleperf): Intel AP-928 SSE 4x4 matrix inverse with 0x990 stack frame + 160 stack spills (thiscall: ecx=src, [esp+4]=out, ret 4); bit-exact NEON/SSE2 override."
+    },
+    "0x004633A0": {
+      "symbol": "Buffer5000_Zero",
+      "reason": "Measured #8 total block execution hotspot in M7.6 PC PGO census (111,292,085 blocks): MSVC /Od scalar loop zeroing 5,000 uint32_t words (20,000 bytes, thiscall: ecx=dst, ret 0); native memset override."
+    },
+    "0x00743C70": {
+      "symbol": "Quat_Mul",
+      "reason": "Measured #11 total block execution hotspot in M7.6 PC PGO census (92,564,269 blocks / 1,717,925 calls, 1.49% Android simpleperf): MSVC /Od SSE quaternion multiply with 0x310 stack frame (thiscall: ecx=q1, [esp+4]=out, [esp+8]=q2, ret 8); bit-exact NEON/SSE2 override."
+    },
+    "0x0041E450": {
+      "symbol": "StrCmp_Signed",
+      "reason": "Measured #4 most called function in M7.6 PC PGO census (7,259,453 calls / 78,954,389 blocks): MSVC /Od signed-char strcmp (cdecl: s1, s2, ret 0); bit-exact register C override."
+    },
+    "0x00EA58D0": {
+      "symbol": "RbTreeU32_EqualRange",
+      "reason": "Measured in M7.6 PC PGO census (3,575,468 calls / 71,509,360 blocks): MSVC 9.0 std::_Tree<uint32_t>::equal_range for D3D9 shader constant lookup (thiscall: ecx=tree, [esp+4]=out_pair, [esp+8]=key_ptr, ret 8); bit-exact register C override."
+    },
+    "0x00515C00": {
+      "symbol": "Mat3x4_ToQuat",
+      "reason": "Measured in M7.6 PC PGO census (866,544 calls / 65,047,094 blocks, 1.70% Android simpleperf): branchless SSE 3x3 rotation matrix to quaternion with 0x890 stack frame (thiscall: ecx=out_quat, [esp+4]=mat, ret 4); bit-exact NEON/SSE2 override."
+    },
+    "0x00517130": {
+      "symbol": "Mat4_FromQuat2",
+      "reason": "Measured in M7.6 PC PGO census (898,244 calls / 41,103,293 blocks): MSVC /Od SSE quaternion to 4x4 matrix with 0x4C0 stack frame (cdecl: out_mat, quat, ret 0); bit-exact NEON/SSE2 override."
+    },
+    "0x00744160": {
+      "symbol": "Mat4_FromQuat",
+      "reason": "Measured in M7.6 PC PGO census (861,092 calls / 39,464,097 blocks): MSVC /Od SSE quaternion to 4x4 matrix with 0x460 stack frame + 3 Vec4_ClearW calls (cdecl: out_mat, quat, ret 0); bit-exact NEON/SSE2 override."
+    },
+    "0x005148B0": {
+      "symbol": "Vec4_RsqrtNR",
+      "reason": "Measured in M7.6 PC PGO census (866,482 calls / 25,804,005 blocks): SSE rsqrtps + 1 Newton-Raphson step with 0x100 stack frame (xmm0 -> xmm0, ret 0); bit-exact NEON/SSE2 override."
+    },
+    "0x00536830": {
+      "symbol": "Vec4_RcpNR",
+      "reason": "Verified SSE rcpps + 1 Newton-Raphson step with 0x90 stack frame called by Mat4_Inverse (xmm0 -> xmm0, ret 0); bit-exact NEON/SSE2 override."
+    },
+    "0x00455880": {
+      "symbol": "Vec4_LoadCopy",
+      "reason": "Measured #5 most called function in M7.6 PC PGO census (6,920,660 calls across 8,551 static call sites): MSVC /Od 16-byte Vec4 SSE unpack-copy with /GS cookie (thiscall: ecx=src, [esp+4]=dst, ret 4); native memmove override."
+    },
+    "0x00534B70": {
+      "symbol": "Mat4_Assign",
+      "reason": "Measured #6 most called function in M7.6 PC PGO census (5,347,926 calls): MSVC /Od 64-byte Mat4 scalar copy (thiscall: ecx=dst, [esp+4]=src, ret 4); native memmove override."
+    },
+    "0x00456970": {
+      "symbol": "Mat4_Mul",
+      "reason": "Measured #7 most called function in M7.6 PC PGO census (4,414,800 calls, generating 17.66M nested f_4559B0 calls): MSVC /Od 4x4 matrix multiply with 0x53C stack frame (thiscall: ecx=matA, [esp+4]=out, [esp+8]=matB, ret 8); bit-exact alias-safe NEON/SSE2 override."
+    },
+    "0x00637D40": {
+      "symbol": "Vec4_ClearW",
+      "reason": "Measured in M7.6 PC PGO census (2,582,385 calls): MSVC /Od SSE shuffle clearing vec.w = 0 with 0xA0 stack frame + /GS cookie (thiscall: ecx=vec, ret 0); direct 32-bit zero store override."
+    },
+    "0x00515BB0": {
+      "symbol": "Vec4_Ctor4",
+      "reason": "Measured in M7.6 PC PGO census (1,862,111 calls across 2,216 static sites): MSVC /Od Vec4(x,y,z,w) constructor (thiscall: ecx=dst, ret 16); direct 4-dword store override."
+    },
+    "0x00456F30": {
+      "symbol": "Vec3_Dot3Vec",
+      "reason": "Verified static call-graph hotspot (2,782 call sites): MSVC /Od SSE 3-component dot product splat with 0xE0 stack frame (thiscall: ecx=a, [esp+4]=out, [esp+8]=b, ret 8); bit-exact NEON/SSE2 override."
+    },
+    "0x00517C80": {
+      "symbol": "Vec4_Negate",
+      "reason": "Verified SSE 0.0f - src vector negate called inside VolumeCull_Loop 0x00F14110 with 0x40 stack frame + /GS cookie (thiscall: ecx=src, [esp+4]=dst, ret 4); bit-exact NEON/SSE2 override."
+    },
+    "0x00727710": {
+      "symbol": "Vec4_Scale",
+      "reason": "Verified SSE vector*scalar multiply called inside VolumeCull_Loop 0x00F14110 with 0x40 stack frame + /GS cookie (thiscall: ecx=src, [esp+4]=dst, [esp+8]=scale, ret 8); bit-exact NEON/SSE2 override."
     }
   },
   "wrap_overrides": {
@@ -107,6 +187,22 @@
     "0x00F82610": {
       "symbol": "FogShaderDriver_ApplyParam",
       "reason": "Verified FogShaderDriver::ApplyParam (thiscall ret 8); temporarily sets fogParam at DrawContext+0x1C8 to {1e6f, 1e6f, 1e6f, 0.0f} around orig call when Fog is disabled."
+    },
+    "0x00BED460": {
+      "symbol": "ScriptSymbol_LookupXorTable",
+      "reason": "Measured #2 total block execution hotspot in M7.6 PC PGO census (856,494,249 blocks + ~7M strcmp calls): compares 0xAB-XOR static symbol table @ 0x026CBF20 in-place on first byte instead of decrypting 2 stack strings per row, delegating rare error-report path to orig."
+    },
+    "0x00E8D220": {
+      "symbol": "FramePacer_On1msTick",
+      "reason": "Verified Crystal Tools 1ms timer callback (thiscall ret 0 on singleton 0x0283E34C): when FF13_UNLOCK_PACER=1, sets displayRefreshHz=250000.0f to eliminate 16.683ms (30->20->15 FPS) step quantization in 0x00E8D490 and bypasses T10 x87 loop & ARM64 T1/T10 event race."
+    },
+    "0x00E8D460": {
+      "symbol": "FramePacer_FlipAndWait",
+      "reason": "Verified Crystal Tools frame flip & vblank wait (thiscall ret 0): when FF13_UNLOCK_PACER=1, runs Present (0x00EAD090) + PostPresent (0x00EAC170), enforces targetFps [this+4] directly on T1 with 0ms wait when frame >= target period, and updates ring timestamps without WaitForSingleObject(INFINITE) deadlock risk."
+    },
+    "0x00822690": {
+      "symbol": "DInput_ContinuousRescan",
+      "reason": "Verified Crystal Tools 1-second periodic DirectInput EnumDevices controller rescan (thiscall ret 0 -> al=0): returns 0 when FF13_UNLOCK_PACER=1 to eliminate synchronous 1000ms controller enumeration hitches."
     }
   }
 }

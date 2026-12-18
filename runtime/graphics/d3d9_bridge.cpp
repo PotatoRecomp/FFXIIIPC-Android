@@ -21,10 +21,34 @@
 #include <unordered_map>
 #include <vector>
 
-#ifndef _WIN32
+#ifdef _WIN32
+#include <direct.h>
+#else
 #include <errno.h>
+#include <sys/stat.h>
 #include <time.h>
 #endif
+
+#ifdef FF13_PGO_GENERATE
+extern "C" {
+void __llvm_profile_set_filename(const char *name);
+int  __llvm_profile_write_file(void);
+}
+#endif
+
+static inline uint64_t d3d_now_us(void) {
+#ifdef _WIN32
+    static LARGE_INTEGER s_freq = {};
+    if (s_freq.QuadPart == 0) QueryPerformanceFrequency(&s_freq);
+    LARGE_INTEGER q;
+    QueryPerformanceCounter(&q);
+    return (uint64_t)((double)q.QuadPart * 1000000.0 / (double)s_freq.QuadPart);
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)ts.tv_nsec / 1000ull;
+#endif
+}
 
 static inline uint32_t d3d_now_ms(void) {
 #ifdef _WIN32
@@ -44,20 +68,122 @@ static inline uint64_t current_tid_u64(void) {
 #endif
 }
 
-// ----------------------------------------------------------------- Usage telemetry
+// ----------------------------------------------------------------- Usage & per-frame telemetry
 static std::atomic<uint64_t> g_dev_method_hits[128];
 static std::atomic<uint64_t> g_present_count{0};
 static std::atomic<uint32_t> g_d3d9_create_count{0};
 
+static int      g_perf_stats_init = 0;
+static int      g_perf_stats_on   = 0;
+static uint32_t g_frame_draws     = 0;
+static uint32_t g_frame_consts    = 0;
+static uint32_t g_frame_states    = 0;
+static uint32_t g_frame_dedup     = 0;
+
+struct D3d9StateCache {
+    IDirect3DDevice9       *dev;
+    uint8_t                 rs_valid[256];
+    DWORD                   rs_val[256];
+    uint8_t                 ss_valid[21][16];
+    DWORD                   ss_val[21][16];
+    uint8_t                 stream_valid[16];
+    IDirect3DVertexBuffer9 *stream_vb[16];
+    UINT                    stream_off[16];
+    UINT                    stream_stride[16];
+    uint8_t                 freq_valid[16];
+    UINT                    freq_val[16];
+};
+
+static D3d9StateCache g_d3d_cache = {};
+
+static inline void d3d9_cache_reset(IDirect3DDevice9 *dev) {
+    memset(&g_d3d_cache, 0, sizeof(g_d3d_cache));
+    g_d3d_cache.dev = dev;
+}
+
+static inline void d3d9_cache_forget_obj(void *h) {
+    if (!h) return;
+    if (h == (void *)g_d3d_cache.dev) {
+        d3d9_cache_reset(nullptr);
+        return;
+    }
+    for (uint32_t s = 0; s < 16u; ++s) {
+        if ((void *)g_d3d_cache.stream_vb[s] == h) {
+            g_d3d_cache.stream_valid[s] = 0u;
+            g_d3d_cache.stream_vb[s]    = nullptr;
+        }
+    }
+}
+
+static inline int perf_stats_enabled(void) {
+    if (!g_perf_stats_init) {
+        const char *e = getenv("FF13_PERF_STATS");
+#ifdef __ANDROID__
+        if (e && e[0] == '1') {
+            g_perf_stats_on = 1;
+        } else if (g_rt_cfg.save_dir[0]) {
+            char marker[1152];
+            snprintf(marker, sizeof(marker), "%s/perf_stats.on", g_rt_cfg.save_dir);
+            struct stat st;
+            g_perf_stats_on = (stat(marker, &st) == 0) ? 1 : 0;
+        } else {
+            return 0;
+        }
+#else
+        g_perf_stats_on = (e && e[0] == '0') ? 0 : 1;
+#endif
+        g_perf_stats_init = 1;
+    }
+    return g_perf_stats_on;
+}
+
+extern "C" void rt_pgo_flush(void) {
+#ifdef FF13_PGO_GENERATE
+    static std::mutex s_pgo_mtx;
+    std::lock_guard<std::mutex> lk(s_pgo_mtx);
+    if (!g_rt_cfg.save_dir[0]) return;
+    char dir[1088], tmp_path[1152], final_path[1152];
+    snprintf(dir, sizeof(dir), "%s/pgo", g_rt_cfg.save_dir);
+#ifdef _WIN32
+    _mkdir(dir);
+#else
+    mkdir(dir, 0755);
+#endif
+    snprintf(tmp_path, sizeof(tmp_path), "%s/ff13.profraw.tmp", dir);
+    snprintf(final_path, sizeof(final_path), "%s/ff13.profraw", dir);
+    __llvm_profile_set_filename(tmp_path);
+    int rc = __llvm_profile_write_file();
+    if (rc == 0) {
+#ifdef _WIN32
+        remove(final_path);
+#endif
+        rename(tmp_path, final_path);
+    }
+    LOG("[pgo] flushed %s (frame=%llu rc=%d)",
+        final_path, (unsigned long long)g_present_count.load(std::memory_order_relaxed), rc);
+#endif
+}
+
 void d3d9_note_dev_method(uint32_t slot, const char *name) {
     (void)name;
+    /* D3D9 spec: DrawPrimitiveUP (83) and DrawIndexedPrimitiveUP (84) implicitly clear Stream 0 to NULL. */
+    if (slot == 83u || slot == 84u) {
+        g_d3d_cache.stream_valid[0] = 0u;
+    }
 #ifndef __ANDROID__
     if (slot < 128u) {
         g_dev_method_hits[slot].fetch_add(1u, std::memory_order_relaxed);
     }
-#else
-    (void)slot;
 #endif
+    if (perf_stats_enabled()) {
+        if (slot >= 81u && slot <= 84u) {
+            g_frame_draws++;
+        } else if (slot == 94u || slot == 109u) {
+            g_frame_consts++;
+        } else if (slot == 57u || slot == 65u || slot == 69u || slot == 87u || slot == 92u || slot == 107u) {
+            g_frame_states++;
+        }
+    }
 }
 
 void d3d9_trace_call(CPU *c, const char *name, int nargs) {
@@ -206,6 +332,7 @@ void B_IDirect3D9_CreateDevice(CPU *c) {
     rt_affinity_allow_all_cores();
     HRESULT hr = d3d->CreateDevice(adapter, dev_type, focus_hwnd, flags, &pp, &dev);
     rt_affinity_pin_big_cores();
+    if (SUCCEEDED(hr)) d3d9_cache_reset(dev);
     pp_to_guest(&pp, pp_va);
     M32(out_va) = SUCCEEDED(hr) ? d3d9_wrap(dev, IFACE_IDirect3DDevice9) : 0u;
     LOG("[d3d9] IDirect3D9::CreateDevice -> hr=0x%08X guest_dev=0x%08X host_dev=%p",
@@ -254,6 +381,7 @@ void B_IDirect3DDevice9_Reset(CPU *c) {
     D3DPRESENT_PARAMETERS pp;
     pp_from_guest(pp_va, &pp, rt_user32_get_main_guest_hwnd());
     HRESULT hr = d->Reset(&pp);
+    d3d9_cache_reset(SUCCEEDED(hr) ? d : nullptr);
     pp_to_guest(&pp, pp_va);
     LOG("[d3d9] IDirect3DDevice9::Reset(%ux%u fmt=%u) -> hr=0x%08X",
         (unsigned)pp.BackBufferWidth, (unsigned)pp.BackBufferHeight,
@@ -464,13 +592,69 @@ static void enforce_fps_cap(void) {
 #endif
 }
 
-static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms) {
+static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uint64_t present_us) {
     static uint32_t s_first_ms = 0;
     static uint32_t s_win_ms = 0;
     static uint32_t s_win_frames = 0;
+    static uint64_t s_last_frame_us = 0;
+    static uint64_t s_perf_wall_us = 0;
+    static uint64_t s_perf_wait_us = 0;
+    static uint64_t s_perf_pres_us = 0;
+    static uint64_t s_perf_draws = 0;
+    static uint64_t s_perf_consts = 0;
+    static uint64_t s_perf_states = 0;
+    static uint64_t s_perf_dedup = 0;
+    static uint32_t s_perf_frames = 0;
+    static uint32_t s_slow_34 = 0, s_slow_51 = 0, s_slow_100 = 0;
+
     enforce_fps_cap();
     uint64_t n = g_present_count.fetch_add(1u, std::memory_order_relaxed) + 1u;
     uint32_t now_ms = d3d_now_ms();
+    uint64_t now_us = d3d_now_us();
+    uint64_t t1_wait_us = rt_perf_take_t1_wait_us();
+
+    if (s_last_frame_us != 0 && perf_stats_enabled()) {
+        uint64_t wall_us = (now_us > s_last_frame_us) ? (now_us - s_last_frame_us) : 0ull;
+        s_perf_wall_us += wall_us;
+        s_perf_wait_us += (t1_wait_us < wall_us) ? t1_wait_us : wall_us;
+        s_perf_pres_us += (present_us < wall_us) ? present_us : wall_us;
+        s_perf_draws   += g_frame_draws;
+        s_perf_consts  += g_frame_consts;
+        s_perf_states  += g_frame_states;
+        s_perf_dedup   += g_frame_dedup;
+        s_perf_frames++;
+        if (wall_us > 34000ull)  s_slow_34++;
+        if (wall_us > 51000ull)  s_slow_51++;
+        if (wall_us > 100000ull) s_slow_100++;
+        if (s_perf_frames >= 120u) {
+            double nf = (double)s_perf_frames;
+            double wall_m = (double)s_perf_wall_us / (1000.0 * nf);
+            double wait_m = (double)s_perf_wait_us / (1000.0 * nf);
+            double pres_m = (double)s_perf_pres_us / (1000.0 * nf);
+            double busy_m = wall_m - wait_m - pres_m;
+            if (busy_m < 0.0) busy_m = 0.0;
+            double wfps = (wall_m > 0.01) ? (1000.0 / wall_m) : 0.0;
+            LOG("[perf] f=%llu..%llu fps=%.1f wall=%.2fms (busy=%.2f wait=%.2f pres=%.2f) slow(>34=%u >51=%u >100=%u) draws/f=%.0f consts/f=%.0f states/f=%.0f dedup/f=%.0f",
+                (unsigned long long)(n - s_perf_frames + 1u), (unsigned long long)n,
+                wfps, wall_m, busy_m, wait_m, pres_m,
+                s_slow_34, s_slow_51, s_slow_100,
+                (double)s_perf_draws / nf, (double)s_perf_consts / nf,
+                (double)s_perf_states / nf, (double)s_perf_dedup / nf);
+            s_perf_wall_us = s_perf_wait_us = s_perf_pres_us = 0;
+            s_perf_draws = s_perf_consts = s_perf_states = s_perf_dedup = 0;
+            s_perf_frames = 0;
+            s_slow_34 = s_slow_51 = s_slow_100 = 0;
+        }
+    }
+    s_last_frame_us = now_us;
+    g_frame_draws = g_frame_consts = g_frame_states = g_frame_dedup = 0;
+
+#ifdef FF13_PGO_GENERATE
+    if ((n % 300u) == 0u) {
+        rt_pgo_flush();
+    }
+#endif
+
     if (n == 1u) {
         s_first_ms = now_ms;
         s_win_ms = now_ms;
@@ -505,6 +689,7 @@ static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms) {
         rt_diag_flush();
     }
     if (g_rt_cfg.max_presents > 0 && n >= (uint64_t)g_rt_cfg.max_presents) {
+        rt_pgo_flush();
         rt_log("[d3d9] Reached --max-presents=%d cleanly (+%u ms); dumping stats and exiting.",
                g_rt_cfg.max_presents, now_ms - s_first_ms);
         d3d9_dump_usage_summary();
@@ -521,11 +706,12 @@ void B_IDirect3DDevice9_Present(CPU *c) {
     const RECT *dst = (const RECT *)GHOST_PTR(ARG(2));
     HWND dest_wnd = ARG(3) ? (HWND)rt_user32_get_host_hwnd(ARG(3)) : nullptr;
     const RGNDATA *dirty = (const RGNDATA *)GHOST_PTR(ARG(4));
-    uint32_t t0 = d3d_now_ms();
+    uint64_t t0_us = d3d_now_us();
     HRESULT hr = d->Present(src, dst, dest_wnd, dirty);
-    uint32_t dt = d3d_now_ms() - t0;
+    uint64_t dt_us = d3d_now_us() - t0_us;
+    uint32_t dt = (uint32_t)(dt_us / 1000ull);
     if (SUCCEEDED(hr)) {
-        on_present_completed(d, dt);
+        on_present_completed(d, dt, dt_us);
     } else {
         LOG("[d3d9] IDirect3DDevice9::Present failed hr=0x%08X", (uint32_t)hr);
     }
@@ -712,9 +898,78 @@ void B_IDirect3DDevice9_SetViewport(CPU *c) {
     RET((uint32_t)hr, 2);
 }
 
+void B_IDirect3DDevice9_SetRenderState(CPU *c) {
+    auto *dev = (IDirect3DDevice9 *)com_host(ARG(0));
+    if (!dev) { RET((uint32_t)D3DERR_INVALIDCALL, 3); }
+    D3DRENDERSTATETYPE state = (D3DRENDERSTATETYPE)ARG(1);
+    DWORD value = (DWORD)ARG(2);
+
+    if (dev != g_d3d_cache.dev) d3d9_cache_reset(dev);
+    if ((uint32_t)state < 256u) {
+        if (g_d3d_cache.rs_valid[state] && g_d3d_cache.rs_val[state] == value) {
+            g_frame_dedup++;
+            RET((uint32_t)D3D_OK, 3);
+        }
+    }
+    d3d9_note_dev_method(57u, "SetRenderState");
+    HRESULT hr = dev->SetRenderState(state, value);
+    if (SUCCEEDED(hr) && (uint32_t)state < 256u) {
+        g_d3d_cache.rs_valid[state] = 1u;
+        g_d3d_cache.rs_val[state]   = value;
+    }
+    RET((uint32_t)hr, 3);
+}
+
+void B_IDirect3DDevice9_SetStreamSource(CPU *c) {
+    auto *dev = (IDirect3DDevice9 *)com_host(ARG(0));
+    if (!dev) { RET((uint32_t)D3DERR_INVALIDCALL, 5); }
+    UINT stream = (UINT)ARG(1);
+    uint32_t vb_g = ARG(2);
+    auto *vb = vb_g ? (IDirect3DVertexBuffer9 *)com_host(vb_g) : nullptr;
+    UINT offset = (UINT)ARG(3);
+    UINT stride = (UINT)ARG(4);
+
+    if (dev != g_d3d_cache.dev) d3d9_cache_reset(dev);
+    if (stream < 16u && g_d3d_cache.stream_valid[stream] &&
+        g_d3d_cache.stream_vb[stream] == vb &&
+        g_d3d_cache.stream_off[stream] == offset &&
+        g_d3d_cache.stream_stride[stream] == stride) {
+        g_frame_dedup++;
+        RET((uint32_t)D3D_OK, 5);
+    }
+    d3d9_note_dev_method(100u, "SetStreamSource");
+    HRESULT hr = dev->SetStreamSource(stream, vb, offset, stride);
+    if (SUCCEEDED(hr) && stream < 16u) {
+        g_d3d_cache.stream_valid[stream]  = 1u;
+        g_d3d_cache.stream_vb[stream]     = vb;
+        g_d3d_cache.stream_off[stream]    = offset;
+        g_d3d_cache.stream_stride[stream] = stride;
+    }
+    RET((uint32_t)hr, 5);
+}
+
+void B_IDirect3DDevice9_SetStreamSourceFreq(CPU *c) {
+    auto *dev = (IDirect3DDevice9 *)com_host(ARG(0));
+    if (!dev) { RET((uint32_t)D3DERR_INVALIDCALL, 3); }
+    UINT stream  = (UINT)ARG(1);
+    UINT divider = (UINT)ARG(2);
+
+    if (dev != g_d3d_cache.dev) d3d9_cache_reset(dev);
+    if (stream < 16u && g_d3d_cache.freq_valid[stream] && g_d3d_cache.freq_val[stream] == divider) {
+        g_frame_dedup++;
+        RET((uint32_t)D3D_OK, 3);
+    }
+    d3d9_note_dev_method(102u, "SetStreamSourceFreq");
+    HRESULT hr = dev->SetStreamSourceFreq(stream, divider);
+    if (SUCCEEDED(hr) && stream < 16u) {
+        g_d3d_cache.freq_valid[stream] = 1u;
+        g_d3d_cache.freq_val[stream]   = divider;
+    }
+    RET((uint32_t)hr, 3);
+}
+
 void B_IDirect3DDevice9_SetSamplerState(CPU *c) {
     auto *dev = (IDirect3DDevice9 *)com_host(ARG(0));
-    d3d9_note_dev_method(69u, "SetSamplerState");
     if (!dev) { RET((uint32_t)D3DERR_INVALIDCALL, 4); }
     DWORD sampler = (DWORD)ARG(1);
     D3DSAMPLERSTATETYPE type = (D3DSAMPLERSTATETYPE)ARG(2);
@@ -742,7 +997,21 @@ void B_IDirect3DDevice9_SetSamplerState(CPU *c) {
         memcpy(&value, &f, sizeof(value));
     }
 
-    RET((uint32_t)dev->SetSamplerState(sampler, type, value), 4);
+    if (dev != g_d3d_cache.dev) d3d9_cache_reset(dev);
+    int s_idx = (sampler < 16u) ? (int)sampler : ((sampler >= 256u && sampler <= 260u) ? (int)(16u + (sampler - 256u)) : -1);
+    int t_idx = ((uint32_t)type >= 1u && (uint32_t)type < 16u) ? (int)type : -1;
+    if (s_idx >= 0 && t_idx >= 0 && g_d3d_cache.ss_valid[s_idx][t_idx] && g_d3d_cache.ss_val[s_idx][t_idx] == value) {
+        g_frame_dedup++;
+        RET((uint32_t)D3D_OK, 4);
+    }
+
+    d3d9_note_dev_method(69u, "SetSamplerState");
+    HRESULT hr = dev->SetSamplerState(sampler, type, value);
+    if (SUCCEEDED(hr) && s_idx >= 0 && t_idx >= 0) {
+        g_d3d_cache.ss_valid[s_idx][t_idx] = 1u;
+        g_d3d_cache.ss_val[s_idx][t_idx]   = value;
+    }
+    RET((uint32_t)hr, 4);
 }
 
 // ----------------------------------------------------------------- IDirect3DSwapChain9 hand-written
@@ -753,13 +1022,14 @@ void B_IDirect3DSwapChain9_Present(CPU *c) {
     const RECT *dst = (const RECT *)GHOST_PTR(ARG(2));
     HWND dest_wnd = ARG(3) ? (HWND)rt_user32_get_host_hwnd(ARG(3)) : nullptr;
     const RGNDATA *dirty = (const RGNDATA *)GHOST_PTR(ARG(4));
-    uint32_t t0 = d3d_now_ms();
+    uint64_t t0_us = d3d_now_us();
     HRESULT hr = s->Present(src, dst, dest_wnd, dirty, ARG(5));
-    uint32_t dt = d3d_now_ms() - t0;
+    uint64_t dt_us = d3d_now_us() - t0_us;
+    uint32_t dt = (uint32_t)(dt_us / 1000ull);
     if (SUCCEEDED(hr)) {
         IDirect3DDevice9 *dev = nullptr;
         s->GetDevice(&dev);
-        on_present_completed(dev, dt);
+        on_present_completed(dev, dt, dt_us);
         if (dev) dev->Release();
     }
     RET((uint32_t)hr, 6);
