@@ -1,4 +1,4 @@
-package com.ff13recomp.app;
+package com.shiinobu.ff13;
 
 import android.content.Context;
 import android.graphics.Canvas;
@@ -101,9 +101,9 @@ public class TouchOverlayView extends View {
         new Control("btn_l3", "L3", KIND_BUTTON, BIT_L3, 0x98A8BE, 0.06f, 0.45f, 0.044f),
         new Control("btn_r3", "R3", KIND_BUTTON, BIT_R3, 0x98A8BE, 0.94f, 0.45f, 0.044f),
 
-        // System buttons (top center)
-        new Control("btn_skip",  "SKIP",  KIND_BUTTON, BIT_SELECT, 0xBAC8DC, 0.43f, 0.09f, 0.046f),
-        new Control("btn_pause", "PAUSE", KIND_BUTTON, BIT_START,  0xDCE6F4, 0.57f, 0.09f, 0.046f),
+        // System buttons (top center, flanking the centered Settings icon at x=0.50)
+        new Control("btn_skip",  "SKIP",  KIND_BUTTON, BIT_SELECT, 0xBAC8DC, 0.415f, 0.09f, 0.046f),
+        new Control("btn_pause", "PAUSE", KIND_BUTTON, BIT_START,  0xDCE6F4, 0.585f, 0.09f, 0.046f),
     };
 
     private final AppSettings settings;
@@ -113,7 +113,7 @@ public class TouchOverlayView extends View {
     private float globalOpacity = 0.72f;
     private float cameraSens = 1.0f;
     private int   touchShowMode = AppSettings.TOUCH_MODE_AUTO;
-    private boolean showFpsHud = true;
+    private int   hudMode = AppSettings.HUD_COMPACT;
     private boolean leftStickDynamic = false;
     private int manualPadOverride = 0; // 0=follow settings, 1=force show, -1=force hide
     private boolean physicalPadActive = false;
@@ -125,14 +125,30 @@ public class TouchOverlayView extends View {
     private float rstickX = 0f, rstickY = 0f;
     private int btnMask = 0;
 
-    // Telemetry state
+    // Smoothed 1 Hz telemetry state (whole integers for calm, non-flickering readability)
     private float currentFps = 0f;
     private float currentFrameMs = 0f;
-    private float lsfgOutFps = 0f;
+    private int   dispFps = 0;
+    private int   dispFrameMs = 0;
+    private int   dispLsfgFps = 0;
+    private int   dispCpuPct = -1;
+    private int   dispRamMb = 0;
+    private int   batteryPct = -1;
     private String gpuTag = "";
     private String lsfgStatus = "";
     private float deviceTempC = 0f;
     private int   thermalLevel = 0;
+
+    // CPU% delta tracking from /proc/self/stat
+    private long prevProcTicks = -1L;
+    private long prevCpuWallMs = 0L;
+    private static final int CPU_CORES = Math.max(1, Runtime.getRuntime().availableProcessors());
+
+    // Frametime sparkline ring buffer for Full+Graph mode (48 samples, zero per-frame allocations)
+    private static final int FT_HIST_LEN = 48;
+    private final float[] ftHist = new float[FT_HIST_LEN];
+    private int ftHistHead = 0;
+    private int ftHistCount = 0;
 
     // Top HUD rects
     private final RectF fpsRect = new RectF();
@@ -166,22 +182,97 @@ public class TouchOverlayView extends View {
     private final Paint lsfgTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint subTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
+    private final Paint hudBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint graphPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint graphRefPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable telemetryTicker = new Runnable() {
         @Override
         public void run() {
-            currentFps = FF13Activity.nativeGetFps();
-            currentFrameMs = FF13Activity.nativeGetFrameTimeMs();
-            lsfgOutFps = FF13Activity.nativeGetLsfgOutputFps();
+            float rawFps = FF13Activity.nativeGetFps();
+            float rawMs  = FF13Activity.nativeGetFrameTimeMs();
+            float rawLsfg = FF13Activity.nativeGetLsfgOutputFps();
             lsfgStatus = FF13Activity.nativeGetLsfgStatus();
             if (gpuTag.isEmpty()) {
                 gpuTag = FF13Activity.nativeGetGpuDriverName();
             }
+
+            // Calm 1 Hz smoothing: dampen small +/- 1-2 FPS noise, snap on real scene jumps
+            if (currentFps < 0.5f || Math.abs(rawFps - currentFps) >= 10f) {
+                currentFps = rawFps;
+                currentFrameMs = rawMs;
+            } else {
+                currentFps = currentFps * 0.45f + rawFps * 0.55f;
+                currentFrameMs = currentFrameMs * 0.45f + rawMs * 0.55f;
+            }
+            dispFps = Math.max(0, Math.min(999, Math.round(currentFps)));
+            dispFrameMs = (currentFrameMs > 0.5f) ? Math.min(999, Math.round(currentFrameMs))
+                : (dispFps > 0 ? Math.round(1000f / dispFps) : 0);
+            dispLsfgFps = Math.max(0, Math.min(999, Math.round(rawLsfg)));
+
+            if (dispFrameMs > 0) {
+                ftHist[ftHistHead] = Math.min(80f, currentFrameMs > 0.5f ? currentFrameMs : dispFrameMs);
+                ftHistHead = (ftHistHead + 1) % FT_HIST_LEN;
+                if (ftHistCount < FT_HIST_LEN) ftHistCount++;
+            }
+
+            if (hudMode >= AppSettings.HUD_COMPACT) {
+                sampleCpuAndRam();
+            }
             physicalPadActive = detectPhysicalGamepad();
             invalidate();
-            handler.postDelayed(this, 400);
+            handler.postDelayed(this, 1000);
         }
     };
+
+    private void sampleCpuAndRam() {
+        // Lightweight /proc/self/stat CPU% and /proc/self/statm RSS MB (called once per second)
+        try (java.io.BufferedReader br = new java.io.BufferedReader(new java.io.FileReader("/proc/self/stat"))) {
+            String line = br.readLine();
+            if (line != null) {
+                int rp = line.lastIndexOf(')');
+                if (rp > 0 && rp + 2 < line.length()) {
+                    String[] p = line.substring(rp + 2).split(" ");
+                    if (p.length > 13) {
+                        long ticks = Long.parseLong(p[11]) + Long.parseLong(p[12]);
+                        long nowMs = android.os.SystemClock.elapsedRealtime();
+                        if (prevProcTicks >= 0 && nowMs > prevCpuWallMs) {
+                            long dtMs = nowMs - prevCpuWallMs;
+                            long dTicks = ticks - prevProcTicks;
+                            // Linux USER_HZ is 100 ticks/sec (10 ms per tick)
+                            int pct = (int) Math.round((dTicks * 10.0 * 100.0) / (dtMs * (double) CPU_CORES));
+                            dispCpuPct = Math.max(0, Math.min(100, pct));
+                        }
+                        prevProcTicks = ticks;
+                        prevCpuWallMs = nowMs;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        try (java.io.BufferedReader br = new java.io.BufferedReader(new java.io.FileReader("/proc/self/statm"))) {
+            String line = br.readLine();
+            if (line != null) {
+                String[] p = line.trim().split("\\s+");
+                if (p.length >= 2) {
+                    long rssPages = Long.parseLong(p[1]);
+                    dispRamMb = (int) ((rssPages * 4096L) / (1024L * 1024L));
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static String shortGpuName(String raw) {
+        if (raw == null || raw.isEmpty()) return "Vulkan";
+        String low = raw.toLowerCase(Locale.US);
+        if (low.contains("turnip") || low.contains("purple")) return "Turnip";
+        if (low.contains("adreno")) return "Adreno";
+        if (low.contains("mali")) return "Mali";
+        if (low.contains("xclipse")) return "Xclipse";
+        if (low.contains("system")) return "Vulkan";
+        return raw.length() > 10 ? raw.substring(0, 10).trim() : raw;
+    }
 
     public TouchOverlayView(Context context, AppSettings settings) {
         super(context);
@@ -195,7 +286,17 @@ public class TouchOverlayView extends View {
         textPaint.setFakeBoldText(true);
 
         hudBgPaint.setStyle(Paint.Style.FILL);
-        hudBgPaint.setColor(0xA80A101E);
+        hudBgPaint.setColor(0xD40F1219);
+
+        hudBorderPaint.setStyle(Paint.Style.STROKE);
+        hudBorderPaint.setColor(0xFF2B3448);
+
+        graphPaint.setStyle(Paint.Style.STROKE);
+        graphPaint.setStrokeCap(Paint.Cap.ROUND);
+        graphPaint.setStrokeJoin(Paint.Join.ROUND);
+
+        graphRefPaint.setStyle(Paint.Style.STROKE);
+        graphRefPaint.setColor(0x38FFFFFF);
 
         lsfgBgPaint.setStyle(Paint.Style.FILL);
         lsfgBgPaint.setColor(0xB80B2034);
@@ -215,9 +316,10 @@ public class TouchOverlayView extends View {
         this.listener = l;
     }
 
-    public void setThermalInfo(float tempC, int level) {
+    public void setThermalInfo(float tempC, int level, int batPct) {
         this.deviceTempC = tempC;
         this.thermalLevel = level;
+        this.batteryPct = batPct;
     }
 
     public void clearTouchState() {
@@ -230,7 +332,7 @@ public class TouchOverlayView extends View {
         globalOpacity = settings.touchOpacity();
         cameraSens = settings.touchCameraSens();
         touchShowMode = settings.touchShowMode();
-        showFpsHud = settings.showFps();
+        hudMode = settings.hudMode();
         leftStickDynamic = settings.leftStickDynamic();
         String json = settings.touchLayoutJson();
         if (json != null && !json.isEmpty()) {
@@ -459,25 +561,36 @@ public class TouchOverlayView extends View {
         recomputeGeometry(w, h);
     }
 
+    private float topCenterBtnY() {
+        if (hudMode == AppSettings.HUD_FULL) return 0.192f;
+        if (hudMode == AppSettings.HUD_COMPACT || hudMode == AppSettings.HUD_MINIMAL) return 0.132f;
+        return 0.090f;
+    }
+
     private void recomputeGeometry(int w, int h) {
         if (w <= 0 || h <= 0) return;
         float u = (float) h;
+        float sysY = topCenterBtnY();
         for (Control c : controls) {
             c.cx = c.nx * w;
-            c.cy = c.ny * h;
+            boolean isDefaultTopSys = ("btn_skip".equals(c.key) || "btn_pause".equals(c.key))
+                && Math.abs(c.ny - c.defY) < 0.005f;
+            c.cy = (isDefaultTopSys ? sysY : c.ny) * h;
             c.r = c.defR * u * globalScale * c.scale;
         }
-        float pad = u * 0.018f;
-        float pillH = u * 0.072f;
-        fpsRect.set(pad, pad, pad + u * 0.40f, pad + pillH);
-        lsfgRect.set(fpsRect.right + pad * 0.45f, pad, fpsRect.right + pad * 0.45f + u * 0.25f, pad + pillH);
-        float menuW = u * 0.095f;
-        float padW = u * 0.135f;
-        menuBtnRect.set(w - pad - menuW, pad, w - pad, pad + pillH);
-        padToggleRect.set(menuBtnRect.left - pad * 0.7f - padW, pad, menuBtnRect.left - pad * 0.7f, pad + pillH);
-        fpsTextPaint.setTextSize(u * 0.033f);
-        lsfgTextPaint.setTextSize(u * 0.033f);
-        subTextPaint.setTextSize(u * 0.023f);
+        // Centered Settings icon matching SKIP / PAUSE geometry cleanly below the top-center HUD pill
+        float menuR = 0.046f * u * globalScale;
+        float menuCx = 0.50f * w;
+        float menuCy = sysY * h;
+        menuBtnRect.set(menuCx - menuR * 1.25f, menuCy - menuR * 1.25f,
+                        menuCx + menuR * 1.25f, menuCy + menuR * 1.25f);
+        padToggleRect.setEmpty();
+        fpsTextPaint.setTextSize(u * 0.030f);
+        lsfgTextPaint.setTextSize(u * 0.030f);
+        subTextPaint.setTextSize(u * 0.025f);
+        hudBorderPaint.setStrokeWidth(Math.max(1.5f, u * 0.0022f));
+        graphPaint.setStrokeWidth(Math.max(2.0f, u * 0.0032f));
+        graphRefPaint.setStrokeWidth(Math.max(1.0f, u * 0.0014f));
     }
 
     private void clearAllPointers() {
@@ -537,13 +650,6 @@ public class TouchOverlayView extends View {
                 if (menuBtnRect.contains(x, y)) {
                     clearAllPointers();
                     if (listener != null) listener.onOpenMenu();
-                    return true;
-                }
-                if (padToggleRect.contains(x, y)) {
-                    boolean nextVis = !isControlsVisible();
-                    manualPadOverride = nextVis ? 1 : -1;
-                    if (!nextVis) clearAllPointers();
-                    invalidate();
                     return true;
                 }
                 int slot = allocSlot(id);
@@ -756,69 +862,22 @@ public class TouchOverlayView extends View {
 
         float corner = h * 0.015f;
 
-        // 1. Live Native FPS / frametime / GPU badge (top-left) + separate "| LSFG xx" badge when LSFG is active
-        if (showFpsHud && !editMode) {
-            canvas.drawRoundRect(fpsRect, corner, corner, hudBgPaint);
-            if (currentFps >= 28f) fpsTextPaint.setColor(0xFF60F080);
-            else if (currentFps >= 18f) fpsTextPaint.setColor(0xFFF0D050);
-            else fpsTextPaint.setColor(0xFFFF7060);
-
-            String line1 = String.format(Locale.US, "FPS %.1f (%.1fms)", currentFps, currentFrameMs);
-            canvas.drawText(line1, fpsRect.left + h * 0.016f, fpsRect.top + h * 0.036f, fpsTextPaint);
-
-            String tag = gpuTag.isEmpty() ? "Vulkan" : gpuTag;
-            if (tag.length() > 14) tag = tag.substring(0, 14);
-            int fsrM = settings.fsrMode();
-            if (fsrM == AppSettings.FSR_RCAS) tag += " · RCAS";
-            else if (fsrM == AppSettings.FSR_EASU_RCAS) tag += " · FSR";
-            if (deviceTempC >= 15.0f) {
-                tag += String.format(Locale.US, " · %.0f\u00B0C", deviceTempC);
-                if (thermalLevel >= 2) tag += "!";
-            }
-            subTextPaint.setColor(thermalLevel >= 2 ? 0xFFFF8866 : (thermalLevel == 1 ? 0xFFF0D060 : 0xFFC0D4EE));
-            canvas.drawText(tag, fpsRect.left + h * 0.016f, fpsRect.bottom - h * 0.011f, subTextPaint);
-            subTextPaint.setColor(0xFFC0D4EE);
-
-            boolean lsfgActive = lsfgStatus != null && lsfgStatus.startsWith("Active");
-            boolean lsfgFmv = lsfgStatus != null && lsfgStatus.startsWith("Paused (FMV");
-            if (lsfgActive || lsfgFmv) {
-                canvas.drawRoundRect(lsfgRect, corner, corner, lsfgBgPaint);
-                if (lsfgFmv) {
-                    lsfgTextPaint.setColor(0xFF90D8FF);
-                    canvas.drawText("| LSFG FMV", lsfgRect.left + h * 0.014f, lsfgRect.top + h * 0.036f, lsfgTextPaint);
-                    canvas.drawText("FMV bypassed", lsfgRect.left + h * 0.014f, lsfgRect.bottom - h * 0.011f, subTextPaint);
-                } else {
-                    lsfgTextPaint.setColor(0xFF40E8FF);
-                    String lsfgLine = (lsfgOutFps > 1f)
-                        ? String.format(Locale.US, "| LSFG %.0f", lsfgOutFps)
-                        : "| LSFG ON";
-                    canvas.drawText(lsfgLine, lsfgRect.left + h * 0.014f, lsfgRect.top + h * 0.036f, lsfgTextPaint);
-                    String modeTag = lsfgStatus.replace("Active ", "").replace("(", "").replace(")", "");
-                    canvas.drawText(modeTag, lsfgRect.left + h * 0.014f, lsfgRect.bottom - h * 0.011f, subTextPaint);
-                }
-            }
+        // 1. MangoHud-style Glass Pill Performance Overlay (Top-Center, integer-only 1 Hz smoothed)
+        if (hudMode != AppSettings.HUD_OFF && !editMode) {
+            drawPerformanceOverlay(canvas, getWidth(), h);
         }
-
-        // 2. Top-right quick buttons: PAD toggle & Settings Gear
-        if (!editMode) {
-            canvas.drawRoundRect(padToggleRect, corner, corner, hudBgPaint);
-            textPaint.setTextSize(h * 0.028f);
-            boolean vis = isControlsVisible();
-            textPaint.setColor(vis ? 0xFFE8F0FF : 0xFF8899B0);
-            float tb = padToggleRect.centerY() - (textPaint.descent() + textPaint.ascent()) * 0.5f;
-            canvas.drawText(vis ? "PAD" : (physicalPadActive ? "GAMEPAD" : "PAD OFF"), padToggleRect.centerX(), tb, textPaint);
-
-            canvas.drawRoundRect(menuBtnRect, corner, corner, hudBgPaint);
-            textPaint.setTextSize(h * 0.034f);
-            textPaint.setColor(0xFFFFFFFF);
-            float mb = menuBtnRect.centerY() - (textPaint.descent() + textPaint.ascent()) * 0.5f;
-            canvas.drawText("\u2699", menuBtnRect.centerX(), mb, textPaint);
-        }
-
-        if (!isControlsVisible()) return;
 
         float sw = Math.max(2.5f, h * 0.0038f);
         strokePaint.setStrokeWidth(sw);
+
+        // 2. Centered Settings icon (matching SKIP & PAUSE style; always reachable even when pad is hidden; PAD toggle hidden)
+        if (!editMode) {
+            float menuR = 0.046f * h * globalScale;
+            drawButton(canvas, menuBtnRect.centerX(), menuBtnRect.centerY(), menuR,
+                       "\u2699", 0x90C4FF, false, Math.max(0.55f, globalOpacity), false);
+        }
+
+        if (!isControlsVisible()) return;
 
         for (int i = 0; i < controls.length; i++) {
             Control c = controls[i];
@@ -838,6 +897,161 @@ public class TouchOverlayView extends View {
                 boolean pressed = !editMode && ((btnMask & (1 << c.bit)) != 0);
                 drawButton(canvas, c.cx, c.cy, c.r, c.label, c.color, pressed, op, sel);
             }
+        }
+    }
+
+    private void drawPerformanceOverlay(Canvas canvas, float w, float h) {
+        // Build segments dynamically so pill width fits content cleanly with zero truncation
+        String[] segText = new String[6];
+        int[] segColor = new int[6];
+        boolean[] segBold = new boolean[6];
+        int nSeg = 0;
+
+        int fpsColor = dispFps >= 28 ? 0xFF5AD882 : (dispFps >= 18 ? 0xFFFFC15A : 0xFFFF6B78);
+        segText[nSeg] = dispFps + " FPS";
+        segColor[nSeg] = fpsColor;
+        segBold[nSeg] = true;
+        nSeg++;
+
+        segText[nSeg] = dispFrameMs + "ms";
+        segColor[nSeg] = 0xFFDCE6F4;
+        segBold[nSeg] = false;
+        nSeg++;
+
+        boolean lsfgActive = lsfgStatus != null && lsfgStatus.startsWith("Active");
+        boolean lsfgFmv = lsfgStatus != null && lsfgStatus.startsWith("Paused (FMV");
+        if (lsfgFmv) {
+            segText[nSeg] = "LSFG FMV";
+            segColor[nSeg] = 0xFF8CD0FF;
+            segBold[nSeg] = true;
+            nSeg++;
+        } else if (lsfgActive) {
+            segText[nSeg] = (dispLsfgFps > 1) ? ("LSFG " + dispLsfgFps) : "LSFG ON";
+            segColor[nSeg] = 0xFF38D4FF;
+            segBold[nSeg] = true;
+            nSeg++;
+        }
+
+        if (hudMode >= AppSettings.HUD_COMPACT) {
+            if (dispCpuPct >= 0) {
+                segText[nSeg] = "CPU " + dispCpuPct + "%";
+                segColor[nSeg] = 0xFFC0D0E8;
+                segBold[nSeg] = false;
+                nSeg++;
+            }
+            if (dispRamMb > 0) {
+                segText[nSeg] = dispRamMb + "MB";
+                segColor[nSeg] = 0xFFC0D0E8;
+                segBold[nSeg] = false;
+                nSeg++;
+            }
+            if (deviceTempC >= 15f) {
+                int tc = Math.round(deviceTempC);
+                segText[nSeg] = tc + "\u00B0C" + (thermalLevel >= 2 ? "!" : "");
+                segColor[nSeg] = thermalLevel >= 2 ? 0xFFFF6B78 : (thermalLevel == 1 ? 0xFFFFC15A : 0xFF9ED4FF);
+                segBold[nSeg] = thermalLevel >= 1;
+                nSeg++;
+            }
+        }
+
+        float padX = h * 0.018f;
+        float sepGap = h * 0.018f;
+        float row1H = h * 0.050f;
+        float topY = h * 0.014f;
+
+        float contentW = 0f;
+        float[] segW = new float[nSeg];
+        for (int i = 0; i < nSeg; i++) {
+            Paint p = segBold[i] ? fpsTextPaint : subTextPaint;
+            segW[i] = p.measureText(segText[i]);
+            contentW += segW[i];
+            if (i > 0) contentW += sepGap * 2f;
+        }
+
+        boolean isFull = (hudMode == AppSettings.HUD_FULL);
+        String metaLine = null;
+        float graphW = h * 0.22f;
+        float metaW = 0f;
+        if (isFull) {
+            StringBuilder mb = new StringBuilder();
+            mb.append(settings.resHeight()).append("p");
+            mb.append(" \u00B7 ").append(shortGpuName(gpuTag));
+            int fsrM = settings.fsrMode();
+            if (fsrM == AppSettings.FSR_RCAS) mb.append(" \u00B7 RCAS");
+            else if (fsrM == AppSettings.FSR_EASU_RCAS) mb.append(" \u00B7 FSR");
+            if (batteryPct >= 0) mb.append(" \u00B7 ").append(batteryPct).append("%");
+            metaLine = mb.toString();
+            metaW = subTextPaint.measureText(metaLine);
+            contentW = Math.max(contentW, graphW + sepGap + metaW);
+        }
+
+        float pillW = contentW + padX * 2f;
+        float pillH = isFull ? (row1H + h * 0.054f) : row1H;
+        float leftX = (w - pillW) * 0.5f;
+        float corner = h * 0.018f;
+        fpsRect.set(leftX, topY, leftX + pillW, topY + pillH);
+
+        canvas.drawRoundRect(fpsRect, corner, corner, hudBgPaint);
+        canvas.drawRoundRect(fpsRect, corner, corner, hudBorderPaint);
+
+        // Draw top row segments centered cleanly inside the pill
+        float row1W = 0f;
+        for (int i = 0; i < nSeg; i++) {
+            row1W += segW[i];
+            if (i > 0) row1W += sepGap * 2f;
+        }
+        float curX = leftX + (pillW - row1W) * 0.5f;
+        float row1Cy = topY + row1H * 0.5f;
+        float divTop = topY + row1H * 0.26f;
+        float divBot = topY + row1H * 0.74f;
+        for (int i = 0; i < nSeg; i++) {
+            if (i > 0) {
+                float dx = curX + sepGap;
+                canvas.drawLine(dx, divTop, dx, divBot, hudBorderPaint);
+                curX += sepGap * 2f;
+            }
+            Paint p = segBold[i] ? fpsTextPaint : subTextPaint;
+            p.setColor(segColor[i]);
+            float baseY = row1Cy - (p.descent() + p.ascent()) * 0.5f;
+            canvas.drawText(segText[i], curX, baseY, p);
+            curX += segW[i];
+        }
+
+        // Draw Full+Graph row 2: 48-sample frametime sparkline + resolution/driver/battery tag
+        if (isFull) {
+            float r2Top = topY + row1H + h * 0.004f;
+            float r2H = h * 0.042f;
+            float r2Bot = r2Top + r2H;
+            float r2TotalW = graphW + sepGap + metaW;
+            float gx0 = leftX + (pillW - r2TotalW) * 0.5f;
+            float gx1 = gx0 + graphW;
+
+            // Subtle 16ms & 33ms horizontal reference guides (scale 0..66ms)
+            float y33 = r2Bot - (33f / 66f) * r2H;
+            float y16 = r2Bot - (16.6f / 66f) * r2H;
+            canvas.drawLine(gx0, y33, gx1, y33, graphRefPaint);
+            canvas.drawLine(gx0, y16, gx1, y16, graphRefPaint);
+
+            if (ftHistCount >= 2) {
+                graphPaint.setColor(fpsColor);
+                int start = (ftHistHead - ftHistCount + FT_HIST_LEN) % FT_HIST_LEN;
+                float stepX = graphW / (float) (FT_HIST_LEN - 1);
+                float px = gx0, py = r2Bot;
+                for (int k = 0; k < ftHistCount; k++) {
+                    float ms = ftHist[(start + k) % FT_HIST_LEN];
+                    float frac = Math.max(0f, Math.min(1f, ms / 66f));
+                    float cx = gx0 + (k + (FT_HIST_LEN - ftHistCount)) * stepX;
+                    float cy = r2Bot - frac * r2H;
+                    if (k > 0) canvas.drawLine(px, py, cx, cy, graphPaint);
+                    px = cx;
+                    py = cy;
+                }
+            }
+
+            subTextPaint.setColor(0xFF9AA6BC);
+            float metaCy = r2Top + r2H * 0.5f;
+            float metaBaseY = metaCy - (subTextPaint.descent() + subTextPaint.ascent()) * 0.5f;
+            canvas.drawText(metaLine, gx1 + sepGap, metaBaseY, subTextPaint);
         }
     }
 

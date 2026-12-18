@@ -1,15 +1,40 @@
 apply plugin: 'com.android.application'
 
+def beta = project.hasProperty('ff13Beta')
+def betaTrack = (project.findProperty('ff13BetaTrack') ?: '').toString().toLowerCase()
+if (betaTrack && !(betaTrack ==~ /[a-z][a-z0-9]*/)) throw new GradleException('ff13BetaTrack: letters and digits only')
+if (betaTrack && !beta) throw new GradleException('ff13BetaTrack needs -Pff13Beta')
+def betaTrackName = betaTrack ? betaTrack.capitalize() : ''
+def betaLabel = (project.findProperty('ff13BetaLabel') ?: '').toString().replace('"', '')
+def pgoBuild = project.hasProperty('ff13Pgo')
+def pgoRecorder = project.hasProperty('ff13PgoRec')
+
 android {
-    namespace "com.ff13recomp.app"
+    namespace "com.shiinobu.ff13"
     compileSdk 34
 
+    buildFeatures {
+        buildConfig true
+    }
+
     defaultConfig {
-        applicationId "com.ff13recomp.app"
+        applicationId "com.shiinobu.ff13"
         minSdk 28
         targetSdk 29
-        versionCode 3
-        versionName "0.6-m6"
+        versionCode((project.findProperty('ff13VersionCode') ?: '1') as int)
+        versionName(project.findProperty('ff13VersionName') ?: '1.0.0')
+        if (beta) {
+            applicationIdSuffix(betaTrack ? '.beta.' + betaTrack : '.beta')
+            versionCode((project.findProperty('ff13BetaNumber') ?: '1') as int)
+            versionName(betaLabel ? betaLabel : ('Beta ' + versionCode))
+        }
+        buildConfigField 'boolean', 'BETA', beta.toString()
+        buildConfigField 'String', 'BETA_TRACK', '"' + betaTrackName + '"'
+        buildConfigField 'String', 'BETA_LABEL', '"' + betaLabel + '"'
+        buildConfigField 'boolean', 'ONLINE_UPDATES', (!beta).toString()
+        buildConfigField 'boolean', 'PGO_BUILD', pgoBuild.toString()
+        buildConfigField 'boolean', 'PGO_RECORDER', pgoRecorder.toString()
+
         externalNativeBuild {
             cmake {
                 arguments "-DANDROID_STL=c++_shared", "-DANDROID_PLATFORM=android-28"

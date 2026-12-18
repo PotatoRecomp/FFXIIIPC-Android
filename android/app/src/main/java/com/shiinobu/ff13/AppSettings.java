@@ -1,4 +1,4 @@
-package com.ff13recomp.app;
+package com.shiinobu.ff13;
 
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -13,6 +13,17 @@ import java.io.File;
 public final class AppSettings {
     private static final String TAG = "FF13Settings";
     private static final String PREFS = "ff13_recomp_prefs";
+    public static final String HOME_FOLDER = !BuildConfig.BETA_TRACK.isEmpty()
+        ? ("FF13-Recomp-" + BuildConfig.BETA_TRACK)
+        : (BuildConfig.BETA ? "FF13-Recomp-Beta" : "FF13-Recomp");
+    public static final String DEFAULT_GAME_DIR = "/sdcard/" + HOME_FOLDER;
+
+    /** Verified CLEAN unpacked Steam PC hashes (matching runtime/loader/rt.h & bink2_iat.h). */
+    public static final String CLEAN_EXE_SHA256   = "0E48F3F374A28958493BE97A77A76764E33854F92714FE7CFBB01E12D606EB75";
+    public static final String STEAMSTUB_SHA256   = "956E36529798B25D6FA515237D32478CFDA4D17233AB5CFC5B1BED715C32FF57";
+    public static final String CLEAN_BINK2_SHA256 = "6FCA2816B77584A5CFC96F567C0B808890CDEB85CBB390810CE26FA7CB531E66";
+
+    private static volatile boolean readmeWritten = false;
 
     public static final int ASPECT_16_9_FIT = 0;
     public static final int ASPECT_FILL     = 1;
@@ -20,6 +31,11 @@ public final class AppSettings {
     public static final int TOUCH_MODE_AUTO   = 0;
     public static final int TOUCH_MODE_ALWAYS = 1;
     public static final int TOUCH_MODE_HIDDEN = 2;
+
+    public static final int HUD_OFF     = 0;
+    public static final int HUD_MINIMAL = 1;
+    public static final int HUD_COMPACT = 2;
+    public static final int HUD_FULL    = 3;
 
     public static final int FSR_OFF        = 0;
     public static final int FSR_RCAS       = 1;
@@ -113,9 +129,206 @@ public final class AppSettings {
         prefs = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE | Context.MODE_MULTI_PROCESS);
     }
 
-    // ---- Paths ----
-    public String gameDir() { return prefs.getString("game_dir", "/sdcard/ff13"); }
-    public void setGameDir(String v) { prefs.edit().putString("game_dir", v == null ? "" : v.trim()).commit(); }
+    // ---- Paths (Unified Opsi A workspace under <gameDir>, default /sdcard/FF13-Recomp) ----
+    public String gameDir() {
+        String v = prefs.getString("game_dir", "");
+        if (v == null || v.trim().isEmpty()) return DEFAULT_GAME_DIR;
+        return stripTrailingSlash(v.trim());
+    }
+    public void setGameDir(String v) {
+        String clean = normalizeGameDir(v);
+        prefs.edit().putString("game_dir", clean.isEmpty() ? DEFAULT_GAME_DIR : clean).commit();
+    }
+
+    public static String stripTrailingSlash(String p) {
+        if (p == null) return "";
+        String s = p.trim();
+        while (s.length() > 1 && (s.endsWith("/") || s.endsWith("\\"))) {
+            s = s.substring(0, s.length() - 1);
+        }
+        return s;
+    }
+
+    /**
+     * Normalize user-picked folder paths so picking white_data/, white_data/prog/..., or a parent
+     * containing a nested FF13-Recomp/ff13 subfolder automatically resolves to the workspace root.
+     */
+    public static String normalizeGameDir(String raw) {
+        String s = stripTrailingSlash(raw);
+        if (s.isEmpty()) return DEFAULT_GAME_DIR;
+        File f = new File(s);
+        if (hasExeAtRoot(f)) return f.getPath();
+
+        // User picked white_data or inside white_data/...
+        File cur = f;
+        for (int depth = 0; depth < 4 && cur != null; depth++) {
+            if ("white_data".equalsIgnoreCase(cur.getName()) && cur.getParentFile() != null) {
+                File parent = cur.getParentFile();
+                if (hasExeAtRoot(parent)) return parent.getPath();
+                return parent.getPath();
+            }
+            cur = cur.getParentFile();
+        }
+
+        // User picked parent containing a 1-level child folder with white_data/
+        if (f.isDirectory()) {
+            String[] commonChildren = new String[] { "FF13-Recomp", "ff13", "FF13", "FF13_CLEAN_Base_Lite" };
+            for (String child : commonChildren) {
+                File c = new File(f, child);
+                if (hasExeAtRoot(c)) return c.getPath();
+            }
+            File[] subs = f.listFiles();
+            if (subs != null) {
+                for (File sub : subs) {
+                    if (sub.isDirectory() && hasExeAtRoot(sub)) return sub.getPath();
+                }
+            }
+        }
+        return s;
+    }
+
+    /** Resolve canonical White_Data/ folder (falls back to lowercase white_data/ if present). */
+    public static File resolveWhiteDataDir(File root) {
+        if (root == null) return new File(DEFAULT_GAME_DIR, "White_Data");
+        File upper = new File(root, "White_Data");
+        if (upper.isDirectory()) return upper;
+        File lower = new File(root, "white_data");
+        if (lower.isDirectory()) return lower;
+        return upper;
+    }
+
+    private static boolean hasExeAtRoot(File root) {
+        if (root == null) return false;
+        File wd = resolveWhiteDataDir(root);
+        return new File(wd, "prog/win/bin/ffxiiiimg.exe").isFile();
+    }
+
+    public File savesDir(Context ctx) {
+        File d = new File(gameDir(), "Saves");
+        if (d.isDirectory() || d.mkdirs()) return d;
+        File ext = ctx != null ? ctx.getExternalFilesDir(null) : null;
+        return new File(ext != null ? ext : (ctx != null ? ctx.getFilesDir() : new File(DEFAULT_GAME_DIR)), "Saves");
+    }
+
+    public File cacheDir()     { return new File(gameDir(), "Cache"); }
+    public File dxvkCacheDir() { return new File(cacheDir(), "Dxvk"); }
+    public File lsfgCacheDir() { return new File(cacheDir(), "Lsfg_Spv"); }
+    public File configDir()    { return new File(gameDir(), "Config"); }
+    public File logsDir(Context ctx) {
+        File d = new File(gameDir(), "Logs");
+        if (d.isDirectory() || d.mkdirs()) return d;
+        File ext = ctx != null ? ctx.getExternalFilesDir(null) : null;
+        return new File(ext != null ? ext : (ctx != null ? ctx.getFilesDir() : new File(DEFAULT_GAME_DIR)), "Logs");
+    }
+    public File modsDir()      { return new File(gameDir(), "Mods"); }
+    public File textureDir()   { return new File(gameDir(), "Texture"); }
+    public File pgoDir()       { return new File(gameDir(), "PGO"); }
+
+    // ---- Beta Lifecycle Lock (BetaGate persistence) ----
+    public String betaEnded() {
+        String s = prefs.getString("beta_ended_msg", "");
+        return (s != null && !s.isEmpty()) ? s : null;
+    }
+    public void setBetaEnded(String reason) {
+        prefs.edit().putString("beta_ended_msg", reason == null ? "This Beta has ended." : reason).commit();
+    }
+    public void clearBetaEnded() {
+        prefs.edit().remove("beta_ended_msg").commit();
+    }
+
+    /** Create unified Title-Case workspace directories, .nomedia guards, bilingual README.txt, and migrate legacy saves. */
+    public void ensureWorkspaceDirs(Context ctx) {
+        File root = new File(gameDir());
+        root.mkdirs();
+        new File(root, "Saves").mkdirs();
+        new File(root, "Cache/Dxvk").mkdirs();
+        new File(root, "Cache/Lsfg_Spv").mkdirs();
+        new File(root, "Config").mkdirs();
+        new File(root, "Logs").mkdirs();
+        File mods = new File(root, "Mods");
+        File tex  = new File(root, "Texture");
+        mods.mkdirs();
+        tex.mkdirs();
+        if (BuildConfig.PGO_RECORDER) {
+            new File(root, "PGO").mkdirs();
+        }
+        ensureNoMedia(mods);
+        ensureNoMedia(tex);
+        if (!readmeWritten && root.isDirectory() && root.canWrite()) {
+            readmeWritten = true;
+            writeReadmeIfChanged(new File(root, "README.txt"));
+        }
+        migrateLegacySavesIfNeeded(ctx);
+    }
+
+    private static void ensureNoMedia(File dir) {
+        try {
+            File marker = new File(dir, ".nomedia");
+            if (!marker.exists()) marker.createNewFile();
+        } catch (Exception ignored) {}
+    }
+
+    private static void writeReadmeIfChanged(File dst) {
+        String text =
+            HOME_FOLDER + ": what each folder is for\n"
+            + "\n"
+            + "White_Data/  CLEAN Steam PC game assets (extract Base Lite + optional Movie Pack here).\n"
+            + "Saves/       Save game data (SquareEnix/FinalFantasyXIII/save/*.dat). Safe across APK reinstalls.\n"
+            + "Cache/       DXVK Vulkan shader cache (Dxvk/) and LSFG SPIR-V cache (Lsfg_Spv/). Safe to delete.\n"
+            + "Config/      Auto-generated dxvk.conf and optional manual dxvk_override.conf.\n"
+            + "Logs/        Unified newest-first ff13.log (Launcher, crashes, and native trace) for bug reports.\n"
+            + "Mods/        Reserved folder for future game file mods.\n"
+            + "Texture/     Reserved folder for future texture overrides.\n"
+            + "\n"
+            + "--- Bahasa Indonesia ---\n"
+            + "\n"
+            + "White_Data/  Aset game PC Steam versi CLEAN (ekstrak Base Lite + opsional Movie Pack di sini).\n"
+            + "Saves/       Data save game. Aman tidak terhapus saat uninstall/install ulang APK.\n"
+            + "Cache/       Cache shader DXVK (Dxvk/) dan SPIR-V LSFG (Lsfg_Spv/). Aman dihapus kapan saja.\n"
+            + "Config/      dxvk.conf otomatis dari Settings UI dan opsional dxvk_override.conf.\n"
+            + "Logs/        Log terpadu ff13.log (terbaru di paling atas) untuk lapor bug / crash.\n"
+            + "Mods/        Folder khusus mod game (disiapkan untuk update berikutnya).\n"
+            + "Texture/     Folder khusus mod tekstur (disiapkan untuk update berikutnya).\n";
+        try {
+            byte[] bytes = text.replace("\n", "\r\n").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            if (dst.isFile() && dst.length() == bytes.length) return;
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(dst, false)) {
+                out.write(bytes);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void migrateLegacySavesIfNeeded(Context ctx) {
+        if (ctx == null) return;
+        File[] legacyDirs = new File[] {
+            ctx.getExternalFilesDir(null) != null ? new File(ctx.getExternalFilesDir(null), "saves/SquareEnix/FinalFantasyXIII/save") : null,
+            new File("/sdcard/Android/data/com.ff13recomp.app/files/saves/SquareEnix/FinalFantasyXIII/save"),
+        };
+        File newSaveDir = new File(gameDir(), "Saves/SquareEnix/FinalFantasyXIII/save");
+        int copied = 0;
+        for (File oldSaveDir : legacyDirs) {
+            if (oldSaveDir == null || !oldSaveDir.isDirectory()) continue;
+            File[] oldFiles = oldSaveDir.listFiles();
+            if (oldFiles == null || oldFiles.length == 0) continue;
+            if (!newSaveDir.isDirectory() && !newSaveDir.mkdirs()) return;
+            for (File src : oldFiles) {
+                if (!src.isFile()) continue;
+                File dst = new File(newSaveDir, src.getName());
+                if (dst.exists()) continue;
+                try (java.io.FileInputStream in = new java.io.FileInputStream(src);
+                     java.io.FileOutputStream out = new java.io.FileOutputStream(dst)) {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    copied++;
+                } catch (Exception ignored) {}
+            }
+        }
+        if (copied > 0) {
+            FF13Log.logEvent(ctx, this, "MIGRATION",
+                "Migrated " + copied + " legacy save file(s) -> " + newSaveDir.getAbsolutePath());
+        }
+    }
 
     public String lsfgDllPath() { return prefs.getString("lsfg_dll_path", ""); }
     public void setLsfgDllPath(String v) { prefs.edit().putString("lsfg_dll_path", v == null ? "" : v.trim()).commit(); }
@@ -254,8 +467,19 @@ public final class AppSettings {
         return 0;
     }
 
-    public boolean showFps() { return prefs.getBoolean("show_fps", true); }
-    public void setShowFps(boolean v) { prefs.edit().putBoolean("show_fps", v).commit(); }
+    public int hudMode() {
+        if (prefs.contains("hud_mode")) {
+            return Math.max(HUD_OFF, Math.min(HUD_FULL, prefs.getInt("hud_mode", HUD_COMPACT)));
+        }
+        return prefs.getBoolean("show_fps", true) ? HUD_COMPACT : HUD_OFF;
+    }
+    public void setHudMode(int m) {
+        int clamped = Math.max(HUD_OFF, Math.min(HUD_FULL, m));
+        prefs.edit().putInt("hud_mode", clamped).putBoolean("show_fps", clamped != HUD_OFF).commit();
+    }
+
+    public boolean showFps() { return hudMode() != HUD_OFF; }
+    public void setShowFps(boolean v) { setHudMode(v ? HUD_COMPACT : HUD_OFF); }
 
     public boolean unlockFramePacer() { return prefs.getBoolean("unlock_frame_pacer", true); }
     public void setUnlockFramePacer(boolean v) { prefs.edit().putBoolean("unlock_frame_pacer", v).commit(); }
@@ -405,6 +629,14 @@ public final class AppSettings {
             Os.setenv("FF13_THERMAL_CTRL", thermalControl() ? "1" : "0", true);
             Os.setenv("FF13_FSR_MODE", String.valueOf(fsrMode()), true);
             Os.setenv("FF13_FSR_SHARPNESS", String.valueOf(fsrSharpness()), true);
+            Os.setenv("FF13_CACHE_DIR", cacheDir().getAbsolutePath(), true);
+            Os.setenv("FF13_CONFIG_DIR", configDir().getAbsolutePath(), true);
+            Os.setenv("FF13_LOG_DIR", logsDir(ctx).getAbsolutePath(), true);
+            Os.setenv("FF13_MODS_DIR", modsDir().getAbsolutePath(), true);
+            Os.setenv("FF13_TEXTURE_DIR", textureDir().getAbsolutePath(), true);
+            if (BuildConfig.PGO_RECORDER) {
+                Os.setenv("FF13_PGO_DIR", pgoDir().getAbsolutePath(), true);
+            }
 
             String dll = resolveLsfgDll(ctx);
             Os.setenv("FF13_LSFG_MULT", String.valueOf(lsfgMultiplier()), true);
@@ -431,8 +663,11 @@ public final class AppSettings {
     }
 
     public static String saveDir(Context ctx) {
-        File ext = ctx.getExternalFilesDir(null);
-        return (ext != null ? ext.getAbsolutePath() : ctx.getFilesDir().getAbsolutePath()) + "/saves";
+        if (ctx != null) {
+            AppSettings s = new AppSettings(ctx);
+            return s.savesDir(ctx).getAbsolutePath();
+        }
+        return DEFAULT_GAME_DIR + "/Saves";
     }
 
     public static boolean deleteRecursively(File f) {

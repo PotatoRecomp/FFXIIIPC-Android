@@ -1,7 +1,5 @@
-package com.ff13recomp.app;
+package com.shiinobu.ff13;
 
-import android.app.ActivityManager;
-import android.app.ApplicationExitInfo;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.Color;
@@ -18,10 +16,6 @@ import android.os.PowerManager;
 import android.util.DisplayMetrics;
 import android.view.ViewGroup;
 import android.widget.RelativeLayout;
-import java.io.File;
-import java.io.FileWriter;
-import java.util.Date;
-import java.util.List;
 import org.libsdl.app.SDLActivity;
 
 public class FF13Activity extends SDLActivity {
@@ -43,16 +37,20 @@ public class FF13Activity extends SDLActivity {
     public static native void    nativeSetFsrConfig(int mode, int sharpnessPct);
     public static native void    nativeSetThermalLevel(int level, boolean controlEnabled);
     public static native void    nativeSetAppPaused(boolean paused);
+    public static native void    nativeSetGamePaused(boolean paused);
     public static native int     nativeIsBinkPlaying();
     public static native void    nativeSetGfxOpts(boolean shadows, boolean bloom, boolean dof, boolean blur,
                                                   boolean volLight, boolean postfx, int lightingMode,
                                                   boolean particles, boolean fog, int texFilter, int mipLodBias);
     public static native void    nativeSetAudioPerfMode(int mode);
     public static native void    nativeSetFramePacerUnlock(boolean unlock);
+    public static native void    nativeFlushLog();
 
     private AppSettings settings;
     private TouchOverlayView touchOverlay;
     private LayoutEditor layoutEditor;
+    private boolean menuPaused = false;
+    private boolean inLayoutEditor = false;
 
     private AudioManager audioManager;
     private AudioFocusRequest audioFocusRequest;
@@ -95,15 +93,22 @@ public class FF13Activity extends SDLActivity {
     protected String[] getArguments() {
         String gameDir = getIntent().getStringExtra("game_dir");
         String saveDir = getIntent().getStringExtra("save_dir");
-        if (gameDir == null || gameDir.isEmpty()) gameDir = settings != null ? settings.gameDir() : "/sdcard/ff13";
-        if (saveDir == null || saveDir.isEmpty()) saveDir = AppSettings.saveDir(this);
+        if (gameDir == null || gameDir.isEmpty()) {
+            gameDir = settings != null ? settings.gameDir() : AppSettings.DEFAULT_GAME_DIR;
+        }
+        if (saveDir == null || saveDir.isEmpty()) {
+            saveDir = settings != null ? settings.savesDir(this).getAbsolutePath() : AppSettings.saveDir(this);
+        }
         return new String[] { gameDir, saveDir };
     }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        recordLastExit();
+        FF13Log.installCrashHandler(this, "GAME_JAVA");
         settings = new AppSettings(this);
+        settings.ensureWorkspaceDirs(this);
+        FF13Log.mergePendingNativeSession(FF13Log.resolveLogDir(this, settings));
+        FF13Log.recordProcessExitReasons(this, settings);
         settings.applyEnvToProcess(this);
         GpuDrivers.applyToGame(this, settings);
 
@@ -122,8 +127,10 @@ public class FF13Activity extends SDLActivity {
             mLayout.addView(touchOverlay, lp);
 
             layoutEditor = new LayoutEditor(this, touchOverlay, settings, () -> {
+                inLayoutEditor = false;
                 touchOverlay.reloadFromSettings();
                 applyLiveNativeSettings();
+                setMenuPaused(false);
             });
             mLayout.addView(layoutEditor.view(), new RelativeLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -153,6 +160,9 @@ public class FF13Activity extends SDLActivity {
         requestGameAudioFocus();
         try {
             nativeSetAppPaused(false);
+            if (menuPaused) {
+                nativeSetGamePaused(true);
+            }
         } catch (UnsatisfiedLinkError ignored) {}
         applyLiveNativeSettings();
         applySurfaceAspectMode();
@@ -213,11 +223,15 @@ public class FF13Activity extends SDLActivity {
         else if (thermalStatus == 2) backoffLevel = 1;
 
         float tempC = 0f;
+        int batteryPct = -1;
         try {
             Intent bi = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
             if (bi != null) {
                 int tenths = bi.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
                 if (tenths > 0) tempC = tenths / 10.0f;
+                int lvl = bi.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                int scl = bi.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+                if (lvl >= 0 && scl > 0) batteryPct = Math.round(lvl * 100.0f / scl);
             }
         } catch (Exception ignored) {}
 
@@ -230,7 +244,7 @@ public class FF13Activity extends SDLActivity {
         } catch (UnsatisfiedLinkError ignored) {}
 
         if (touchOverlay != null) {
-            touchOverlay.setThermalInfo(tempC, backoffLevel);
+            touchOverlay.setThermalInfo(tempC, backoffLevel, batteryPct);
         }
 
         if (Build.VERSION.SDK_INT >= 31 && adpfSession != null && settings.thermalControl()) {
@@ -345,8 +359,18 @@ public class FF13Activity extends SDLActivity {
         }
     }
 
+    private void setMenuPaused(boolean paused) {
+        menuPaused = paused;
+        try {
+            nativeSetGamePaused(paused);
+        } catch (UnsatisfiedLinkError ignored) {}
+    }
+
     private void openInGameSettings() {
-        SettingsDialog.show(this, settings, true, new SettingsDialog.Callbacks() {
+        if (touchOverlay != null) touchOverlay.clearTouchState();
+        inLayoutEditor = false;
+        setMenuPaused(true);
+        android.app.Dialog dlg = SettingsDialog.show(this, settings, true, new SettingsDialog.Callbacks() {
             @Override public void onSettingsChanged() {
                 applySurfaceAspectMode();
                 applyLiveNativeSettings();
@@ -355,14 +379,36 @@ public class FF13Activity extends SDLActivity {
             @Override public void onRequestPickDriverZip() {}
             @Override public void onRequestPickLsfgDll() {}
             @Override public void onOpenLayoutEditor() {
+                inLayoutEditor = true;
                 if (layoutEditor != null) layoutEditor.open();
             }
-            @Override public void onExitGame() {
+            @Override public void onRestartGame() {
+                inLayoutEditor = true; // prevent dismiss listener from briefly unpausing before restart
+                try { nativeFlushLog(); } catch (UnsatisfiedLinkError ignored) {}
                 GpuDrivers.endedOnPurpose(FF13Activity.this);
+                Intent ri = new Intent(FF13Activity.this, LauncherActivity.class);
+                ri.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                ri.putExtra(LauncherActivity.EXTRA_RESTART, true);
+                ri.putExtra(LauncherActivity.EXTRA_OLD_PID, android.os.Process.myPid());
+                startActivity(ri);
                 finish();
                 android.os.Process.killProcess(android.os.Process.myPid());
             }
+            @Override public void onExitGame() {
+                inLayoutEditor = true;
+                try { nativeFlushLog(); } catch (UnsatisfiedLinkError ignored) {}
+                GpuDrivers.endedOnPurpose(FF13Activity.this);
+                finishAndRemoveTask();
+                android.os.Process.killProcess(android.os.Process.myPid());
+            }
         });
+        if (dlg != null) {
+            dlg.setOnDismissListener(d -> {
+                if (!inLayoutEditor) {
+                    setMenuPaused(false);
+                }
+            });
+        }
     }
 
     @Override
@@ -373,29 +419,8 @@ public class FF13Activity extends SDLActivity {
             adpfSession = null;
         }
         abandonGameAudioFocus();
+        try { nativeFlushLog(); } catch (UnsatisfiedLinkError ignored) {}
         GpuDrivers.endedOnPurpose(this);
         super.onDestroy();
-    }
-
-    private void recordLastExit() {
-        if (Build.VERSION.SDK_INT < 30) return;
-        try {
-            ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
-            List<ApplicationExitInfo> infos = am.getHistoricalProcessExitReasons(null, 0, 3);
-            File ext = getExternalFilesDir(null);
-            if (infos == null || infos.isEmpty() || ext == null) return;
-            File out = new File(ext, "last_exit.txt");
-            try (FileWriter fw = new FileWriter(out)) {
-                for (ApplicationExitInfo e : infos) {
-                    fw.write(new Date(e.getTimestamp())
-                        + " reason=" + e.getReason()
-                        + " status=" + e.getStatus()
-                        + " pss=" + (e.getPss() / 1024) + "MB"
-                        + " rss=" + (e.getRss() / 1024) + "MB"
-                        + " desc=" + e.getDescription() + "\n");
-                }
-            }
-        } catch (Exception ignored) {
-        }
     }
 }

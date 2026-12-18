@@ -1,4 +1,4 @@
-package com.ff13recomp.app;
+package com.shiinobu.ff13;
 
 import android.app.Activity;
 import android.graphics.Color;
