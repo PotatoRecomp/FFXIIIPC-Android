@@ -46,26 +46,136 @@ static float    g_touch_stick_y = 0.0f;
 static uint32_t g_touch_btn_mask = 0u;
 static volatile float    g_jni_stick_x = 0.0f;
 static volatile float    g_jni_stick_y = 0.0f;
+static volatile float    g_jni_rstick_x = 0.0f;
+static volatile float    g_jni_rstick_y = 0.0f;
 static volatile uint32_t g_jni_btn_mask = 0u;
 static volatile int32_t  g_jni_cam_dx = 0;
 static volatile int32_t  g_jni_cam_dy = 0;
+static volatile float    g_jni_cam_sens = 1.0f;
+static uint8_t           g_custom_dik_map[TOUCH_BTN_COUNT];
+static int               g_custom_dik_init = 0;
+
+static void ensure_dik_map_init(void) {
+    if (!g_custom_dik_init) {
+        for (int i = 0; i < TOUCH_BTN_COUNT; ++i) {
+            g_custom_dik_map[i] = k_touch_buttons[i].dik;
+        }
+        g_custom_dik_init = 1;
+    }
+}
 
 #ifdef __ANDROID__
+extern const char *ff13_gpu_driver_get_name(void);
+extern void  ff13_lsfg_set_config(int multiplier, int flow_scale, int perf_mode, const char *dll_path);
+extern int   ff13_lsfg_validate_dll(const char *dll_path, char *err_buf, size_t err_sz);
+extern void  ff13_lsfg_get_status(char *buf, size_t buf_sz);
+extern float ff13_lsfg_get_output_fps(void);
+
 JNIEXPORT void JNICALL
 Java_com_ff13recomp_app_FF13Activity_nativeSetTouchInput(
-        JNIEnv *env, jclass cls, jfloat sx, jfloat sy, jint btn_mask, jint cam_dx, jint cam_dy) {
+        JNIEnv *env, jclass cls, jfloat sx, jfloat sy, jfloat rsx, jfloat rsy,
+        jint btn_mask, jint cam_dx, jint cam_dy) {
     (void)env; (void)cls;
     g_jni_stick_x = (float)sx;
     g_jni_stick_y = (float)sy;
+    g_jni_rstick_x = (float)rsx;
+    g_jni_rstick_y = (float)rsy;
     __atomic_store_n(&g_jni_btn_mask, (uint32_t)btn_mask, __ATOMIC_RELEASE);
     if (cam_dx) __atomic_fetch_add(&g_jni_cam_dx, (int32_t)cam_dx, __ATOMIC_RELAXED);
     if (cam_dy) __atomic_fetch_add(&g_jni_cam_dy, (int32_t)cam_dy, __ATOMIC_RELAXED);
+}
+
+JNIEXPORT void JNICALL
+Java_com_ff13recomp_app_FF13Activity_nativeSetKeyMap(JNIEnv *env, jclass cls, jintArray arr) {
+    (void)cls;
+    ensure_dik_map_init();
+    if (!arr) return;
+    jsize n = (*env)->GetArrayLength(env, arr);
+    if (n > TOUCH_BTN_COUNT) n = TOUCH_BTN_COUNT;
+    jint tmp[TOUCH_BTN_COUNT];
+    (*env)->GetIntArrayRegion(env, arr, 0, n, tmp);
+    for (int i = 0; i < (int)n; ++i) {
+        if (tmp[i] > 0 && tmp[i] < 256) g_custom_dik_map[i] = (uint8_t)tmp[i];
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_ff13recomp_app_FF13Activity_nativeSetCameraSens(JNIEnv *env, jclass cls, jfloat sens) {
+    (void)env; (void)cls;
+    if (sens < 0.1f) sens = 0.1f;
+    if (sens > 6.0f) sens = 6.0f;
+    g_jni_cam_sens = (float)sens;
+}
+
+JNIEXPORT void JNICALL
+Java_com_ff13recomp_app_FF13Activity_nativeSetAudioVolume(JNIEnv *env, jclass cls, jfloat vol) {
+    (void)env; (void)cls;
+    rt_xaudio2_set_master_volume((float)vol);
+}
+
+JNIEXPORT void JNICALL
+Java_com_ff13recomp_app_FF13Activity_nativeSetFpsCap(JNIEnv *env, jclass cls, jint fps_cap) {
+    (void)env; (void)cls;
+    rt_d3d9_set_fps_cap((int)fps_cap);
 }
 
 JNIEXPORT jfloat JNICALL
 Java_com_ff13recomp_app_FF13Activity_nativeGetFps(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;
     return (jfloat)rt_d3d9_get_fps();
+}
+
+JNIEXPORT jfloat JNICALL
+Java_com_ff13recomp_app_FF13Activity_nativeGetFrameTimeMs(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    return (jfloat)rt_d3d9_get_frametime_ms();
+}
+
+JNIEXPORT jint JNICALL
+Java_com_ff13recomp_app_FF13Activity_nativeHasPhysicalGamepad(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    return g_pad != NULL ? 1 : 0;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_ff13recomp_app_FF13Activity_nativeGetGpuDriverName(JNIEnv *env, jclass cls) {
+    (void)cls;
+    const char *name = ff13_gpu_driver_get_name();
+    return (*env)->NewStringUTF(env, name ? name : "System Vulkan");
+}
+
+JNIEXPORT void JNICALL
+Java_com_ff13recomp_app_FF13Activity_nativeSetLsfgConfig(
+        JNIEnv *env, jclass cls, jint mult, jint flow_scale, jboolean perf_mode, jstring dll_path) {
+    (void)cls;
+    const char *path = dll_path ? (*env)->GetStringUTFChars(env, dll_path, NULL) : NULL;
+    ff13_lsfg_set_config((int)mult, (int)flow_scale, perf_mode ? 1 : 0, path ? path : "");
+    if (path) (*env)->ReleaseStringUTFChars(env, dll_path, path);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_ff13recomp_app_FF13Activity_nativeValidateLsfgDll(JNIEnv *env, jclass cls, jstring dll_path) {
+    (void)cls;
+    const char *path = dll_path ? (*env)->GetStringUTFChars(env, dll_path, NULL) : NULL;
+    char err[256];
+    err[0] = '\0';
+    int ok = ff13_lsfg_validate_dll(path ? path : "", err, sizeof(err));
+    if (path) (*env)->ReleaseStringUTFChars(env, dll_path, path);
+    return (*env)->NewStringUTF(env, ok ? "OK" : (err[0] ? err : "Invalid Lossless.dll"));
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_ff13recomp_app_FF13Activity_nativeGetLsfgStatus(JNIEnv *env, jclass cls) {
+    (void)cls;
+    char buf[256];
+    ff13_lsfg_get_status(buf, sizeof(buf));
+    return (*env)->NewStringUTF(env, buf);
+}
+
+JNIEXPORT jfloat JNICALL
+Java_com_ff13recomp_app_FF13Activity_nativeGetLsfgOutputFps(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    return (jfloat)ff13_lsfg_get_output_fps();
 }
 #endif
 
@@ -102,13 +212,49 @@ static uint8_t sdl_scancode_to_dik(SDL_Scancode sc) {
     }
 }
 
+static int is_ignored_android_device(const char *name) {
+    if (!name || !name[0]) return 0;
+    /* Ignore built-in phone pseudo-joysticks (Xiaomi uinput-fpc fingerprint, sensors, gpio). */
+    const char *bad[] = {
+        "uinput-fpc", "uinput-goodix", "fingerprint", "fpc",
+        "sensor", "accelerometer", "gyro", "headset", "gpio", "pwrkey", "virtual"
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+        const char *needle = bad[i];
+        size_t nlen = strlen(needle);
+        for (const char *p = name; *p; ++p) {
+            size_t k = 0;
+            while (k < nlen && p[k]) {
+                char a = p[k]; if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+                if (a != needle[k]) break;
+                ++k;
+            }
+            if (k == nlen) return 1;
+        }
+    }
+    return 0;
+}
+
 static void open_first_gamepad(void) {
     if (g_pad) return;
     int n = SDL_NumJoysticks();
     for (int i = 0; i < n; ++i) {
         if (SDL_IsGameController(i)) {
-            g_pad = SDL_GameControllerOpen(i);
-            if (g_pad) {
+            const char *jname = SDL_GameControllerNameForIndex(i);
+            if (is_ignored_android_device(jname)) {
+                LOG("[platform] Ignoring non-gamepad device: %s", jname ? jname : "?");
+                continue;
+            }
+            SDL_GameController *cand = SDL_GameControllerOpen(i);
+            if (cand) {
+                if (is_ignored_android_device(SDL_GameControllerName(cand)) ||
+                    (!SDL_GameControllerHasButton(cand, SDL_CONTROLLER_BUTTON_A) &&
+                     !SDL_GameControllerHasButton(cand, SDL_CONTROLLER_BUTTON_B))) {
+                    LOG("[platform] Closing pseudo-gamepad device: %s", SDL_GameControllerName(cand));
+                    SDL_GameControllerClose(cand);
+                    continue;
+                }
+                g_pad = cand;
                 LOG("[platform] GameController opened: %s", SDL_GameControllerName(g_pad));
                 break;
             }
@@ -153,18 +299,24 @@ static void update_gamepad_state(void) {
         g_dik_pad[0xCD] = 0x80u; /* Right */
     }
 
-    if (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_A))             g_dik_pad[0x1C] = 0x80u;
-    if (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_B))             g_dik_pad[0x0E] = 0x80u;
-    if (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_Y))             g_dik_pad[0x12] = 0x80u;
-    if (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_X))             g_dik_pad[0x2D] = 0x80u;
-    if (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_LEFTSHOULDER))  g_dik_pad[0x0F] = 0x80u;
-    if (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) g_dik_pad[0x2E] = 0x80u;
-    if (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_START))         g_dik_pad[0x0B] = 0x80u;
-    if (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_BACK))          g_dik_pad[0x02] = 0x80u;
+    ensure_dik_map_init();
+    if (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_A))             g_dik_pad[g_custom_dik_map[TOUCH_BIT_A]] = 0x80u;
+    if (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_B))             g_dik_pad[g_custom_dik_map[TOUCH_BIT_B]] = 0x80u;
+    if (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_Y))             g_dik_pad[g_custom_dik_map[TOUCH_BIT_Y]] = 0x80u;
+    if (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_X))             g_dik_pad[g_custom_dik_map[TOUCH_BIT_X]] = 0x80u;
+    if (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_LEFTSHOULDER))  g_dik_pad[g_custom_dik_map[TOUCH_BIT_LB]] = 0x80u;
+    if (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) g_dik_pad[g_custom_dik_map[TOUCH_BIT_RB]] = 0x80u;
+    if (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_START))         g_dik_pad[g_custom_dik_map[TOUCH_BIT_START]] = 0x80u;
+    if (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_BACK))          g_dik_pad[g_custom_dik_map[TOUCH_BIT_SELECT]] = 0x80u;
+    if (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_LEFTSTICK))     g_dik_pad[g_custom_dik_map[TOUCH_BIT_L3]] = 0x80u;
+    if (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_RIGHTSTICK))    g_dik_pad[g_custom_dik_map[TOUCH_BIT_R3]] = 0x80u;
+    if (SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 8000)  g_dik_pad[g_custom_dik_map[TOUCH_BIT_LT]] = 0x80u;
+    if (SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 8000) g_dik_pad[g_custom_dik_map[TOUCH_BIT_RT]] = 0x80u;
 
     /* Right stick -> camera rotation (mouse delta). */
-    if (rx < -deadzone || rx > deadzone) g_mouse_dx += rx / 4096;
-    if (ry < -deadzone || ry > deadzone) g_mouse_dy += ry / 4096;
+    float sens = g_jni_cam_sens;
+    if (rx < -deadzone || rx > deadzone) g_mouse_dx += (int32_t)((float)rx / 4096.0f * sens);
+    if (ry < -deadzone || ry > deadzone) g_mouse_dy += (int32_t)((float)ry / 4096.0f * sens);
 }
 
 static float current_screen_aspect(void) {
@@ -393,6 +545,7 @@ void rt_platform_pump(void) {
 }
 
 void rt_platform_sample_dik(uint8_t out[256]) {
+    ensure_dik_map_init();
     for (int i = 0; i < 256; ++i) {
         out[i] |= (uint8_t)(g_dik_kbd[i] | g_dik_pad[i] | g_dik_touch[i]);
     }
@@ -405,13 +558,19 @@ void rt_platform_sample_dik(uint8_t out[256]) {
     if (jsx < -0.22f) { out[0x1E] = 0x80u; out[0xCB] = 0x80u; }
     if (jsx >  0.22f) { out[0x20] = 0x80u; out[0xCD] = 0x80u; }
     for (int i = 0; i < TOUCH_BTN_COUNT; ++i) {
-        if (jmask & (1u << i)) out[k_touch_buttons[i].dik] = 0x80u;
+        if (jmask & (1u << i)) out[g_custom_dik_map[i]] = 0x80u;
     }
 }
 
 void rt_platform_sample_mouse(int32_t *dx, int32_t *dy, uint8_t buttons[3]) {
     int32_t jdx = __atomic_exchange_n(&g_jni_cam_dx, 0, __ATOMIC_ACQ_REL);
     int32_t jdy = __atomic_exchange_n(&g_jni_cam_dy, 0, __ATOMIC_ACQ_REL);
+    /* Continuous right virtual analog stick contribution */
+    float rsx = g_jni_rstick_x;
+    float rsy = g_jni_rstick_y;
+    float sens = g_jni_cam_sens;
+    if (fabsf(rsx) > 0.12f) jdx += (int32_t)(rsx * 12.0f * sens);
+    if (fabsf(rsy) > 0.12f) jdy += (int32_t)(rsy * 10.0f * sens);
     if (dx) *dx = g_mouse_dx + jdx;
     if (dy) *dy = g_mouse_dy + jdy;
     g_mouse_dx = 0;
