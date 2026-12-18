@@ -28,13 +28,71 @@ set(SDL_STATIC OFF CACHE BOOL "" FORCE)
 set(SDL_TEST OFF CACHE BOOL "" FORCE)
 add_subdirectory("${FF13_REFS_SKYRIM}/android/app/jni/SDL2" "${CMAKE_BINARY_DIR}/deps/SDL2")
 add_subdirectory("${FF13_REFS_SKYRIM}/android/app/jni/dxvk" "${CMAKE_BINARY_DIR}/deps/dxvk")
-# Replace dxvk_device.cpp out-of-tree with our VkFramebuffer-cached version (refs/ stays read-only).
+
+# Custom Vulkan GPU driver loader (libadrenotools + hook shared libraries)
+set(BUILD_SHARED_LIBS OFF)
+add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/third_party/libadrenotools" "${CMAKE_BINARY_DIR}/deps/libadrenotools")
+
+# Vulkan Lossless Frame Generation (lsfg-vk-android: framegen + DXBC extractor + volk)
+add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/third_party/lsfgvk" "${CMAKE_BINARY_DIR}/deps/lsfgvk")
+
+# Compile ff13_gpu_driver.cpp and ff13_lsfg.cpp into an isolated SHARED library (libff13_gpu_lsfg.so)
+# with -Wl,-Bsymbolic and --exclude-libs,ALL so lsfgvk's newer dxbc (dxvk::SpirvModule) and volk
+# stay 100% encapsulated and never collide with DXVK-Native 1.9.2b in libdxvk_d3d9.so.
+add_library(ff13_gpu_lsfg SHARED
+    "${CMAKE_CURRENT_SOURCE_DIR}/ff13_gpu_driver.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ff13_lsfg.cpp"
+)
+target_include_directories(ff13_gpu_lsfg PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libadrenotools/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libadrenotools/lib/linkernsbypass"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lsfgvk/framegen/public"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lsfgvk/extract/include"
+)
+target_compile_options(ff13_gpu_lsfg PRIVATE
+    -O2
+    -march=armv8.2-a
+    -fPIC
+    -fexceptions
+    -Wno-deprecated-declarations
+)
+target_link_options(ff13_gpu_lsfg PRIVATE
+    -Wl,-Bsymbolic
+    -Wl,--exclude-libs,ALL
+)
+target_link_libraries(ff13_gpu_lsfg PRIVATE adrenotools lsfg-vk-framegen aurora_lsfg_extract volk log android)
+
+# Apply out-of-tree DXVK patches (refs/ stays read-only):
+#   - dxvk_device_cached.cpp: 64-entry LRU VkFramebuffer cache
+#   - dxvk_adapter_ahb.cpp: enable Android AHardwareBuffer external memory extensions
+#   - vulkan_loader_custom.cpp: route vkGetInstanceProcAddr through libadrenotools Turnip driver
+#   - vulkan_presenter_lsfg.cpp: hook swapchain present for Vulkan LSFG frame generation
+#   - wsi_presenter_sdl2_custom.cpp: create VkSurfaceKHR directly via DXVK's active vki
 get_target_property(DXVK_D3D9_SRCS dxvk_d3d9 SOURCES)
-list(REMOVE_ITEM DXVK_D3D9_SRCS "src/dxvk/dxvk_device.cpp")
-list(APPEND DXVK_D3D9_SRCS "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_device_cached.cpp")
+list(REMOVE_ITEM DXVK_D3D9_SRCS
+    "src/dxvk/dxvk_device.cpp"
+    "src/dxvk/dxvk_adapter.cpp"
+    "src/vulkan/vulkan_loader.cpp"
+    "src/vulkan/vulkan_presenter.cpp"
+    "src/wsi/sdl2/wsi_presenter_sdl2.cpp"
+)
+list(APPEND DXVK_D3D9_SRCS
+    "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_device_cached.cpp"
+    "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_adapter_ahb.cpp"
+    "${FF13_ROOT}/android/jni/dxvk_patches/vulkan_loader_custom.cpp"
+    "${FF13_ROOT}/android/jni/dxvk_patches/vulkan_presenter_lsfg.cpp"
+    "${FF13_ROOT}/android/jni/dxvk_patches/wsi_presenter_sdl2_custom.cpp"
+)
 set_target_properties(dxvk_d3d9 PROPERTIES SOURCES "${DXVK_D3D9_SRCS}")
-target_include_directories(dxvk_d3d9 PRIVATE "${FF13_REFS_SKYRIM}/android/app/jni/dxvk/src/dxvk")
+target_include_directories(dxvk_d3d9 PRIVATE
+    "${FF13_REFS_SKYRIM}/android/app/jni/dxvk/src"
+    "${FF13_REFS_SKYRIM}/android/app/jni/dxvk/src/dxvk"
+    "${FF13_REFS_SKYRIM}/android/app/jni/dxvk/src/vulkan"
+    "${FF13_ROOT}/android/jni"
+)
 target_compile_options(dxvk_d3d9 PRIVATE -march=armv8.2-a)
+target_link_libraries(dxvk_d3d9 PRIVATE ff13_gpu_lsfg log android)
 
 # ---- Lifted x86-32 -> ARM64 C chunks ----
 file(GLOB FF13_LIFTED_CHUNKS CONFIGURE_DEPENDS "${FF13_LIFTED_DIR}/ff13_[0-9][0-9].c")
@@ -132,6 +190,7 @@ target_link_options(main PRIVATE
 
 target_link_libraries(main PRIVATE
     SDL2
+    ff13_gpu_lsfg
     dxvk_d3d9
     z
     m

@@ -1,0 +1,46 @@
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+__attribute__((visibility("default"))) void  ff13_lsfg_init_from_env(const char *cache_dir);
+__attribute__((visibility("default"))) void  ff13_lsfg_set_config(int multiplier, int flow_scale, int perf_mode, const char *dll_path);
+__attribute__((visibility("default"))) int   ff13_lsfg_validate_dll(const char *dll_path, char *err_buf, size_t err_sz);
+__attribute__((visibility("default"))) void  ff13_lsfg_get_status(char *buf, size_t buf_sz);
+__attribute__((visibility("default"))) float ff13_lsfg_get_output_fps(void);
+
+/* Called from DXVK Presenter (vulkan_presenter_lsfg.cpp).
+ * Uses opaque 64-bit / void* Vulkan handles to stay decoupled from DXVK's bundled Vulkan headers.
+ * Returns:
+ *   0  -> LSFG inactive or unavailable; caller should execute standard vkQueuePresentKHR.
+ *   1  -> LSFG handled presentation of generated + native frames cleanly.
+ *  -1  -> Swapchain out-of-date / error; caller should pass VK_ERROR_OUT_OF_DATE_KHR.
+ */
+typedef struct {
+    void     *instance;          /* VkInstance */
+    void     *physicalDevice;    /* VkPhysicalDevice */
+    void     *device;            /* VkDevice */
+    void     *queue;             /* VkQueue */
+    uint32_t  queueFamily;
+    uint64_t  swapchain;         /* VkSwapchainKHR */
+    uint32_t  width;
+    uint32_t  height;
+    uint32_t  vkFormat;          /* VkFormat */
+    const uint64_t *swapImages;  /* const VkImage* */
+    uint32_t  swapImageCount;
+    uint32_t  curImageIndex;
+    uint64_t  waitPresentSem;    /* VkSemaphore */
+    void     *fnGetInstProcAddr; /* PFN_vkGetInstanceProcAddr */
+    void     *fnGetDevProcAddr;  /* PFN_vkGetDeviceProcAddr */
+} FF13LsfgPresentArgs;
+
+__attribute__((visibility("default"))) int  ff13_lsfg_present(const FF13LsfgPresentArgs *args);
+__attribute__((visibility("default"))) void ff13_lsfg_on_swapchain_destroy(void);
+
+#ifdef __cplusplus
+}
+#endif

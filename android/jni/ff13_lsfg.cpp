@@ -1,0 +1,1045 @@
+/* Vulkan Lossless Frame Generation (LSFG 3.1 / 3.1P) bridge for ff13-recomp Android.
+ *
+ * Shares 2 ping-pong input AHardwareBuffers and N (1..3) output AHardwareBuffers between
+ * DXVK's VkDevice and lsfg-vk-android's compute VkDevice (both routed through the same
+ * active Vulkan loader, e.g. Turnip via libadrenotools).
+ *
+ * Shaders are extracted at runtime from the player's own Lossless.dll, translated
+ * DXBC -> SPIR-V once, and cached in app-writable storage keyed by file size + FNV-1a.
+ * Zero GPU resources are allocated while multiplier <= 1 (LSFG Off).
+ */
+#include "ff13_lsfg.h"
+#include "ff13_gpu_driver.h"
+
+#ifdef __ANDROID__
+#include <android/hardware_buffer.h>
+#include <android/log.h>
+#include <dlfcn.h>
+#include <errno.h>
+#include <time.h>
+#include <unistd.h>
+#include <vulkan/vulkan.h>
+#include <vulkan/vulkan_android.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <string>
+#include <unordered_set>
+#include <vector>
+
+#include <extract/extract.hpp>
+#include <extract/trans.hpp>
+#include <lsfg_3_1.hpp>
+#include <lsfg_3_1p.hpp>
+
+#define LSFG_LOGI(...) __android_log_print(ANDROID_LOG_INFO, "FF13Lsfg", __VA_ARGS__)
+#define LSFG_LOGW(...) __android_log_print(ANDROID_LOG_WARN, "FF13Lsfg", __VA_ARGS__)
+
+namespace {
+
+constexpr uint32_t kSpirvMagic = 0x07230203u;
+constexpr size_t   kMaxGen     = 3;
+
+std::mutex       g_cfg_mtx;
+std::string      g_dll_path;
+std::string      g_cache_root;
+std::atomic<int> g_mult{1};
+std::atomic<int> g_flow{75};
+std::atomic<int> g_perf{1};
+
+std::mutex         g_status_mtx;
+std::string        g_status = "Off";
+std::atomic<float> g_out_fps{0.0f};
+
+void set_status(const std::string &s) {
+    std::lock_guard<std::mutex> lk(g_status_mtx);
+    g_status = s;
+}
+
+struct AhbApi {
+    int  (*allocate)(const AHardwareBuffer_Desc *, AHardwareBuffer **) = nullptr;
+    void (*release)(AHardwareBuffer *) = nullptr;
+    bool loaded = false;
+} g_ahb;
+
+bool load_ahb_api(std::string &why) {
+    if (g_ahb.loaded) return g_ahb.allocate && g_ahb.release;
+    g_ahb.loaded = true;
+    void *nw = dlopen("libnativewindow.so", RTLD_NOW | RTLD_LOCAL);
+    if (nw) {
+        g_ahb.allocate = reinterpret_cast<decltype(g_ahb.allocate)>(dlsym(nw, "AHardwareBuffer_allocate"));
+        g_ahb.release  = reinterpret_cast<decltype(g_ahb.release)>(dlsym(nw, "AHardwareBuffer_release"));
+    }
+    if (!g_ahb.allocate || !g_ahb.release) {
+        why = "AHardwareBuffer API unavailable";
+        return false;
+    }
+    return true;
+}
+
+struct SharedAhbImage {
+    AHardwareBuffer *ahb = nullptr;
+    VkImage          image = VK_NULL_HANDLE;
+    VkDeviceMemory   memory = VK_NULL_HANDLE;
+    bool             initialized = false;
+};
+
+struct DevFns {
+    PFN_vkGetDeviceProcAddr                            getDevProc = nullptr;
+    PFN_vkCreateImage                                  createImage = nullptr;
+    PFN_vkDestroyImage                                 destroyImage = nullptr;
+    PFN_vkAllocateMemory                               allocateMemory = nullptr;
+    PFN_vkFreeMemory                                   freeMemory = nullptr;
+    PFN_vkBindImageMemory                              bindImageMemory = nullptr;
+    PFN_vkGetAndroidHardwareBufferPropertiesANDROID    getAhbProps = nullptr;
+    PFN_vkCreateCommandPool                            createCmdPool = nullptr;
+    PFN_vkDestroyCommandPool                           destroyCmdPool = nullptr;
+    PFN_vkAllocateCommandBuffers                       allocCmdBufs = nullptr;
+    PFN_vkFreeCommandBuffers                           freeCmdBufs = nullptr;
+    PFN_vkResetCommandBuffer                           resetCmdBuf = nullptr;
+    PFN_vkBeginCommandBuffer                           beginCmdBuf = nullptr;
+    PFN_vkEndCommandBuffer                             endCmdBuf = nullptr;
+    PFN_vkCmdPipelineBarrier                           cmdBarrier = nullptr;
+    PFN_vkCmdBlitImage                                 cmdBlit = nullptr;
+    PFN_vkQueueSubmit                                  queueSubmit = nullptr;
+    PFN_vkQueuePresentKHR                              queuePresent = nullptr;
+    PFN_vkAcquireNextImageKHR                          acquireNext = nullptr;
+    PFN_vkCreateFence                                  createFence = nullptr;
+    PFN_vkDestroyFence                                 destroyFence = nullptr;
+    PFN_vkWaitForFences                                waitFences = nullptr;
+    PFN_vkResetFences                                  resetFences = nullptr;
+    PFN_vkCreateSemaphore                              createSem = nullptr;
+    PFN_vkDestroySemaphore                             destroySem = nullptr;
+    PFN_vkDeviceWaitIdle                               devWaitIdle = nullptr;
+
+    bool load(VkDevice dev, PFN_vkGetDeviceProcAddr gdpa) {
+        getDevProc = gdpa;
+#define DFN(field, name) field = reinterpret_cast<decltype(field)>(gdpa(dev, #name))
+        DFN(createImage,    vkCreateImage);
+        DFN(destroyImage,   vkDestroyImage);
+        DFN(allocateMemory, vkAllocateMemory);
+        DFN(freeMemory,     vkFreeMemory);
+        DFN(bindImageMemory,vkBindImageMemory);
+        DFN(getAhbProps,    vkGetAndroidHardwareBufferPropertiesANDROID);
+        DFN(createCmdPool,  vkCreateCommandPool);
+        DFN(destroyCmdPool, vkDestroyCommandPool);
+        DFN(allocCmdBufs,   vkAllocateCommandBuffers);
+        DFN(freeCmdBufs,    vkFreeCommandBuffers);
+        DFN(resetCmdBuf,    vkResetCommandBuffer);
+        DFN(beginCmdBuf,    vkBeginCommandBuffer);
+        DFN(endCmdBuf,      vkEndCommandBuffer);
+        DFN(cmdBarrier,     vkCmdPipelineBarrier);
+        DFN(cmdBlit,        vkCmdBlitImage);
+        DFN(queueSubmit,    vkQueueSubmit);
+        DFN(queuePresent,   vkQueuePresentKHR);
+        DFN(acquireNext,    vkAcquireNextImageKHR);
+        DFN(createFence,    vkCreateFence);
+        DFN(destroyFence,   vkDestroyFence);
+        DFN(waitFences,     vkWaitForFences);
+        DFN(resetFences,    vkResetFences);
+        DFN(createSem,      vkCreateSemaphore);
+        DFN(destroySem,     vkDestroySemaphore);
+        DFN(devWaitIdle,    vkDeviceWaitIdle);
+#undef DFN
+        return createImage && allocateMemory && bindImageMemory && getAhbProps &&
+               createCmdPool && allocCmdBufs && cmdBarrier && cmdBlit &&
+               queueSubmit && queuePresent && acquireNext && createFence && createSem;
+    }
+};
+
+struct ChainState {
+    std::mutex  mtx;
+    bool        gpuProbed = false;
+    bool        gpuOk = false;
+    std::string gpuWhy;
+    uint64_t    deviceUuid = 0;
+
+    std::string failedKey;
+    std::string activeKey;
+    bool        active = false;
+    bool        usePerf = true;
+    int32_t     ctxId = -1;
+    size_t      genCount = 0;
+    uint32_t    width = 0;
+    uint32_t    height = 0;
+    uint32_t    flip = 0;
+    uint64_t    frameNo = 0;
+
+    VkDevice        dxvkDev = VK_NULL_HANDLE;
+    DevFns          fn{};
+    VkCommandPool   cmdPool = VK_NULL_HANDLE;
+    VkCommandBuffer cmdBuf = VK_NULL_HANDLE;
+    VkFence         fence = VK_NULL_HANDLE;
+    VkSemaphore     blitDoneSem = VK_NULL_HANDLE;
+    VkSemaphore     acqSem = VK_NULL_HANDLE;
+
+    SharedAhbImage  inputs[2];
+    SharedAhbImage  outputs[kMaxGen];
+
+    // Rolling output FPS & frame interval smoother
+    int64_t  lastNativeNs = 0;
+    double   smoothIntervalNs = 33333333.0;
+    int64_t  fpsWinStartNs = 0;
+    uint32_t fpsWinOutputs = 0;
+};
+
+ChainState S;
+
+int64_t now_monotonic_ns() {
+    struct timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000ll + (int64_t)ts.tv_nsec;
+}
+
+void sleep_until_ns(int64_t target_ns) {
+    int64_t now = now_monotonic_ns();
+    if (target_ns <= now + 300000ll) return;
+    struct timespec ts{};
+    ts.tv_sec  = (time_t)(target_ns / 1000000000ll);
+    ts.tv_nsec = (long)(target_ns % 1000000000ll);
+    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr) == EINTR) {}
+}
+
+void destroy_ahb_image(SharedAhbImage &img) {
+    if (S.dxvkDev != VK_NULL_HANDLE) {
+        if (img.image != VK_NULL_HANDLE && S.fn.destroyImage) S.fn.destroyImage(S.dxvkDev, img.image, nullptr);
+        if (img.memory != VK_NULL_HANDLE && S.fn.freeMemory)  S.fn.freeMemory(S.dxvkDev, img.memory, nullptr);
+    }
+    if (img.ahb && g_ahb.release) g_ahb.release(img.ahb);
+    img = SharedAhbImage{};
+}
+
+void teardown_locked() {
+    if (S.active) {
+        try {
+            if (S.usePerf) {
+                LSFG_3_1P::waitIdle();
+                if (S.ctxId >= 0) LSFG_3_1P::deleteContext(S.ctxId);
+                LSFG_3_1P::finalize();
+            } else {
+                LSFG_3_1::waitIdle();
+                if (S.ctxId >= 0) LSFG_3_1::deleteContext(S.ctxId);
+                LSFG_3_1::finalize();
+            }
+        } catch (const std::exception &e) {
+            LSFG_LOGW("LSFG cleanup warning: %s", e.what());
+        }
+    }
+    if (S.dxvkDev != VK_NULL_HANDLE) {
+        if (S.fn.devWaitIdle) S.fn.devWaitIdle(S.dxvkDev);
+        for (auto &inp : S.inputs)  destroy_ahb_image(inp);
+        for (auto &out : S.outputs) destroy_ahb_image(out);
+        if (S.fence != VK_NULL_HANDLE && S.fn.destroyFence) S.fn.destroyFence(S.dxvkDev, S.fence, nullptr);
+        if (S.blitDoneSem != VK_NULL_HANDLE && S.fn.destroySem) S.fn.destroySem(S.dxvkDev, S.blitDoneSem, nullptr);
+        if (S.acqSem != VK_NULL_HANDLE && S.fn.destroySem) S.fn.destroySem(S.dxvkDev, S.acqSem, nullptr);
+        if (S.cmdPool != VK_NULL_HANDLE && S.fn.destroyCmdPool) S.fn.destroyCmdPool(S.dxvkDev, S.cmdPool, nullptr);
+    }
+    S.active = false;
+    S.ctxId = -1;
+    S.genCount = 0;
+    S.width = S.height = 0;
+    S.flip = 0;
+    S.frameNo = 0;
+    S.dxvkDev = VK_NULL_HANDLE;
+    S.cmdPool = VK_NULL_HANDLE;
+    S.cmdBuf = VK_NULL_HANDLE;
+    S.fence = VK_NULL_HANDLE;
+    S.blitDoneSem = VK_NULL_HANDLE;
+    S.acqSem = VK_NULL_HANDLE;
+    S.activeKey.clear();
+    S.lastNativeNs = 0;
+    S.fpsWinStartNs = 0;
+    S.fpsWinOutputs = 0;
+    g_out_fps.store(0.0f, std::memory_order_relaxed);
+}
+
+bool probe_gpu_locked(VkInstance inst, VkPhysicalDevice pd, PFN_vkGetInstanceProcAddr gipa, std::string &why) {
+    if (S.gpuProbed) {
+        if (!S.gpuOk) why = S.gpuWhy;
+        return S.gpuOk;
+    }
+    S.gpuProbed = true;
+    S.gpuOk = false;
+
+    auto getProps   = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(gipa(inst, "vkGetPhysicalDeviceProperties"));
+    auto enumExts   = reinterpret_cast<PFN_vkEnumerateDeviceExtensionProperties>(gipa(inst, "vkEnumerateDeviceExtensionProperties"));
+    auto getFeats2  = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(gipa(inst, "vkGetPhysicalDeviceFeatures2"));
+    if (!getProps || !enumExts) {
+        S.gpuWhy = why = "Vulkan instance functions missing";
+        return false;
+    }
+
+    VkPhysicalDeviceProperties props{};
+    getProps(pd, &props);
+
+    uint32_t ec = 0;
+    enumExts(pd, nullptr, &ec, nullptr);
+    std::vector<VkExtensionProperties> extList(ec);
+    if (ec > 0) enumExts(pd, nullptr, &ec, extList.data());
+    std::unordered_set<std::string> exts;
+    for (const auto &e : extList) exts.insert(e.extensionName);
+    auto hasExt = [&](const char *n) { return exts.find(n) != exts.end(); };
+
+    if (!hasExt(VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME)) {
+        S.gpuWhy = why = "Driver lacks AHardwareBuffer sharing extension";
+        return false;
+    }
+
+    bool hasRob2 = hasExt(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
+    VkPhysicalDeviceRobustness2FeaturesEXT rob2{};
+    rob2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT;
+    VkPhysicalDeviceVulkan12Features vk12{};
+    vk12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+    VkPhysicalDeviceTimelineSemaphoreFeaturesKHR tlExt{};
+    tlExt.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES_KHR;
+    VkPhysicalDeviceVulkanMemoryModelFeaturesKHR vmmExt{};
+    vmmExt.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES_KHR;
+    VkPhysicalDeviceFeatures2 feats2{};
+    feats2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+
+    bool api12 = props.apiVersion >= VK_API_VERSION_1_2;
+    void **tail = &feats2.pNext;
+    if (hasRob2) { *tail = &rob2; tail = &rob2.pNext; }
+    if (api12) {
+        *tail = &vk12;
+        tail = &vk12.pNext;
+    } else {
+        if (hasExt(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME)) { *tail = &tlExt; tail = &tlExt.pNext; }
+        if (hasExt(VK_KHR_VULKAN_MEMORY_MODEL_EXTENSION_NAME)) { *tail = &vmmExt; tail = &vmmExt.pNext; }
+    }
+    if (getFeats2) getFeats2(pd, &feats2);
+
+    if (!hasRob2 || !rob2.nullDescriptor) {
+        S.gpuWhy = why = "Driver lacks VK_EXT_robustness2/nullDescriptor (select Turnip driver in Settings > GPU Driver)";
+        return false;
+    }
+    bool hasTimeline = api12 ? (vk12.timelineSemaphore == VK_TRUE) : (tlExt.timelineSemaphore == VK_TRUE);
+    bool hasVmm      = api12 ? (vk12.vulkanMemoryModel == VK_TRUE) : (vmmExt.vulkanMemoryModel == VK_TRUE);
+    if (!hasTimeline || !hasVmm) {
+        S.gpuWhy = why = "Driver lacks Vulkan 1.2 timelineSemaphore/vulkanMemoryModel (select Turnip driver)";
+        return false;
+    }
+
+    S.deviceUuid = (static_cast<uint64_t>(props.vendorID) << 32) | props.deviceID;
+    S.gpuOk = true;
+    LSFG_LOGI("GPU ready for LSFG: %s (Vulkan %u.%u.%u, uuid=0x%016llx)",
+              props.deviceName,
+              VK_API_VERSION_MAJOR(props.apiVersion),
+              VK_API_VERSION_MINOR(props.apiVersion),
+              VK_API_VERSION_PATCH(props.apiVersion),
+              (unsigned long long)S.deviceUuid);
+    return true;
+}
+
+bool create_shared_ahb(SharedAhbImage &out, uint32_t w, uint32_t h, VkDevice dev, const DevFns &fn) {
+    AHardwareBuffer_Desc desc{};
+    desc.width  = w;
+    desc.height = h;
+    desc.layers = 1;
+    desc.format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
+    desc.usage  = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT;
+    if (g_ahb.allocate(&desc, &out.ahb) != 0 || !out.ahb) return false;
+
+    VkAndroidHardwareBufferPropertiesANDROID ahbProps{};
+    ahbProps.sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID;
+    if (fn.getAhbProps(dev, out.ahb, &ahbProps) != VK_SUCCESS) return false;
+
+    VkExternalMemoryImageCreateInfo extImg{};
+    extImg.sType       = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
+    extImg.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
+
+    VkImageCreateInfo ici{};
+    ici.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    ici.pNext         = &extImg;
+    ici.imageType     = VK_IMAGE_TYPE_2D;
+    ici.format        = VK_FORMAT_R8G8B8A8_UNORM;
+    ici.extent        = { w, h, 1 };
+    ici.mipLevels     = 1;
+    ici.arrayLayers   = 1;
+    ici.samples       = VK_SAMPLE_COUNT_1_BIT;
+    ici.tiling        = VK_IMAGE_TILING_OPTIMAL;
+    ici.usage         = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    ici.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
+    ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+    if (fn.createImage(dev, &ici, nullptr, &out.image) != VK_SUCCESS) return false;
+
+    uint32_t memIdx = UINT32_MAX;
+    for (uint32_t i = 0; i < 32; ++i) {
+        if (ahbProps.memoryTypeBits & (1u << i)) { memIdx = i; break; }
+    }
+    if (memIdx == UINT32_MAX) return false;
+
+    VkImportAndroidHardwareBufferInfoANDROID importInfo{};
+    importInfo.sType  = VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID;
+    importInfo.buffer = out.ahb;
+
+    VkMemoryDedicatedAllocateInfo dedInfo{};
+    dedInfo.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
+    dedInfo.pNext = &importInfo;
+    dedInfo.image = out.image;
+
+    VkMemoryAllocateInfo mai{};
+    mai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    mai.pNext           = &dedInfo;
+    mai.allocationSize  = ahbProps.allocationSize;
+    mai.memoryTypeIndex = memIdx;
+
+    if (fn.allocateMemory(dev, &mai, nullptr, &out.memory) != VK_SUCCESS) return false;
+    if (fn.bindImageMemory(dev, out.image, out.memory, 0) != VK_SUCCESS) return false;
+    out.initialized = false;
+    return true;
+}
+
+bool compute_dll_key(const std::string &path, std::string &keyOut) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    uint64_t hash = 14695981039346656037ull;
+    uint64_t total = 0;
+    char buf[65536];
+    while (f.read(buf, sizeof(buf)) || f.gcount() > 0) {
+        size_t n = (size_t)f.gcount();
+        total += n;
+        for (size_t i = 0; i < n; ++i) {
+            hash ^= (uint8_t)buf[i];
+            hash *= 1099511628211ull;
+        }
+    }
+    if (total == 0) return false;
+    char hex[64];
+    std::snprintf(hex, sizeof(hex), "%llu_%016llx", (unsigned long long)total, (unsigned long long)hash);
+    keyOut = hex;
+    return true;
+}
+
+std::string sanitize_shader_name(const std::string &name) {
+    std::string out;
+    out.reserve(name.size() + 4);
+    for (char c : name) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') out.push_back(c);
+        else if (c == '[') out.push_back('_');
+    }
+    out += ".spv";
+    return out;
+}
+
+bool read_spv_file(const std::filesystem::path &p, std::vector<uint8_t> &out) {
+    std::ifstream f(p, std::ios::binary | std::ios::ate);
+    if (!f) return false;
+    auto sz = f.tellg();
+    if (sz < 20 || (sz % 4) != 0) return false;
+    f.seekg(0);
+    out.resize((size_t)sz);
+    if (!f.read(reinterpret_cast<char *>(out.data()), sz)) return false;
+    uint32_t magic = 0;
+    std::memcpy(&magic, out.data(), 4);
+    return magic == kSpirvMagic;
+}
+
+void write_spv_file(const std::filesystem::path &p, const std::vector<uint8_t> &spv) {
+    if (p.empty() || spv.empty()) return;
+    std::filesystem::path tmp = p.string() + ".tmp";
+    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+    if (!f) return;
+    f.write(reinterpret_cast<const char *>(spv.data()), (std::streamsize)spv.size());
+    f.close();
+    std::error_code ec;
+    std::filesystem::rename(tmp, p, ec);
+}
+
+static void compute_lsfg_extent(uint32_t swapW, uint32_t swapH, uint32_t &outW, uint32_t &outH) {
+    uint32_t targetW = swapW;
+    uint32_t targetH = swapH;
+    const char *ew = std::getenv("FF13_WIDTH");
+    const char *eh = std::getenv("FF13_HEIGHT");
+    if (ew && eh) {
+        int gw = std::atoi(ew);
+        int gh = std::atoi(eh);
+        if (gw >= 320 && gh >= 180) {
+            targetW = std::min<uint32_t>(swapW, (uint32_t)gw);
+            targetH = std::min<uint32_t>(swapH, (uint32_t)gh);
+        }
+    }
+    /* Cap mobile LSFG internal processing to 720p max so Adreno 6xx compute stays fast. */
+    if (targetW > 1280u) {
+        targetH = (uint32_t)((uint64_t)targetH * 1280u / targetW);
+        targetW = 1280u;
+    }
+    if (targetH > 720u) {
+        targetW = (uint32_t)((uint64_t)targetW * 720u / targetH);
+        targetH = 720u;
+    }
+    outW = std::max<uint32_t>(64u, targetW & ~7u);
+    outH = std::max<uint32_t>(64u, targetH & ~7u);
+}
+
+bool init_chain_locked(const FF13LsfgPresentArgs *args, int mult, int flow, bool perf,
+                       const std::string &dllPath, const std::string &key, std::string &why) {
+    teardown_locked();
+
+    if (!load_ahb_api(why)) return false;
+    auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(args->fnGetInstProcAddr);
+    auto gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(args->fnGetDevProcAddr);
+    VkInstance       inst = reinterpret_cast<VkInstance>(args->instance);
+    VkPhysicalDevice pd   = reinterpret_cast<VkPhysicalDevice>(args->physicalDevice);
+    VkDevice         dev  = reinterpret_cast<VkDevice>(args->device);
+    if (!gipa || !gdpa || !inst || !pd || !dev) {
+        why = "Missing Vulkan handles";
+        return false;
+    }
+    if (!probe_gpu_locked(inst, pd, gipa, why)) return false;
+    if (!S.fn.load(dev, gdpa)) {
+        why = "DXVK device missing AHardwareBuffer Vulkan functions (restart required or driver unsupported)";
+        return false;
+    }
+    S.dxvkDev = dev;
+
+    std::string dllKey;
+    if (!compute_dll_key(dllPath, dllKey)) {
+        why = "Lossless.dll not found";
+        return false;
+    }
+
+    std::filesystem::path cacheDir;
+    {
+        std::lock_guard<std::mutex> lk(g_cfg_mtx);
+        if (!g_cache_root.empty()) {
+            cacheDir = std::filesystem::path(g_cache_root) / dllKey;
+            std::error_code ec;
+            std::filesystem::create_directories(cacheDir, ec);
+            if (ec) cacheDir.clear();
+        }
+    }
+
+    uint32_t lsfgW = args->width, lsfgH = args->height;
+    compute_lsfg_extent(args->width, args->height, lsfgW, lsfgH);
+
+    size_t genCount = (size_t)std::clamp(mult - 1, 1, (int)kMaxGen);
+    for (auto &inp : S.inputs) {
+        if (!create_shared_ahb(inp, lsfgW, lsfgH, dev, S.fn)) {
+            why = "Failed to allocate/import input AHardwareBuffer";
+            teardown_locked();
+            return false;
+        }
+    }
+    std::vector<AHardwareBuffer *> outAhbs;
+    outAhbs.reserve(genCount);
+    for (size_t i = 0; i < genCount; ++i) {
+        if (!create_shared_ahb(S.outputs[i], lsfgW, lsfgH, dev, S.fn)) {
+            why = "Failed to allocate/import output AHardwareBuffer";
+            teardown_locked();
+            return false;
+        }
+        outAhbs.push_back(S.outputs[i].ahb);
+    }
+
+    VkCommandPoolCreateInfo cpci{};
+    cpci.sType            = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+    cpci.flags            = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    cpci.queueFamilyIndex = args->queueFamily;
+    if (S.fn.createCmdPool(dev, &cpci, nullptr, &S.cmdPool) != VK_SUCCESS) {
+        why = "vkCreateCommandPool failed";
+        teardown_locked();
+        return false;
+    }
+    VkCommandBufferAllocateInfo cbai{};
+    cbai.sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    cbai.commandPool        = S.cmdPool;
+    cbai.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    cbai.commandBufferCount = 1;
+    if (S.fn.allocCmdBufs(dev, &cbai, &S.cmdBuf) != VK_SUCCESS) {
+        why = "vkAllocateCommandBuffers failed";
+        teardown_locked();
+        return false;
+    }
+
+    VkFenceCreateInfo fci{};
+    fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    VkSemaphoreCreateInfo sci{};
+    sci.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+    if (S.fn.createFence(dev, &fci, nullptr, &S.fence) != VK_SUCCESS ||
+        S.fn.createSem(dev, &sci, nullptr, &S.blitDoneSem) != VK_SUCCESS ||
+        S.fn.createSem(dev, &sci, nullptr, &S.acqSem) != VK_SUCCESS) {
+        why = "Failed to create LSFG sync primitives";
+        teardown_locked();
+        return false;
+    }
+
+    bool extracted = false;
+    size_t hits = 0, translated = 0;
+    auto shaderLoader = [&](const std::string &name) -> std::vector<uint8_t> {
+        std::filesystem::path cf;
+        if (!cacheDir.empty()) {
+            cf = cacheDir / sanitize_shader_name(name);
+            std::vector<uint8_t> cached;
+            if (read_spv_file(cf, cached)) {
+                ++hits;
+                return cached;
+            }
+        }
+        if (!extracted) {
+            Extract::extractShaders(dllPath);
+            extracted = true;
+        }
+        auto dxbc = Extract::getShader(name);
+        auto spv  = Extract::translateShader(std::move(dxbc));
+        if (spv.size() < 20) throw std::runtime_error("Empty SPIR-V for " + name);
+        write_spv_file(cf, spv);
+        ++translated;
+        return spv;
+    };
+
+    try {
+        float flowInvScale = 100.0f / (float)std::clamp(flow, 25, 100);
+        VkExtent2D ext{ lsfgW, lsfgH };
+        if (perf) {
+            LSFG_3_1P::initialize(S.deviceUuid, false, flowInvScale, (uint64_t)genCount, shaderLoader);
+            S.ctxId = LSFG_3_1P::createContextFromAHB(S.inputs[0].ahb, S.inputs[1].ahb, outAhbs, ext, VK_FORMAT_R8G8B8A8_UNORM);
+        } else {
+            LSFG_3_1::initialize(S.deviceUuid, false, flowInvScale, (uint64_t)genCount, shaderLoader);
+            S.ctxId = LSFG_3_1::createContextFromAHB(S.inputs[0].ahb, S.inputs[1].ahb, outAhbs, ext, VK_FORMAT_R8G8B8A8_UNORM);
+        }
+        if (extracted) Extract::clearShaders();
+    } catch (const std::exception &e) {
+        if (extracted) Extract::clearShaders();
+        why = std::string("LSFG init failed: ") + e.what();
+        teardown_locked();
+        return false;
+    }
+
+    S.active    = true;
+    S.usePerf   = perf;
+    S.genCount  = genCount;
+    S.width     = lsfgW;
+    S.height    = lsfgH;
+    S.activeKey = key;
+    S.flip      = 0;
+    S.frameNo   = 0;
+    LSFG_LOGI("LSFG %s active (%ux%u -> swap %ux%u, %dx, flow=%d%%, spv_cache_hits=%zu, translated=%zu)",
+              perf ? "3.1P" : "3.1", lsfgW, lsfgH, args->width, args->height, mult, flow, hits, translated);
+    set_status(std::string("Active (") + std::to_string(mult) + "x " + (perf ? "3.1P" : "3.1") + ")");
+    return true;
+}
+
+bool blit_swap_to_input(const FF13LsfgPresentArgs *args, SharedAhbImage &dstInput) {
+    VkQueue queue = reinterpret_cast<VkQueue>(args->queue);
+    VkImage swapImg = reinterpret_cast<VkImage>(args->swapImages[args->curImageIndex]);
+    VkSemaphore waitSem = reinterpret_cast<VkSemaphore>(args->waitPresentSem);
+
+    S.fn.resetCmdBuf(S.cmdBuf, 0);
+    VkCommandBufferBeginInfo bi{};
+    bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (S.fn.beginCmdBuf(S.cmdBuf, &bi) != VK_SUCCESS) return false;
+
+    VkImageMemoryBarrier pre[2]{};
+    // Swapchain image: PRESENT_SRC_KHR -> TRANSFER_SRC_OPTIMAL
+    pre[0].sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    pre[0].srcAccessMask       = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    pre[0].dstAccessMask       = VK_ACCESS_TRANSFER_READ_BIT;
+    pre[0].oldLayout           = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    pre[0].newLayout           = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    pre[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    pre[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    pre[0].image               = swapImg;
+    pre[0].subresourceRange    = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+
+    // Input AHB: acquire from EXTERNAL -> TRANSFER_DST_OPTIMAL
+    pre[1].sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    pre[1].srcAccessMask       = 0;
+    pre[1].dstAccessMask       = VK_ACCESS_TRANSFER_WRITE_BIT;
+    pre[1].oldLayout           = dstInput.initialized ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED;
+    pre[1].newLayout           = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    pre[1].srcQueueFamilyIndex = dstInput.initialized ? VK_QUEUE_FAMILY_EXTERNAL : VK_QUEUE_FAMILY_IGNORED;
+    pre[1].dstQueueFamilyIndex = dstInput.initialized ? args->queueFamily : VK_QUEUE_FAMILY_IGNORED;
+    pre[1].image               = dstInput.image;
+    pre[1].subresourceRange    = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+
+    S.fn.cmdBarrier(S.cmdBuf,
+                    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    0, 0, nullptr, 0, nullptr, 2, pre);
+
+    VkImageBlit region{};
+    region.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+    region.srcOffsets[1]  = { (int32_t)args->width, (int32_t)args->height, 1 };
+    region.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+    region.dstOffsets[1]  = { (int32_t)S.width, (int32_t)S.height, 1 };
+    S.fn.cmdBlit(S.cmdBuf,
+                 swapImg, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                 dstInput.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                 1, &region, VK_FILTER_LINEAR);
+
+    VkImageMemoryBarrier post[2]{};
+    // Swapchain image back to PRESENT_SRC_KHR
+    post[0].sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    post[0].srcAccessMask       = VK_ACCESS_TRANSFER_READ_BIT;
+    post[0].dstAccessMask       = VK_ACCESS_MEMORY_READ_BIT;
+    post[0].oldLayout           = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    post[0].newLayout           = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    post[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    post[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    post[0].image               = swapImg;
+    post[0].subresourceRange    = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+
+    // Input AHB: TRANSFER_DST_OPTIMAL -> GENERAL & release to EXTERNAL for LSFG compute device
+    post[1].sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    post[1].srcAccessMask       = VK_ACCESS_TRANSFER_WRITE_BIT;
+    post[1].dstAccessMask       = 0;
+    post[1].oldLayout           = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    post[1].newLayout           = VK_IMAGE_LAYOUT_GENERAL;
+    post[1].srcQueueFamilyIndex = args->queueFamily;
+    post[1].dstQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
+    post[1].image               = dstInput.image;
+    post[1].subresourceRange    = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+
+    S.fn.cmdBarrier(S.cmdBuf,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                    0, 0, nullptr, 0, nullptr, 2, post);
+
+    if (S.fn.endCmdBuf(S.cmdBuf) != VK_SUCCESS) return false;
+
+    S.fn.resetFences(S.dxvkDev, 1, &S.fence);
+    VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    VkSubmitInfo si{};
+    si.sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    si.waitSemaphoreCount   = waitSem != VK_NULL_HANDLE ? 1u : 0u;
+    si.pWaitSemaphores      = waitSem != VK_NULL_HANDLE ? &waitSem : nullptr;
+    si.pWaitDstStageMask    = waitSem != VK_NULL_HANDLE ? &waitStage : nullptr;
+    si.commandBufferCount   = 1;
+    si.pCommandBuffers      = &S.cmdBuf;
+
+    if (S.fn.queueSubmit(queue, 1, &si, S.fence) != VK_SUCCESS) return false;
+    if (S.fn.waitFences(S.dxvkDev, 1, &S.fence, VK_TRUE, 2000000000ull) != VK_SUCCESS) return false;
+    dstInput.initialized = true;
+    return true;
+}
+
+VkResult blit_ahb_and_present(const FF13LsfgPresentArgs *args, SharedAhbImage &srcAhb,
+                              uint32_t swapIdx, VkSemaphore waitAcqSem) {
+    VkQueue queue = reinterpret_cast<VkQueue>(args->queue);
+    VkSwapchainKHR sc = reinterpret_cast<VkSwapchainKHR>(args->swapchain);
+    VkImage swapImg = reinterpret_cast<VkImage>(args->swapImages[swapIdx]);
+
+    S.fn.resetCmdBuf(S.cmdBuf, 0);
+    VkCommandBufferBeginInfo bi{};
+    bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (S.fn.beginCmdBuf(S.cmdBuf, &bi) != VK_SUCCESS) return VK_ERROR_DEVICE_LOST;
+
+    VkImageMemoryBarrier pre[2]{};
+    // Acquire AHB from EXTERNAL -> TRANSFER_SRC_OPTIMAL
+    pre[0].sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    pre[0].srcAccessMask       = 0;
+    pre[0].dstAccessMask       = VK_ACCESS_TRANSFER_READ_BIT;
+    pre[0].oldLayout           = VK_IMAGE_LAYOUT_GENERAL;
+    pre[0].newLayout           = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    pre[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
+    pre[0].dstQueueFamilyIndex = args->queueFamily;
+    pre[0].image               = srcAhb.image;
+    pre[0].subresourceRange    = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+
+    // Swapchain image: UNDEFINED -> TRANSFER_DST_OPTIMAL
+    pre[1].sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    pre[1].srcAccessMask       = 0;
+    pre[1].dstAccessMask       = VK_ACCESS_TRANSFER_WRITE_BIT;
+    pre[1].oldLayout           = VK_IMAGE_LAYOUT_UNDEFINED;
+    pre[1].newLayout           = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    pre[1].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    pre[1].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    pre[1].image               = swapImg;
+    pre[1].subresourceRange    = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+
+    S.fn.cmdBarrier(S.cmdBuf,
+                    VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    0, 0, nullptr, 0, nullptr, 2, pre);
+
+    VkImageBlit region{};
+    region.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+    region.srcOffsets[1]  = { (int32_t)S.width, (int32_t)S.height, 1 };
+    region.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+    region.dstOffsets[1]  = { (int32_t)args->width, (int32_t)args->height, 1 };
+    S.fn.cmdBlit(S.cmdBuf,
+                 srcAhb.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                 swapImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                 1, &region, VK_FILTER_LINEAR);
+
+    VkImageMemoryBarrier post[2]{};
+    // Release AHB back to EXTERNAL in GENERAL
+    post[0].sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    post[0].srcAccessMask       = VK_ACCESS_TRANSFER_READ_BIT;
+    post[0].dstAccessMask       = 0;
+    post[0].oldLayout           = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    post[0].newLayout           = VK_IMAGE_LAYOUT_GENERAL;
+    post[0].srcQueueFamilyIndex = args->queueFamily;
+    post[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
+    post[0].image               = srcAhb.image;
+    post[0].subresourceRange    = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+
+    // Swapchain image -> PRESENT_SRC_KHR
+    post[1].sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    post[1].srcAccessMask       = VK_ACCESS_TRANSFER_WRITE_BIT;
+    post[1].dstAccessMask       = 0;
+    post[1].oldLayout           = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    post[1].newLayout           = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    post[1].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    post[1].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    post[1].image               = swapImg;
+    post[1].subresourceRange    = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+
+    S.fn.cmdBarrier(S.cmdBuf,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                    0, 0, nullptr, 0, nullptr, 2, post);
+
+    if (S.fn.endCmdBuf(S.cmdBuf) != VK_SUCCESS) return VK_ERROR_DEVICE_LOST;
+
+    S.fn.resetFences(S.dxvkDev, 1, &S.fence);
+    VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    VkSubmitInfo si{};
+    si.sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    si.waitSemaphoreCount   = waitAcqSem != VK_NULL_HANDLE ? 1u : 0u;
+    si.pWaitSemaphores      = waitAcqSem != VK_NULL_HANDLE ? &waitAcqSem : nullptr;
+    si.pWaitDstStageMask    = waitAcqSem != VK_NULL_HANDLE ? &waitStage : nullptr;
+    si.commandBufferCount   = 1;
+    si.pCommandBuffers      = &S.cmdBuf;
+    si.signalSemaphoreCount = 1;
+    si.pSignalSemaphores    = &S.blitDoneSem;
+
+    VkResult sr = S.fn.queueSubmit(queue, 1, &si, S.fence);
+    if (sr != VK_SUCCESS) return sr;
+
+    VkPresentInfoKHR pi{};
+    pi.sType              = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+    pi.waitSemaphoreCount = 1;
+    pi.pWaitSemaphores    = &S.blitDoneSem;
+    pi.swapchainCount     = 1;
+    pi.pSwapchains        = &sc;
+    pi.pImageIndices      = &swapIdx;
+    VkResult pr = S.fn.queuePresent(queue, &pi);
+    S.fn.waitFences(S.dxvkDev, 1, &S.fence, VK_TRUE, 2000000000ull);
+    return pr;
+}
+
+} // namespace
+
+extern "C" {
+
+void ff13_lsfg_init_from_env(const char *cache_dir) {
+    std::lock_guard<std::mutex> lk(g_cfg_mtx);
+    if (cache_dir && *cache_dir) g_cache_root = cache_dir;
+    const char *m = std::getenv("FF13_LSFG_MULT");
+    const char *f = std::getenv("FF13_LSFG_FLOW");
+    const char *p = std::getenv("FF13_LSFG_PERF");
+    const char *d = std::getenv("FF13_LSFG_DLL");
+    if (m && *m) g_mult.store(std::clamp(std::atoi(m), 1, 4), std::memory_order_relaxed);
+    if (f && *f) g_flow.store(std::clamp(std::atoi(f), 25, 100), std::memory_order_relaxed);
+    if (p && *p) g_perf.store(p[0] != '0' ? 1 : 0, std::memory_order_relaxed);
+    if (d && *d) g_dll_path = d;
+    if (g_mult.load(std::memory_order_relaxed) <= 1) set_status("Off");
+    else set_status("Armed (waiting for swapchain)");
+}
+
+void ff13_lsfg_set_config(int multiplier, int flow_scale, int perf_mode, const char *dll_path) {
+    g_mult.store(std::clamp(multiplier, 1, 4), std::memory_order_relaxed);
+    g_flow.store(std::clamp(flow_scale, 25, 100), std::memory_order_relaxed);
+    g_perf.store(perf_mode ? 1 : 0, std::memory_order_relaxed);
+    {
+        std::lock_guard<std::mutex> lk(g_cfg_mtx);
+        if (dll_path) g_dll_path = dll_path;
+    }
+    if (multiplier <= 1) {
+        set_status("Off");
+        g_out_fps.store(0.0f, std::memory_order_relaxed);
+    }
+}
+
+int ff13_lsfg_validate_dll(const char *dll_path, char *err_buf, size_t err_sz) {
+    if (!dll_path || !*dll_path) {
+        if (err_buf && err_sz) std::snprintf(err_buf, err_sz, "No Lossless.dll selected");
+        return 0;
+    }
+    std::string reason;
+    bool ok = Extract::validateDll(dll_path, reason);
+    if (!ok && err_buf && err_sz) {
+        std::snprintf(err_buf, err_sz, "%s", reason.c_str());
+    }
+    return ok ? 1 : 0;
+}
+
+void ff13_lsfg_get_status(char *buf, size_t buf_sz) {
+    if (!buf || !buf_sz) return;
+    std::lock_guard<std::mutex> lk(g_status_mtx);
+    std::snprintf(buf, buf_sz, "%s", g_status.c_str());
+}
+
+float ff13_lsfg_get_output_fps(void) {
+    return g_out_fps.load(std::memory_order_relaxed);
+}
+
+void ff13_lsfg_on_swapchain_destroy(void) {
+    std::lock_guard<std::mutex> lk(S.mtx);
+    teardown_locked();
+}
+
+int ff13_lsfg_present(const FF13LsfgPresentArgs *args) {
+    int mult = g_mult.load(std::memory_order_relaxed);
+    if (mult <= 1 || !args || args->width < 64 || args->height < 64) {
+        if (S.active) {
+            std::lock_guard<std::mutex> lk(S.mtx);
+            teardown_locked();
+        }
+        return 0;
+    }
+
+    int  flow = g_flow.load(std::memory_order_relaxed);
+    bool perf = g_perf.load(std::memory_order_relaxed) != 0;
+    std::string dllPath;
+    {
+        std::lock_guard<std::mutex> lk(g_cfg_mtx);
+        dllPath = g_dll_path;
+    }
+    if (dllPath.empty()) {
+        set_status("Unavailable: Lossless.dll not configured");
+        return 0;
+    }
+
+    std::lock_guard<std::mutex> lk(S.mtx);
+    std::string key = dllPath + "|" + std::to_string(mult) + "|" + std::to_string(flow) + "|"
+                    + (perf ? "1" : "0") + "|" + std::to_string(args->width) + "x" + std::to_string(args->height);
+
+    if (!S.active || S.activeKey != key || S.dxvkDev != reinterpret_cast<VkDevice>(args->device)) {
+        if (S.failedKey == key) return 0;
+        std::string why;
+        if (!init_chain_locked(args, mult, flow, perf, dllPath, key, why)) {
+            S.failedKey = key;
+            LSFG_LOGW("LSFG unavailable: %s", why.c_str());
+            set_status("Unavailable: " + why);
+            return 0;
+        }
+        S.failedKey.clear();
+    }
+
+    int64_t tNow = now_monotonic_ns();
+    if (S.lastNativeNs > 0) {
+        double dt = (double)(tNow - S.lastNativeNs);
+        if (dt > 5e6 && dt < 200e6) {
+            S.smoothIntervalNs = S.smoothIntervalNs * 0.85 + dt * 0.15;
+        }
+    }
+    S.lastNativeNs = tNow;
+
+    // Step 1: Blit DXVK's rendered swapchain frame into ping-pong input AHB[flip]
+    SharedAhbImage &curInput = S.inputs[S.flip];
+    if (!blit_swap_to_input(args, curInput)) {
+        return 0;
+    }
+
+    // Step 2: Run LSFG optical-flow + interpolation compute chain on AHB inputs -> outputs.
+    // Always run on frame 0 too so LSFG's internal frameIdx stays in lockstep with S.flip
+    // and seeds its internal history buffers; only skip displaying outputs[] on frame 0.
+    try {
+        if (S.usePerf) {
+            LSFG_3_1P::presentContext(S.ctxId, -1, {});
+            LSFG_3_1P::waitIdle();
+        } else {
+            LSFG_3_1::presentContext(S.ctxId, -1, {});
+            LSFG_3_1::waitIdle();
+        }
+    } catch (const std::exception &e) {
+        LSFG_LOGW("LSFG presentContext error: %s", e.what());
+        S.failedKey = key;
+        set_status(std::string("Error: ") + e.what());
+        teardown_locked();
+        return 0;
+    }
+
+    // First frame warm-up: present the real swapchain image directly
+    if (S.frameNo == 0) {
+        S.frameNo++;
+        S.flip ^= 1u;
+        VkQueue queue = reinterpret_cast<VkQueue>(args->queue);
+        VkSwapchainKHR sc = reinterpret_cast<VkSwapchainKHR>(args->swapchain);
+        uint32_t idx = args->curImageIndex;
+        VkPresentInfoKHR pi{};
+        pi.sType          = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+        pi.swapchainCount = 1;
+        pi.pSwapchains    = &sc;
+        pi.pImageIndices  = &idx;
+        VkResult pr = S.fn.queuePresent(queue, &pi);
+        return (pr == VK_SUCCESS || pr == VK_SUBOPTIMAL_KHR) ? 1 : -1;
+    }
+
+    // Step 3: Present N generated frames followed by the real native frame, smoothly paced.
+    // Reuse args->curImageIndex for output[0], then acquire a fresh swapchain image per extra frame.
+    const size_t totalOutputs = S.genCount + 1;
+    /* Cap pacing delay to <= 16ms per sub-frame so slow scenes never stall waiting to present. */
+    const int64_t spacingNs = std::min<int64_t>(16000000ll, (int64_t)(S.smoothIntervalNs / (double)totalOutputs));
+    int64_t nextSlotNs = now_monotonic_ns();
+    VkSwapchainKHR sc = reinterpret_cast<VkSwapchainKHR>(args->swapchain);
+
+    for (size_t k = 0; k < totalOutputs; ++k) {
+        SharedAhbImage &src = (k < S.genCount) ? S.outputs[k] : curInput;
+        uint32_t targetIdx = args->curImageIndex;
+        VkSemaphore waitAcq = VK_NULL_HANDLE;
+
+        if (k > 0) {
+            nextSlotNs += spacingNs;
+            sleep_until_ns(nextSlotNs);
+            VkResult ar = S.fn.acquireNext(S.dxvkDev, sc, UINT64_MAX, S.acqSem, VK_NULL_HANDLE, &targetIdx);
+            if (ar != VK_SUCCESS && ar != VK_SUBOPTIMAL_KHR) {
+                S.flip ^= 1u;
+                return -1;
+            }
+            waitAcq = S.acqSem;
+        }
+
+        VkResult pr = blit_ahb_and_present(args, src, targetIdx, waitAcq);
+        if (pr != VK_SUCCESS && pr != VK_SUBOPTIMAL_KHR) {
+            S.flip ^= 1u;
+            return -1;
+        }
+    }
+
+    S.frameNo++;
+    S.flip ^= 1u;
+
+    // Update output FPS telemetry
+    int64_t tEnd = now_monotonic_ns();
+    if (S.fpsWinStartNs == 0) S.fpsWinStartNs = tEnd;
+    S.fpsWinOutputs += (uint32_t)totalOutputs;
+    int64_t dtWin = tEnd - S.fpsWinStartNs;
+    if (dtWin >= 500000000ll) {
+        float ofps = (float)((double)S.fpsWinOutputs * 1e9 / (double)dtWin);
+        g_out_fps.store(ofps, std::memory_order_relaxed);
+        S.fpsWinStartNs = tEnd;
+        S.fpsWinOutputs = 0;
+    }
+    return 1;
+}
+
+} // extern "C"
+
+#else
+
+extern "C" {
+void  ff13_lsfg_init_from_env(const char *) {}
+void  ff13_lsfg_set_config(int, int, int, const char *) {}
+int   ff13_lsfg_validate_dll(const char *, char *, size_t) { return 0; }
+void  ff13_lsfg_get_status(char *buf, size_t sz) { if (buf && sz) buf[0] = '\0'; }
+float ff13_lsfg_get_output_fps(void) { return 0.0f; }
+int   ff13_lsfg_present(const FF13LsfgPresentArgs *) { return 0; }
+void  ff13_lsfg_on_swapchain_destroy(void) {}
+}
+
+#endif

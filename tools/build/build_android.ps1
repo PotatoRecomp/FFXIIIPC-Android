@@ -50,8 +50,13 @@ $LibStage = Join-Path $ApkOutDir "staging\lib\arm64-v8a"
 New-Item -ItemType Directory -Force -Path $LibStage | Out-Null
 $SoMap = @(
     (Join-Path $NativeBuildDir "libmain.so"),
+    (Join-Path $NativeBuildDir "libff13_gpu_lsfg.so"),
     (Join-Path $NativeBuildDir "deps\SDL2\libSDL2.so"),
     (Join-Path $NativeBuildDir "deps\dxvk\libdxvk_d3d9.so"),
+    (Join-Path $NativeBuildDir "deps\libadrenotools\src\hook\libmain_hook.so"),
+    (Join-Path $NativeBuildDir "deps\libadrenotools\src\hook\libfile_redirect_hook.so"),
+    (Join-Path $NativeBuildDir "deps\libadrenotools\src\hook\libgsl_alloc_hook.so"),
+    (Join-Path $NativeBuildDir "deps\libadrenotools\src\hook\libhook_impl.so"),
     (Join-Path $NdkDir "toolchains\llvm\prebuilt\windows-x86_64\sysroot\usr\lib\aarch64-linux-android\libc++_shared.so")
 )
 foreach ($so in $SoMap) {
@@ -97,8 +102,8 @@ if (Test-Path $BaseApk) { Remove-Item -Force $BaseApk }
     --java $GenJava `
     --min-sdk-version 28 `
     --target-sdk-version 29 `
-    --version-code 2 `
-    --version-name "0.5-m5" `
+    --version-code 3 `
+    --version-name "0.6-m6" `
     (Join-Path $ResFlat "res.zip")
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
