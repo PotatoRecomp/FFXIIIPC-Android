@@ -30,7 +30,7 @@
   6. **Real Bink2 `KB2i` FMV di Android ARM64:** `z000_us.win32.wmp` (`LMV`, 261 MB) **59.6–60.5 FPS** + audio 5.1 dan `z016_us.win32.wmp` (`OPN`, 1.6 GB) berjalan live di `/sdcard/ff13/white_data/movie/`.
   7. **Catatan Title Screen Black Background:** terverifikasi bukan bug LSFG/Turnip/540p — cold-boot & live toggle dengan LSFG Off/On menghasilkan Title Screen putih + logo normal (`m6_lsfg_coldboot_title.png`, `m6_test_early_skip2.png`); layar hitam hanya muncul sekali di `18:19:40` saat urutan logo-reveal Title ter-skip tepat di frame 0 setelah `BinkClose("LMV")`.
   8. **Catatan Legacy:** file legacy M2 `runtime/graphics/d3d9_boot.c` dan `runtime/input/dinput8_stub.c` masih dipertahankan (masuk M7 Track 4 yang ditunda user); seluruh M6 sudah ter-commit di `main` (`324ce59`).
-- **M7 (3D Performance, DXVK TBDR, AMD FSR 1.0, LSFG Pipeline, Stability & Thermal Control — Tracks 1–3):** `[~]` **TRACKS 1–3 SELESAI & TERVERIFIKASI LIVE DI WINDOWS x64 & ANDROID `2209116AG` (TRACK 4 DITUNDA SESUAI ARAHAN USER):**
+- **M7 (3D Performance, DXVK TBDR, AMD FSR 1.0, LSFG Pipeline, Raw Performance FX Toggles & Thermal Control — Tracks 1–3 & 5):** `[~]` **TRACKS 1–3 & 5 SELESAI & TERVERIFIKASI LIVE DI WINDOWS x64 & ANDROID `2209116AG` (TRACK 4 DITUNDA SESUAI ARAHAN USER):**
   1. **Track 1 — DXVK TBDR, AMD FSR 1.0, LSFG 4-Slot & 4 NEON Overrides:**
      - Out-of-tree DXVK TBDR (`android/jni/dxvk_patches/dxvk_renderpass_tbdr.cpp`, `dxvk_adapter_ahb.cpp`, `dxvk_device_cached.cpp` 128-FB cache): `VK_KHR_load_store_op_none` aktif live di Turnip T30 (`FF13_DXVK_TBDR=1`).
      - AMD FidelityFX FSR 1.0 (EASU + RCAS) Vulkan presenter (`android/jni/shaders/*`, `tools/build/gen_fsr_spv.py`, `android/jni/ff13_fsr.{h,cpp}`, `ff13_fsr_spv.h`): live di FMV, Title, dan 3D Battle (standalone maupun terintegrasi dengan LSFG AHB).
@@ -41,7 +41,11 @@
      - Temuan ground-truth: latar hitam Title hanya muncul pada resolusi rendah `854×480` dan `640×360` di Crystal Tools; `960×540` dan `1280×720` selalu tampil putih + logo Crystal normal.
   3. **Track 3 — LSFG FMV Auto-Bypass, Frame Pacing & Thermal Control:**
      - Auto-bypass LSFG saat real Bink2 FMV aktif (`rt_bink2_is_playing()` -> `ff13_lsfg_set_fmv_active`, resume instan `0 ms` pasca-`BinkClose`, HUD `| LSFG FMV`), frame pacer sadar compute-time (`[8 ms, 120 ms]` clamp), serta thermal/battery HUD (`36–40°C`) + ADPF API 31+ (graceful null fallback di MIUI Android 13 `sm6150`) + progressive worker `Sleep(0)` thermal backoff (`kernel32.c`).
-  4. **Track 4 (DITUNDA):** Penghapusan `d3d9_boot.c`/`dinput8_stub.c`, Launcher Save Manager, release-signed APK & cleanup ditunda sampai instruksi user berikutnya. Semua perubahan M7 Tracks 1–3 belum di-commit.
+  4. **Track 4 (DITUNDA):** Penghapusan `d3d9_boot.c`/`dinput8_stub.c`, Launcher Save Manager, release-signed APK & cleanup ditunda sampai instruksi user berikutnya. Tracks 1–3 sudah ter-commit di `main` (`58078c0`).
+  5. **Track 5 — Raw Performance (Engine Effect Toggles, 240p, `-MSAA`/`-Shadow`, Audio Low-CPU & `f_FFFFB0`):**
+     - `wrap_overrides` di `lift.py` + `overrides.json` membungkus 9 fungsi grafis FF13 secara live-reversible (`PostEffectManager::Draw` `0x00E51460`, `RadialBlur::IsActive` `0x00CC37A0`, `DrawShadow`/`DrawProjectionShadow` `0x00ECC280`/`0x00ECD120`, `LightEnv::DrawLights`/`VertexLight`/`PixelLight` `0x00ED73A0`/`0x00F82DB0`/`0x00F85B20`, `VfxParticleSubmit` `0x00C5CEC0`, `FogShaderDriver` `0x00F82610`) + live `SetSamplerState` (Filter/LOD) & auto-clamping `SetViewport` (`d3d9_bridge.cpp`).
+     - Resolusi `424×240` (`240p`) di `user32.c`, native `-MSAA=0/2/4` (default `0`, mematikan 4x MSAA bawaan FF13 `g_msaa=2 @ 0x026E4F38`) & `-Shadow=256..1024` di `entry_android.c`, Audio CPU Mode (`Normal` / `Low-CPU 2x` / `Silent Drain`) di `xaudio2.c`, `f_FFFFB0` spinlock backoff di `crt_overrides.c`, serta tab **`Effects`** dengan 1-click preset (`Default` / `Performance` / `Ultra Raw FPS`) dan 20 JNI exports.
+     - **Live Android `2209116AG`:** `540p Ultra Raw` (Turnip T30) naik ke **`18.5–29.2 FPS`** (steady battle **`19.3–19.9 FPS`** vs live toggle `Default` `15.6–15.9 FPS`, `+26%`, `TOTAL PSS 985 MB`, `simpleperf` `8,945 → 8,588`); `240p Ultra Raw` Turnip **`22.0–28.9`** cutscene / **`17.0–20.0`** battle (`PSS 1,034 MB`) vs System Stock Vulkan **`24.9–27.7`** / **`16.9–20.4`** (`PSS 1,224 MB`, `+190 MB` RAM). **Diagnosis fluktuasi gameplay:** stutter berat (`1.4 FPS` Turnip / `0.4 FPS 2482 ms` Stock) disebabkan kompilasi `VkPipeline` sinkron DXVK 1.9.2b saat shader baru muncul (bukan Turnip), sementara batas steady `~19.5 FPS` di 540p & 240p murni CPU-bound `T1` (`__memcpy` `4.54%`, `f_F14110` `2.13%`, `f_515C00` `1.70%`, `f_536990` `1.51%`, `f_743C70` `1.49%`). Perubahan Track 5 belum di-commit.
 
 ---
 
@@ -53,7 +57,7 @@
 
 ## 3. Build & Verification Commands (Terverifikasi)
 - Build Windows x64 host: `powershell -ExecutionPolicy Bypass -File tools/build/build_win.ps1` (`exit code 0`)
-- Build & sign Android ARM64 APK: `powershell -ExecutionPolicy Bypass -File tools/build/build_android.ps1 -LiftedOpt -O2 -LiftedJobs 4` (`exit code 0`, `135.35 MB`)
+- Build & sign Android ARM64 APK: `powershell -ExecutionPolicy Bypass -File tools/build/build_android.ps1 -LiftedOpt -O2 -LiftedJobs 4` (`exit code 0`, `135.39 MB`)
 - Install Android APK: `adb install -r build/android/ff13-recomp-debug.apk` (`Success`)
 - Difftest x86-32 hardware vs 64-bit C: `python tools/verify/difftest.py` (`46/46 PASSED`, `exit code 0`)
 

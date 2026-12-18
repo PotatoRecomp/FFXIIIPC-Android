@@ -6,6 +6,40 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 
 ---
 
+## [M7 — Track 5] — 2026-12-18 (Raw Performance: Engine Effect Toggles, 240p, Native `-MSAA`/`-Shadow`, Audio Low-CPU & `f_FFFFB0`)
+
+> **Scope note:** Added under Milestone M7 per user instruction; M7 Track 4 remains intentionally deferred.
+
+### Added
+- **Reversible Lifter `wrap_overrides` Mechanism ([lift.py](tools/recomp/lift.py), [overrides.json](config/ff13/overrides.json)):**
+  - Emits original lifted functions as `static void f_XXXXXX_orig(CPU *c)` and delegates `f_XXXXXX` to `rt_wrap_XXXXXX(c, f_XXXXXX_orig)` so engine-level graphics toggles are 100% live-reversible with zero behavior change when enabled.
+- **9 Verified Engine-Level Live Graphics Toggles ([crt_overrides.c](runtime/loader/crt_overrides.c), [rt.h](runtime/loader/rt.h), [d3d9_bridge.cpp](runtime/graphics/d3d9_bridge.cpp)):**
+  - `0x00E51460` (`PostEffectManager::Draw`): saves/masks `[inner+0x24..0x2D]` (`+0x24` Volumetric Light, `+0x25` Glare/Bloom, `+0x26` DOF, `+0x28/+0x2A/+0x2B/+0x2C/+0x2D` Blur/Filters; all 10 bytes when PostFX Master is OFF) around `orig(c)`.
+  - `0x00CC37A0` (`RadialBlur::IsActive`): returns `0` when Blur or PostFX is OFF.
+  - `0x00ECC280` (`DrawManager::DrawShadow`) & `0x00ECD120` (`DrawManager::DrawProjectionShadow`): clears native shadow flags `[ecx+0x870]`/`[ecx+0x874]` and skips projection shadows when Shadows are OFF.
+  - `0x00ED73A0` (`LightEnv::DrawLights`), `0x00F82DB0` (`VertexLight::ApplyParam`), & `0x00F85B20` (`PixelLight::ApplyParam`): disables dynamic point lights via `DrawContext+0x8FC=1` (preserving directional + ambient lighting so characters remain brightly lit) when Lighting Mode >= Reduced.
+  - `0x00C5CEC0` (`VfxParticleSubmit`): skips VFX particle submission when Particles are OFF.
+  - `0x00F82610` (`FogShaderDriver::ApplyParam`): pushes `DrawContext+0x1C8` fog start/end to `1e6f` around `orig(c)` when Fog is OFF.
+  - Live `SetSamplerState` overrides in [d3d9_bridge.cpp](runtime/graphics/d3d9_bridge.cpp) / [gen_d3d9_bridge.py](tools/build/gen_d3d9_bridge.py) (Texture Filtering: Game Default / Fast Bilinear AF=1 / Point Mip; Mipmap LOD Bias: `0 / +1 / +2`) and auto-clamping `SetViewport` fallback for ultra-low resolutions.
+- **240p (`424x240`), Native `-MSAA=` & `-Shadow=`, Audio Low-CPU & `f_FFFFB0` Spinlock Backoff:**
+  - Added `424x240 @ 60Hz` display mode in [user32.c](runtime/win32/user32.c), native `-MSAA=0/2/4` (default `0`, eliminating FF13's hidden default 4x MSAA `g_msaa=2` at `0x026E4F38`) and `-Shadow=256/512/1024` (default `512`) in [entry_android.c](runtime/loader/entry_android.c).
+  - Added `rt_xaudio2_set_perf_mode()` in [xaudio2.c](runtime/com/xaudio2.c) (`0=Normal 48kHz`, `1=Low-CPU 2x-decimated`, `2=Silent Drain` preserving `XBuf` queue events).
+  - Added `f_FFFFB0` (`SpinlockListTransfer`, `0.89%` post-M7 / `1.74%` pre-M7 `simpleperf`) atomic `yield`/`sched_yield` backoff + exact doubly-linked-list override in [crt_overrides.c](runtime/loader/crt_overrides.c).
+- **Android UI `Effects` Tab & 1-Click Presets ([AppSettings.java](android/app/src/main/java/com/ff13recomp/app/AppSettings.java), [SettingsDialog.java](android/app/src/main/java/com/ff13recomp/app/SettingsDialog.java), [FF13Activity.java](android/app/src/main/java/com/ff13recomp/app/FF13Activity.java), [LauncherActivity.java](android/app/src/main/java/com/ff13recomp/app/LauncherActivity.java), [platform_sdl.c](runtime/platform/platform_sdl.c)):**
+  - Added 6th Settings tab `Effects` with 1-click `Default` / `Performance` / `Ultra Raw FPS` presets and all live effect toggles, `424x240 (240p)` + `3D MSAA` + `Shadow Map Size` in `Display`, `Audio CPU Mode` in `Controls`, and 2 new JNI exports (`nativeSetGfxOpts`, `nativeSetAudioPerfMode`, `20` total).
+
+### Verified (Offline, Windows Host & Live Android `2209116AG`)
+- **Offline / Windows Host:** `python tools/recomp/lift.py` (`61,928 / 62,329` lifted, `0` user traps, `exit code 0`), `python tools/verify/difftest.py` (`46/46 PASSED`, `exit code 0`), isolated `check_m7_raw.py` (`f_FFFFB0` list transfer + `SetViewport` clamp, `exit code 0`), `build_win.ps1` (`exit code 0`, 0 warnings), M2 gate `--stop-at-d3d9` (`exit code 0`), Windows `424x240 -MSAA=0 -Shadow=256` Ultra Raw 500-frame render (`60.0 FPS`, `frame_460.bmp` `424x240`, `100,912 / 101,760` non-black pixels, `exit code 0`), and `build_android.ps1 -LiftedOpt -O2 -LiftedJobs 4` (`exit code 0`, v3-signed `135.39 MB` APK, `20/20` JNI exports).
+- **Live on `2209116AG` (Snapdragon 732G, Adreno 618, Android 13, LSFG Off, FSR Off):**
+  - **`960x540 Ultra Raw` (Turnip T30, `-MSAA=0 -Shadow=256`):** Title Screen bright white `29.8–30.0 FPS` (`35°C`); 3D Hanging Edge & Manasvin Warmech Battle **`18.5–29.2 FPS`** (steady battle **`19.3–19.9 FPS`**, `d3d_present=0 ms`, `TOTAL PSS 985 MB`, `36°C`). Live mid-game A/B toggle on same PID (`Ultra Raw -> Default` at `-MSAA=0`) dropped steady battle FPS immediately from **`19.7–19.9 FPS` to `15.6–15.9 FPS`** (~`+26%` raw lift from effect toggles alone, `0` crashes).
+  - **`simpleperf` 6s on live 3D Battle (`540p Ultra Raw`):** total samples dropped **`8,945 → 8,588`** despite ~30% higher FPS; `f_FFFFB0`, `route_voice`, and `next_frame` vanished from top 35; `engine_pass` dropped `1.30% → 0.72%` (-45%); `rt_call` dropped `1.25% → 0.86%`.
+  - **`424x240 (240p) Ultra Raw` (Turnip T30 vs System Stock Vulkan A/B):**
+    - Turnip T30: bright white Title `30.0 FPS`, 3D Hanging Edge cutscene **`22.0–28.9 FPS`**, steady Manasvin Warmech Battle **`17.0–20.0 FPS`** (`d3d_present=0–1 ms`, `TOTAL PSS 1,034 MB` / `Graphics 544 MB`).
+    - System Stock Vulkan: bright white Title `30.0 FPS`, 3D Hanging Edge cutscene **`24.9–27.7 FPS`**, steady Manasvin Warmech Battle **`16.9–20.4 FPS`** (`d3d_present=0–1 ms`, `TOTAL PSS 1,224 MB` / `Graphics 696 MB`, `+190 MB` RAM from software BC decode).
+  - **Root-Cause Diagnosis of Gameplay Instability:** Both Turnip T30 (`1.4 FPS` / `d3d_present=303 ms`) and System Stock Vulkan (`0.4 FPS` / `2482 ms` / `d3d_present=379 ms`) hit identical severe first-time shader compilation stutters at shader waves `#1150..#1350` because DXVK 1.9.2b compiles new `VkPipeline` objects synchronously (no `dxvk.enableAsync`/GPL), and cutting pixels `5.1×` (`540p -> 240p`) yielded nearly identical steady battle FPS (`~19.5 FPS` at `d3d_present=0–1 ms`), proving steady gameplay is `T1` CPU-bound (`__memcpy` `4.54%`, `f_F14110` `2.13%`, `f_515C00` `1.70%`, `f_536990` `1.51%`, `f_743C70` `1.49%`), not caused by the Turnip driver.
+
+---
+
 ## [M7 — Tracks 1–3] — 2026-12-18 (DXVK TBDR, AMD FSR 1.0, LSFG 4-Slot & FMV Auto-Bypass, 4 NEON Overrides, Lifecycle & Thermal Control)
 
 > **Scope note:** M7 Track 4 (removal of legacy M2 files `d3d9_boot.c`/`dinput8_stub.c`, Launcher Save Manager, release-signed APK & cleanup) is intentionally deferred per user instruction.
