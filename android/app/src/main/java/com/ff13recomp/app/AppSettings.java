@@ -31,6 +31,7 @@ public final class AppSettings {
     };
 
     public static final int[][] RES_PRESETS = new int[][] {
+        { 424,  240 },
         { 640,  360 },
         { 854,  480 },
         { 960,  540 },
@@ -38,11 +39,50 @@ public final class AppSettings {
         { 1920, 1080 },
     };
     public static final String[] RES_LABELS = new String[] {
+        "424x240 (240p - Max Raw FPS)",
         "640x360 (360p - Ultra Fast)",
         "854x480 (480p - Fast)",
         "960x540 (540p - Balanced)",
         "1280x720 (720p - Native HD)",
         "1920x1080 (1080p - High)",
+    };
+
+    public static final int[] MSAA_VALUES = new int[] { 0, 2, 4 };
+    public static final String[] MSAA_LABELS = new String[] {
+        "Off (0x - Huge TBDR Speedup)",
+        "2x MSAA",
+        "4x MSAA (Original PC Default)",
+    };
+
+    public static final int[] SHADOW_RES_VALUES = new int[] { 256, 512, 1024 };
+    public static final String[] SHADOW_RES_LABELS = new String[] {
+        "256x256 (Ultra Fast)",
+        "512x512 (Fast)",
+        "1024x1024 (Original PC)",
+    };
+
+    public static final String[] LIGHTING_LABELS = new String[] {
+        "Full (Original PC)",
+        "No Dynamic Point Lights (Faster)",
+        "Simple (No Point / Volumetric)",
+    };
+
+    public static final String[] TEX_FILTER_LABELS = new String[] {
+        "Game Default",
+        "Fast Bilinear (AF 1x)",
+        "Fastest (No Mip Blend)",
+    };
+
+    public static final String[] MIP_LOD_LABELS = new String[] {
+        "0 (Sharp Default)",
+        "+1 (Lower Texture Bandwidth)",
+        "+2 (Max Bandwidth Save)",
+    };
+
+    public static final String[] AUDIO_PERF_LABELS = new String[] {
+        "Normal (48 kHz Full)",
+        "Low-CPU (Fast Resample)",
+        "Silent Drain (0% Mix CPU)",
     };
 
     public static final int[] FPS_CAPS = new int[] { 0, 30, 40, 60 };
@@ -91,7 +131,116 @@ public final class AppSettings {
         for (int i = 0; i < RES_PRESETS.length; i++) {
             if (RES_PRESETS[i][0] == w && RES_PRESETS[i][1] == h) return i;
         }
-        return 3; // 720p
+        return 4; // 720p
+    }
+
+    // ---- Graphics & Raw Performance Effects ----
+    public int msaaSamples() { return prefs.getInt("gfx_msaa", 0); } // Default 0 (Off) on Android TBDR!
+    public void setMsaaSamples(int v) { prefs.edit().putInt("gfx_msaa", v).commit(); }
+    public int msaaIndex() {
+        int v = msaaSamples();
+        for (int i = 0; i < MSAA_VALUES.length; i++) if (MSAA_VALUES[i] == v) return i;
+        return 0;
+    }
+
+    public int shadowRes() { return prefs.getInt("gfx_shadow_res", 512); }
+    public void setShadowRes(int v) { prefs.edit().putInt("gfx_shadow_res", v).commit(); }
+    public int shadowResIndex() {
+        int v = shadowRes();
+        for (int i = 0; i < SHADOW_RES_VALUES.length; i++) if (SHADOW_RES_VALUES[i] == v) return i;
+        return 1;
+    }
+
+    public boolean gfxShadows()         { return prefs.getBoolean("gfx_shadows", true); }
+    public void setGfxShadows(boolean v){ prefs.edit().putBoolean("gfx_shadows", v).commit(); }
+
+    public boolean gfxBloom()           { return prefs.getBoolean("gfx_bloom", true); }
+    public void setGfxBloom(boolean v)  { prefs.edit().putBoolean("gfx_bloom", v).commit(); }
+
+    public boolean gfxDof()             { return prefs.getBoolean("gfx_dof", true); }
+    public void setGfxDof(boolean v)    { prefs.edit().putBoolean("gfx_dof", v).commit(); }
+
+    public boolean gfxBlur()            { return prefs.getBoolean("gfx_blur", true); }
+    public void setGfxBlur(boolean v)   { prefs.edit().putBoolean("gfx_blur", v).commit(); }
+
+    public boolean gfxVolLight()        { return prefs.getBoolean("gfx_vol_light", true); }
+    public void setGfxVolLight(boolean v){ prefs.edit().putBoolean("gfx_vol_light", v).commit(); }
+
+    public boolean gfxPostFx()          { return prefs.getBoolean("gfx_postfx", true); }
+    public void setGfxPostFx(boolean v) { prefs.edit().putBoolean("gfx_postfx", v).commit(); }
+
+    public int gfxLightingMode()        { return prefs.getInt("gfx_lighting", 0); }
+    public void setGfxLightingMode(int m){ prefs.edit().putInt("gfx_lighting", Math.max(0, Math.min(2, m))).commit(); }
+
+    public boolean gfxParticles()       { return prefs.getBoolean("gfx_particles", true); }
+    public void setGfxParticles(boolean v){ prefs.edit().putBoolean("gfx_particles", v).commit(); }
+
+    public boolean gfxFog()             { return prefs.getBoolean("gfx_fog", true); }
+    public void setGfxFog(boolean v)    { prefs.edit().putBoolean("gfx_fog", v).commit(); }
+
+    public int gfxTexFilter()           { return prefs.getInt("gfx_tex_filter", 0); }
+    public void setGfxTexFilter(int m)  { prefs.edit().putInt("gfx_tex_filter", Math.max(0, Math.min(2, m))).commit(); }
+
+    public int gfxMipLodBias()          { return prefs.getInt("gfx_mip_lod", 0); }
+    public void setGfxMipLodBias(int m) { prefs.edit().putInt("gfx_mip_lod", Math.max(0, Math.min(2, m))).commit(); }
+
+    public int audioPerfMode()          { return prefs.getInt("audio_perf_mode", 0); }
+    public void setAudioPerfMode(int m) { prefs.edit().putInt("audio_perf_mode", Math.max(0, Math.min(2, m))).commit(); }
+
+    /** 1-click graphics presets: 0=Default Visual, 1=Performance, 2=Ultra Raw FPS. */
+    public void applyGfxPreset(int preset) {
+        SharedPreferences.Editor e = prefs.edit();
+        if (preset == 0) {
+            e.putInt("gfx_msaa", 0)
+             .putInt("gfx_shadow_res", 1024)
+             .putBoolean("gfx_shadows", true)
+             .putBoolean("gfx_bloom", true)
+             .putBoolean("gfx_dof", true)
+             .putBoolean("gfx_blur", true)
+             .putBoolean("gfx_vol_light", true)
+             .putBoolean("gfx_postfx", true)
+             .putInt("gfx_lighting", 0)
+             .putBoolean("gfx_particles", true)
+             .putBoolean("gfx_fog", true)
+             .putInt("gfx_tex_filter", 0)
+             .putInt("gfx_mip_lod", 0)
+             .putInt("audio_perf_mode", 0);
+        } else if (preset == 1) {
+            e.putInt("gfx_msaa", 0)
+             .putInt("gfx_shadow_res", 256)
+             .putBoolean("gfx_shadows", true)
+             .putBoolean("gfx_bloom", false)
+             .putBoolean("gfx_dof", false)
+             .putBoolean("gfx_blur", false)
+             .putBoolean("gfx_vol_light", false)
+             .putBoolean("gfx_postfx", true)
+             .putInt("gfx_lighting", 1)
+             .putBoolean("gfx_particles", true)
+             .putBoolean("gfx_fog", true)
+             .putInt("gfx_tex_filter", 1)
+             .putInt("gfx_mip_lod", 1)
+             .putInt("fsr_mode", FSR_OFF)
+             .putInt("lsfg_multiplier", 1)
+             .putInt("audio_perf_mode", 0);
+        } else {
+            e.putInt("gfx_msaa", 0)
+             .putInt("gfx_shadow_res", 256)
+             .putBoolean("gfx_shadows", false)
+             .putBoolean("gfx_bloom", false)
+             .putBoolean("gfx_dof", false)
+             .putBoolean("gfx_blur", false)
+             .putBoolean("gfx_vol_light", false)
+             .putBoolean("gfx_postfx", false)
+             .putInt("gfx_lighting", 2)
+             .putBoolean("gfx_particles", false)
+             .putBoolean("gfx_fog", false)
+             .putInt("gfx_tex_filter", 2)
+             .putInt("gfx_mip_lod", 2)
+             .putInt("fsr_mode", FSR_OFF)
+             .putInt("lsfg_multiplier", 1)
+             .putInt("audio_perf_mode", 1);
+        }
+        e.commit();
     }
 
     public int aspectMode() { return prefs.getInt("aspect_mode", ASPECT_16_9_FIT); }
@@ -223,6 +372,20 @@ public final class AppSettings {
         try {
             Os.setenv("FF13_WIDTH", String.valueOf(resWidth()), true);
             Os.setenv("FF13_HEIGHT", String.valueOf(resHeight()), true);
+            Os.setenv("FF13_MSAA", String.valueOf(msaaSamples()), true);
+            Os.setenv("FF13_SHADOW_RES", String.valueOf(shadowRes()), true);
+            Os.setenv("FF13_GFX_SHADOWS", gfxShadows() ? "1" : "0", true);
+            Os.setenv("FF13_GFX_BLOOM", gfxBloom() ? "1" : "0", true);
+            Os.setenv("FF13_GFX_DOF", gfxDof() ? "1" : "0", true);
+            Os.setenv("FF13_GFX_BLUR", gfxBlur() ? "1" : "0", true);
+            Os.setenv("FF13_GFX_VOLLIGHT", gfxVolLight() ? "1" : "0", true);
+            Os.setenv("FF13_GFX_POSTFX", gfxPostFx() ? "1" : "0", true);
+            Os.setenv("FF13_GFX_LIGHTING", String.valueOf(gfxLightingMode()), true);
+            Os.setenv("FF13_GFX_PARTICLES", gfxParticles() ? "1" : "0", true);
+            Os.setenv("FF13_GFX_FOG", gfxFog() ? "1" : "0", true);
+            Os.setenv("FF13_GFX_TEXFILTER", String.valueOf(gfxTexFilter()), true);
+            Os.setenv("FF13_GFX_MIPLOD", String.valueOf(gfxMipLodBias()), true);
+            Os.setenv("FF13_AUDIO_PERF", String.valueOf(audioPerfMode()), true);
             Os.setenv("FF13_FPS_CAP", String.valueOf(fpsCap()), true);
             Os.setenv("FF13_AUDIO_VOLUME", String.valueOf(effectiveAudioVolume()), true);
             Os.setenv("FF13_DXVK_MAX_LATENCY", String.valueOf(dxvkMaxLatency()), true);

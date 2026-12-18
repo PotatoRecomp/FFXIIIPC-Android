@@ -44,6 +44,10 @@ public class FF13Activity extends SDLActivity {
     public static native void    nativeSetThermalLevel(int level, boolean controlEnabled);
     public static native void    nativeSetAppPaused(boolean paused);
     public static native int     nativeIsBinkPlaying();
+    public static native void    nativeSetGfxOpts(boolean shadows, boolean bloom, boolean dof, boolean blur,
+                                                  boolean volLight, boolean postfx, int lightingMode,
+                                                  boolean particles, boolean fog, int texFilter, int mipLodBias);
+    public static native void    nativeSetAudioPerfMode(int mode);
 
     private AppSettings settings;
     private TouchOverlayView touchOverlay;
@@ -312,7 +316,21 @@ public class FF13Activity extends SDLActivity {
             nativeSetKeyMap(settings.keyMap());
             nativeSetCameraSens(settings.touchCameraSens());
             applyEffectiveAudioVolume();
+            nativeSetAudioPerfMode(settings.audioPerfMode());
             nativeSetFpsCap(settings.fpsCap());
+            nativeSetGfxOpts(
+                settings.gfxShadows(),
+                settings.gfxBloom(),
+                settings.gfxDof(),
+                settings.gfxBlur(),
+                settings.gfxVolLight(),
+                settings.gfxPostFx(),
+                settings.gfxLightingMode(),
+                settings.gfxParticles(),
+                settings.gfxFog(),
+                settings.gfxTexFilter(),
+                settings.gfxMipLodBias()
+            );
             nativeSetFsrConfig(settings.fsrMode(), settings.fsrSharpness());
             nativeSetLsfgBypassFmv(settings.lsfgBypassFmv());
             nativeSetLsfgConfig(

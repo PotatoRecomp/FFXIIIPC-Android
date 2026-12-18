@@ -70,7 +70,7 @@ public final class SettingsDialog {
         outer.addView(header);
 
         // Category tabs
-        String[] tabNames = new String[] { "Display", "GPU Driver", "LSFG", "DXVK", "Controls & Audio" };
+        String[] tabNames = new String[] { "Display", "Effects", "GPU Driver", "LSFG", "DXVK", "Controls" };
         LinearLayout tabBar = new LinearLayout(act);
         tabBar.setOrientation(LinearLayout.HORIZONTAL);
         tabBar.setPadding(0, dp(act, 8), 0, dp(act, 8));
@@ -103,10 +103,11 @@ public final class SettingsDialog {
         };
 
         builders[0] = () -> buildDisplayTab(act, body, settings, inGame, cb);
-        builders[1] = () -> buildGpuTab(act, body, settings, inGame, cb, refreshTabs);
-        builders[2] = () -> buildLsfgTab(act, body, settings, inGame, cb, refreshTabs);
-        builders[3] = () -> buildDxvkTab(act, body, settings, cb);
-        builders[4] = () -> buildControlsAudioTab(act, body, settings, inGame, cb, dialogHolder);
+        builders[1] = () -> buildEffectsTab(act, body, settings, inGame, cb, refreshTabs);
+        builders[2] = () -> buildGpuTab(act, body, settings, inGame, cb, refreshTabs);
+        builders[3] = () -> buildLsfgTab(act, body, settings, inGame, cb, refreshTabs);
+        builders[4] = () -> buildDxvkTab(act, body, settings, cb);
+        builders[5] = () -> buildControlsAudioTab(act, body, settings, inGame, cb, dialogHolder);
 
         for (int i = 0; i < tabNames.length; i++) {
             final int idx = i;
@@ -183,6 +184,16 @@ public final class SettingsDialog {
             if (cb != null) cb.onSettingsChanged();
         });
 
+        addSpinnerRow(act, body, "3D MSAA (restart)", AppSettings.MSAA_LABELS, s.msaaIndex(), idx -> {
+            s.setMsaaSamples(AppSettings.MSAA_VALUES[idx]);
+            if (cb != null) cb.onSettingsChanged();
+        });
+
+        addSpinnerRow(act, body, "Shadow Map Size (restart)", AppSettings.SHADOW_RES_LABELS, s.shadowResIndex(), idx -> {
+            s.setShadowRes(AppSettings.SHADOW_RES_VALUES[idx]);
+            if (cb != null) cb.onSettingsChanged();
+        });
+
         addSpinnerRow(act, body, "Aspect Ratio (live)", new String[] {
             "16:9 Fit (Recommended - Clean Margins)",
             "Fill / Stretch (Full Display)"
@@ -208,6 +219,106 @@ public final class SettingsDialog {
 
         addSliderRow(act, body, "FSR Sharpness (live)", 0, 100, 5, s.fsrSharpness(), "%", val -> {
             s.setFsrSharpness(val);
+            if (cb != null) cb.onSettingsChanged();
+        });
+    }
+
+    // ---- Tab 2: Graphics & Raw Performance Effects ----
+    private static void buildEffectsTab(Activity act, LinearLayout body, AppSettings s, boolean inGame,
+                                        Callbacks cb, Runnable refreshTab) {
+        addSectionNote(act, body,
+            "All toggles below apply LIVE at engine level (skipping CPU + GPU passes). Use presets for 1-click raw FPS tuning.");
+
+        LinearLayout presetRow = new LinearLayout(act);
+        presetRow.setOrientation(LinearLayout.HORIZONTAL);
+        presetRow.setPadding(0, dp(act, 4), 0, dp(act, 8));
+
+        Button pDef = actionBtn(act, "Default", 0xFF2A4266);
+        pDef.setOnClickListener(v -> {
+            s.applyGfxPreset(0);
+            if (cb != null) cb.onSettingsChanged();
+            Toast.makeText(act, "Preset: Default Visual applied.", Toast.LENGTH_SHORT).show();
+            refreshTab.run();
+        });
+        presetRow.addView(pDef);
+
+        Button pPerf = actionBtn(act, "Performance", 0xFF28559A);
+        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp1.leftMargin = dp(act, 6);
+        pPerf.setOnClickListener(v -> {
+            s.applyGfxPreset(1);
+            if (cb != null) cb.onSettingsChanged();
+            Toast.makeText(act, "Preset: Performance applied (Bloom/DOF/Blur/VolLight/PointLights OFF).", Toast.LENGTH_SHORT).show();
+            refreshTab.run();
+        });
+        presetRow.addView(pPerf, lp1);
+
+        Button pUltra = actionBtn(act, "Ultra Raw FPS", 0xFF8A3B12);
+        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp2.leftMargin = dp(act, 6);
+        pUltra.setOnClickListener(v -> {
+            s.applyGfxPreset(2);
+            if (cb != null) cb.onSettingsChanged();
+            Toast.makeText(act, "Preset: Ultra Raw FPS applied (all heavy FX OFF).", Toast.LENGTH_SHORT).show();
+            refreshTab.run();
+        });
+        presetRow.addView(pUltra, lp2);
+        body.addView(presetRow);
+
+        addCheckRow(act, body, "Post-Processing Master (live - off skips RT copy)", s.gfxPostFx(), checked -> {
+            s.setGfxPostFx(checked);
+            if (cb != null) cb.onSettingsChanged();
+        });
+
+        addCheckRow(act, body, "Bloom / Glare (live)", s.gfxBloom(), checked -> {
+            s.setGfxBloom(checked);
+            if (cb != null) cb.onSettingsChanged();
+        });
+
+        addCheckRow(act, body, "Depth of Field / DOF (live)", s.gfxDof(), checked -> {
+            s.setGfxDof(checked);
+            if (cb != null) cb.onSettingsChanged();
+        });
+
+        addCheckRow(act, body, "Blur / Motion & Radial Blur (live)", s.gfxBlur(), checked -> {
+            s.setGfxBlur(checked);
+            if (cb != null) cb.onSettingsChanged();
+        });
+
+        addCheckRow(act, body, "Volumetric Lighting / Spotlights (live)", s.gfxVolLight(), checked -> {
+            s.setGfxVolLight(checked);
+            if (cb != null) cb.onSettingsChanged();
+        });
+
+        addCheckRow(act, body, "Dynamic Shadows (live)", s.gfxShadows(), checked -> {
+            s.setGfxShadows(checked);
+            if (cb != null) cb.onSettingsChanged();
+        });
+
+        addSpinnerRow(act, body, "Lighting Quality (live)", AppSettings.LIGHTING_LABELS, s.gfxLightingMode(), idx -> {
+            s.setGfxLightingMode(idx);
+            if (cb != null) cb.onSettingsChanged();
+        });
+
+        addCheckRow(act, body, "VFX / Particles (live)", s.gfxParticles(), checked -> {
+            s.setGfxParticles(checked);
+            if (cb != null) cb.onSettingsChanged();
+        });
+
+        addCheckRow(act, body, "Fog (live)", s.gfxFog(), checked -> {
+            s.setGfxFog(checked);
+            if (cb != null) cb.onSettingsChanged();
+        });
+
+        addSpinnerRow(act, body, "Texture Filtering (live)", AppSettings.TEX_FILTER_LABELS, s.gfxTexFilter(), idx -> {
+            s.setGfxTexFilter(idx);
+            if (cb != null) cb.onSettingsChanged();
+        });
+
+        addSpinnerRow(act, body, "Mipmap LOD Bias (live)", AppSettings.MIP_LOD_LABELS, s.gfxMipLodBias(), idx -> {
+            s.setGfxMipLodBias(idx);
             if (cb != null) cb.onSettingsChanged();
         });
     }
@@ -490,6 +601,11 @@ public final class SettingsDialog {
 
         addCheckRow(act, body, "Mute Audio (live)", s.audioMuted(), checked -> {
             s.setAudioMuted(checked);
+            if (cb != null) cb.onSettingsChanged();
+        });
+
+        addSpinnerRow(act, body, "Audio CPU Mode (live)", AppSettings.AUDIO_PERF_LABELS, s.audioPerfMode(), idx -> {
+            s.setAudioPerfMode(idx);
             if (cb != null) cb.onSettingsChanged();
         });
 

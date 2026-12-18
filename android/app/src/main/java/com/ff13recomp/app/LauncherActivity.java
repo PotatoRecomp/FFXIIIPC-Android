@@ -45,7 +45,7 @@ public class LauncherActivity extends Activity {
         root.setPadding(dp(20), dp(16), dp(20), dp(16));
 
         TextView title = new TextView(this);
-        title.setText("FINAL FANTASY XIII — Static Recomp (M6 ARM64)");
+        title.setText("FINAL FANTASY XIII — Static Recomp (M7 ARM64)");
         title.setTextColor(Color.WHITE);
         title.setTextSize(20f);
         title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -222,9 +222,14 @@ public class LauncherActivity extends Activity {
             : "Off";
         String capStr = settings.fpsCap() > 0 ? (settings.fpsCap() + " FPS") : "Unlimited";
 
+        String msaaStr = settings.msaaSamples() > 0 ? (settings.msaaSamples() + "x MSAA") : "MSAA Off";
+        String fxStr = !settings.gfxPostFx() ? "PostFX Off"
+            : ((settings.gfxBloom() ? "Bloom" : "NoBloom")
+               + "/" + (settings.gfxDof() ? "DOF" : "NoDOF")
+               + "/" + (settings.gfxShadows() ? ("Shd" + settings.shadowRes()) : "NoShd"));
         summaryView.setText(
             "Render: " + settings.resWidth() + "x" + settings.resHeight()
-            + " · Aspect: " + (settings.aspectMode() == AppSettings.ASPECT_16_9_FIT ? "16:9 Fit" : "Fill")
+            + " · " + msaaStr + " · " + fxStr
             + " · Cap: " + capStr + "\n"
             + "GPU Driver: " + drvName + "\n"
             + "LSFG Frame Gen: " + lsfgStr
