@@ -67,9 +67,11 @@ static void ensure_dik_map_init(void) {
 #ifdef __ANDROID__
 extern const char *ff13_gpu_driver_get_name(void);
 extern void  ff13_lsfg_set_config(int multiplier, int flow_scale, int perf_mode, const char *dll_path);
+extern void  ff13_lsfg_set_bypass_fmv(int enabled);
 extern int   ff13_lsfg_validate_dll(const char *dll_path, char *err_buf, size_t err_sz);
 extern void  ff13_lsfg_get_status(char *buf, size_t buf_sz);
 extern float ff13_lsfg_get_output_fps(void);
+extern void  ff13_fsr_set_config(int mode, int sharpness_pct);
 
 JNIEXPORT void JNICALL
 Java_com_ff13recomp_app_FF13Activity_nativeSetTouchInput(
@@ -176,6 +178,36 @@ JNIEXPORT jfloat JNICALL
 Java_com_ff13recomp_app_FF13Activity_nativeGetLsfgOutputFps(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;
     return (jfloat)ff13_lsfg_get_output_fps();
+}
+
+JNIEXPORT void JNICALL
+Java_com_ff13recomp_app_FF13Activity_nativeSetLsfgBypassFmv(JNIEnv *env, jclass cls, jboolean enabled) {
+    (void)env; (void)cls;
+    ff13_lsfg_set_bypass_fmv(enabled ? 1 : 0);
+}
+
+JNIEXPORT void JNICALL
+Java_com_ff13recomp_app_FF13Activity_nativeSetFsrConfig(JNIEnv *env, jclass cls, jint mode, jint sharpness_pct) {
+    (void)env; (void)cls;
+    ff13_fsr_set_config((int)mode, (int)sharpness_pct);
+}
+
+JNIEXPORT void JNICALL
+Java_com_ff13recomp_app_FF13Activity_nativeSetThermalLevel(JNIEnv *env, jclass cls, jint level, jboolean control_enabled) {
+    (void)env; (void)cls;
+    rt_k32_set_thermal_level((int)level, control_enabled ? 1 : 0);
+}
+
+JNIEXPORT void JNICALL
+Java_com_ff13recomp_app_FF13Activity_nativeSetAppPaused(JNIEnv *env, jclass cls, jboolean paused) {
+    (void)env; (void)cls;
+    rt_xaudio2_set_paused(paused ? 1 : 0);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_ff13recomp_app_FF13Activity_nativeIsBinkPlaying(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    return (jint)rt_bink2_is_playing();
 }
 #endif
 

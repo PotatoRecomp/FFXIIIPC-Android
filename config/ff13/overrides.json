@@ -49,6 +49,22 @@
     "0x00C77820": {
       "symbol": "zlib_inflate_fast",
       "reason": "Measured top remaining lifted hotspot in M5.2 simpleperf (2.47% total CPU): MSVC /Od zlib 1.1.4 inffast.c inflate_fast (cdecl: bl, bd, tl, td, s, z) spilling every local variable to guest stack; bit-exact native register C override."
+    },
+    "0x00455840": {
+      "symbol": "Vec4_Assign",
+      "reason": "Measured in M7.1 540p+Turnip simpleperf (0.41% CPU): MSVC /Od 16-byte Vec4::operator= copying 4 floats via x87 fld/fstp (*this = *src, thiscall ret 4, returns this); native memmove override."
+    },
+    "0x00455D80": {
+      "symbol": "Mat4_Copy",
+      "reason": "Measured in M7.1 540p+Turnip simpleperf (0.54% CPU): MSVC /Od 64-byte Mat4 copy via 16 scalar stack round-trips (thiscall ret 4); native memmove override."
+    },
+    "0x00458460": {
+      "symbol": "Vec4_Add",
+      "reason": "Measured in M7.1 540p+Turnip simpleperf (0.41% CPU): MSVC /Od 4-float SSE add with stack spills + __security_check_cookie (thiscall ret 8); bit-exact NEON/C override."
+    },
+    "0x00457E50": {
+      "symbol": "AABB_TransformMat4",
+      "reason": "Measured #2 lifted CPU hotspot in M7.1 540p+Turnip simpleperf (1.60% CPU): MSVC /Od 8-corner AABB matrix transform (0x540 stack frame + 12 nested calls, thiscall ret 8); bit-exact NEON/C override."
     }
   }
 }

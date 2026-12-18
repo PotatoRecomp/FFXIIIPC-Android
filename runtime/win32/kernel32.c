@@ -927,6 +927,31 @@ void rt_affinity_allow_all_cores(void) {}
 #ifndef _WIN32
 static _Thread_local uint32_t t_sleep0_streak = 0;
 #endif
+static volatile int g_thermal_level = 0;
+static volatile int g_thermal_ctrl  = 1;
+
+void rt_k32_set_thermal_level(int level, int control_enabled) {
+    if (level < 0) level = 0;
+    if (level > 4) level = 4;
+    __atomic_store_n(&g_thermal_level, level, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_thermal_ctrl, control_enabled ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+#ifndef _WIN32
+static void sleep0_adaptive(CPU *c) {
+    int ctrl = __atomic_load_n(&g_thermal_ctrl, __ATOMIC_ACQUIRE);
+    int lvl  = ctrl ? __atomic_load_n(&g_thermal_level, __ATOMIC_ACQUIRE) : 0;
+    uint32_t limit = (lvl >= 3) ? 2u : (lvl == 2 ? 4u : (lvl == 1 ? 8u : 16u));
+    long backoff_ns = (lvl >= 3) ? 1000000L : (lvl == 2 ? 500000L : (lvl == 1 ? 250000L : 100000L));
+    /* Keep main thread T1 low-latency at job barriers; back off idle workers progressively under heat. */
+    if (cur_guest_tid(c) == 1u || ++t_sleep0_streak <= limit) {
+        sched_yield();
+    } else {
+        struct timespec req = { 0, backoff_ns };
+        nanosleep(&req, NULL);
+    }
+}
+#endif
 
 SHIM(Sleep) {
     uint32_t ms = ARG(0);
@@ -937,13 +962,7 @@ SHIM(Sleep) {
     Sleep(ms);
 #else
     if (ms == 0u) {
-        /* Keep main thread T1 low-latency at job barriers (f_FFF670); only back off idle workers. */
-        if (cur_guest_tid(c) == 1u || ++t_sleep0_streak <= 16u) {
-            sched_yield();
-        } else {
-            struct timespec req = { 0, 100000L }; /* 100 us */
-            nanosleep(&req, NULL);
-        }
+        sleep0_adaptive(c);
     } else {
         t_sleep0_streak = 0;
         struct timespec req = { (time_t)(ms / 1000u), (long)(ms % 1000u) * 1000000L };
@@ -959,12 +978,7 @@ SHIM(SleepEx) {
     Sleep(ms);
 #else
     if (ms == 0u) {
-        if (cur_guest_tid(c) == 1u || ++t_sleep0_streak <= 16u) {
-            sched_yield();
-        } else {
-            struct timespec req = { 0, 100000L };
-            nanosleep(&req, NULL);
-        }
+        sleep0_adaptive(c);
     } else {
         t_sleep0_streak = 0;
         struct timespec req = { (time_t)(ms / 1000u), (long)(ms % 1000u) * 1000000L };

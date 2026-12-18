@@ -278,6 +278,14 @@ int rt_xaudio2_cocreate(uint32_t rclsid_va, uint32_t riid_va, uint32_t ppv_va, u
 int rt_xaudio2_get_class_object(uint32_t rclsid_va, uint32_t riid_va, uint32_t ppv_va, uint32_t *out_hr);
 void rt_xaudio2_dump_stats(void);
 void rt_xaudio2_set_master_volume(float vol);
+void rt_xaudio2_set_paused(int paused);
+
+/* ---- Bink2 FMV state hooks (bink2.c -> LSFG FMV auto-bypass & post-close input guard) ---- */
+int      rt_bink2_is_playing(void);
+uint64_t rt_bink2_last_close_frame(void);
+
+/* ---- Thermal adaptive backoff (Android PowerManager / ADPF -> kernel32.c Sleep(0)) ---- */
+void rt_k32_set_thermal_level(int level, int control_enabled);
 
 /* ---- D3D9 frame telemetry & pacing ---- */
 uint64_t rt_d3d9_get_present_count(void);

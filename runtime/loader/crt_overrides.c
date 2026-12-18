@@ -373,3 +373,128 @@ done:
     }
     RETC(ret);
 }
+
+/* ---- Verified M7.1 simpleperf 540p+Turnip NEON/C math overrides ---- */
+
+/* 0x00455840: __thiscall Vec4 *Vec4_Assign(this=ecx, src=[esp+4], ret 4)
+ * Verified from L_455840..L_45587F: copies 4 floats from [ebp+8] into [ecx], returns ecx.
+ */
+void f_455840(CPU *c) {
+    uint32_t self_va = c->r[1];
+    uint32_t src_va  = ARG(0);
+    memmove(MEM + self_va, MEM + src_va, 16u);
+    RET(self_va, 1);
+}
+
+/* 0x00455D80: __thiscall Mat4 *Mat4_Copy(this=ecx, out=[esp+4], ret 4) */
+void f_455D80(CPU *c) {
+    uint32_t self_va = c->r[1];
+    uint32_t out_va  = ARG(0);
+    memmove(MEM + out_va, MEM + self_va, 64u);
+    RET(out_va, 1);
+}
+
+/* 0x00458460: __thiscall Vec4 *Vec4_Add(this=ecx, out=[esp+4], rhs=[esp+8], ret 8) */
+void f_458460(CPU *c) {
+    uint32_t self_va = c->r[1];
+    uint32_t out_va  = ARG(0);
+    uint32_t rhs_va  = ARG(1);
+#if defined(__aarch64__) || defined(_M_ARM64)
+    float32x4_t a = vld1q_f32((const float *)(MEM + self_va));
+    float32x4_t b = vld1q_f32((const float *)(MEM + rhs_va));
+    vst1q_f32((float *)(MEM + out_va), vaddq_f32(a, b));
+#else
+    float a[4], b[4], r[4];
+    memcpy(a, MEM + self_va, 16);
+    memcpy(b, MEM + rhs_va, 16);
+    for (int k = 0; k < 4; ++k) r[k] = a[k] + b[k];
+    memcpy(MEM + out_va, r, 16);
+#endif
+    RET(out_va, 2);
+}
+
+/* 0x00457E50: __thiscall AABB *AABB_TransformMat4(this=ecx, out=[esp+4], mat=[esp+8], ret 8)
+ * Verified exact 8-corner expansion order from lifted f_457E50 (1.60% simpleperf hotspot).
+ */
+void f_457E50(CPU *c) {
+    uint32_t self_va = c->r[1];
+    uint32_t out_va  = ARG(0);
+    uint32_t mat_va  = ARG(1);
+#if defined(__aarch64__) || defined(_M_ARM64)
+    float32x4_t bmin = vld1q_f32((const float *)(MEM + self_va));
+    float32x4_t bmax = vld1q_f32((const float *)(MEM + self_va + 16u));
+    float32x4_t r0   = vld1q_f32((const float *)(MEM + mat_va +  0u));
+    float32x4_t r1   = vld1q_f32((const float *)(MEM + mat_va + 16u));
+    float32x4_t r2   = vld1q_f32((const float *)(MEM + mat_va + 32u));
+    float32x4_t r3   = vld1q_f32((const float *)(MEM + mat_va + 48u));
+
+    float32x4_t diff = vsubq_f32(bmax, bmin);
+    float32x4_t dx   = vmulq_laneq_f32(r0, diff, 0);
+    float32x4_t dy   = vmulq_laneq_f32(r1, diff, 1);
+    float32x4_t dz   = vmulq_laneq_f32(r2, diff, 2);
+
+    /* Exact f_4584C0 point transform: (((r0*min.x + r1*min.y) + r2*min.z) + r3) */
+    float32x4_t p0 = vaddq_f32(
+        vaddq_f32(
+            vaddq_f32(vmulq_laneq_f32(r0, bmin, 0), vmulq_laneq_f32(r1, bmin, 1)),
+            vmulq_laneq_f32(r2, bmin, 2)),
+        r3);
+
+    float32x4_t p_x   = vaddq_f32(p0, dx);
+    float32x4_t p_y   = vaddq_f32(p0, dy);
+    float32x4_t p_z   = vaddq_f32(p0, dz);
+    float32x4_t p_xy  = vaddq_f32(p_x, dy);
+    float32x4_t p_xz  = vaddq_f32(p_x, dz);
+    float32x4_t p_yz  = vaddq_f32(p_y, dz);
+    float32x4_t p_xyz = vaddq_f32(p_xy, dz);
+
+    float32x4_t rmin = p0;
+    float32x4_t rmax = p0;
+    const float32x4_t corners[7] = { p_x, p_y, p_z, p_xy, p_xz, p_yz, p_xyz };
+    for (int i = 0; i < 7; ++i) {
+        rmin = vbslq_f32(vcltq_f32(rmin, corners[i]), rmin, corners[i]);
+        rmax = vbslq_f32(vcgtq_f32(rmax, corners[i]), rmax, corners[i]);
+    }
+    vst1q_f32((float *)(MEM + out_va), rmin);
+    vst1q_f32((float *)(MEM + out_va + 16u), rmax);
+#else
+    float bmin[4], bmax[4], r0[4], r1[4], r2[4], r3[4];
+    memcpy(bmin, MEM + self_va, 16);
+    memcpy(bmax, MEM + self_va + 16u, 16);
+    memcpy(r0, MEM + mat_va +  0u, 16);
+    memcpy(r1, MEM + mat_va + 16u, 16);
+    memcpy(r2, MEM + mat_va + 32u, 16);
+    memcpy(r3, MEM + mat_va + 48u, 16);
+
+    float diff[4], dx[4], dy[4], dz[4], p0[4];
+    for (int k = 0; k < 4; ++k) diff[k] = bmax[k] - bmin[k];
+    for (int k = 0; k < 4; ++k) {
+        dx[k] = r0[k] * diff[0];
+        dy[k] = r1[k] * diff[1];
+        dz[k] = r2[k] * diff[2];
+        p0[k] = (((r0[k] * bmin[0]) + (r1[k] * bmin[1])) + (r2[k] * bmin[2])) + r3[k];
+    }
+    float corners[7][4];
+    for (int k = 0; k < 4; ++k) {
+        corners[0][k] = p0[k] + dx[k];
+        corners[1][k] = p0[k] + dy[k];
+        corners[2][k] = p0[k] + dz[k];
+        corners[3][k] = corners[0][k] + dy[k];
+        corners[4][k] = corners[0][k] + dz[k];
+        corners[5][k] = corners[1][k] + dz[k];
+        corners[6][k] = corners[3][k] + dz[k];
+    }
+    float rmin[4], rmax[4];
+    memcpy(rmin, p0, 16);
+    memcpy(rmax, p0, 16);
+    for (int i = 0; i < 7; ++i) {
+        for (int k = 0; k < 4; ++k) {
+            rmin[k] = (rmin[k] < corners[i][k]) ? rmin[k] : corners[i][k];
+            rmax[k] = (rmax[k] > corners[i][k]) ? rmax[k] : corners[i][k];
+        }
+    }
+    memcpy(MEM + out_va, rmin, 16);
+    memcpy(MEM + out_va + 16u, rmax, 16);
+#endif
+    RET(out_va, 2);
+}

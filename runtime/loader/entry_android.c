@@ -63,9 +63,10 @@ int SDL_main(int argc, char *argv[]) {
     setenv("FF13_LSFG_CACHE_DIR", lsfg_cache, 0);
     ff13_lsfg_init_from_env(lsfg_cache);
 
-    /* Apply runtime audio & FPS cap settings immediately. */
+    /* Apply runtime audio, FPS cap & thermal control settings immediately. */
     rt_d3d9_set_fps_cap(env_int("FF13_FPS_CAP", 0, 0, 240));
     rt_xaudio2_set_master_volume(env_float("FF13_AUDIO_VOLUME", 1.0f, 0.0f, 2.0f));
+    rt_k32_set_thermal_level(0, env_int("FF13_THERMAL_CTRL", 1, 0, 1));
 
     /* Persist DXVK Vulkan pipeline state cache under app-writable storage. */
     char dxvk_cache_dir[1024];

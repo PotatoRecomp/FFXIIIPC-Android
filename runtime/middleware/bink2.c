@@ -22,6 +22,21 @@
 #define DUMMY_BINK_MAGIC 0xB14ED00Du
 #define DUMMY_MAGIC_OFF  0xF0u
 
+#ifdef __ANDROID__
+extern void ff13_lsfg_set_fmv_active(int active);
+#endif
+
+static volatile int      g_real_bink_active = 0;
+static volatile uint64_t g_bink_last_close_frame = 0;
+
+int rt_bink2_is_playing(void) {
+    return __atomic_load_n(&g_real_bink_active, __ATOMIC_ACQUIRE) > 0 ? 1 : 0;
+}
+
+uint64_t rt_bink2_last_close_frame(void) {
+    return __atomic_load_n(&g_bink_last_close_frame, __ATOMIC_ACQUIRE);
+}
+
 static int is_dummy_handle(uint32_t bink) {
     return bink && rt_mem_is_valid_ptr(bink, 256u) && M32(bink + DUMMY_MAGIC_OFF) == DUMMY_BINK_MAGIC;
 }
@@ -101,6 +116,10 @@ SHIM(BinkOpen) {
             uint32_t args[2] = { arg0, arg1 };
             uint32_t h = rt_invoke(c, va, 2, args);
             if (h) {
+                __atomic_add_fetch(&g_real_bink_active, 1, __ATOMIC_ACQ_REL);
+#ifdef __ANDROID__
+                ff13_lsfg_set_fmv_active(1);
+#endif
                 LOG("[bink2] REAL BinkOpen(\"%s\", flags=0x%X) -> 0x%08X (%ux%u, %u frames)",
                     name ? name : "<ptr>", arg1, h, M32(h + 0u), M32(h + 4u), M32(h + 8u));
                 RET(h, 2);
@@ -118,7 +137,17 @@ SHIM(BinkOpen) {
 SHIM(BinkClose) {
     uint32_t bink = ARG(0);
     if (!is_dummy_handle(bink) && fwd_real_bink(c, "_BinkClose@4")) {
-        LOG("[bink2] REAL BinkClose(0x%08X)", bink);
+        int left = __atomic_sub_fetch(&g_real_bink_active, 1, __ATOMIC_ACQ_REL);
+        if (left < 0) {
+            __atomic_store_n(&g_real_bink_active, 0, __ATOMIC_RELEASE);
+            left = 0;
+        }
+        uint64_t close_fr = rt_d3d9_get_present_count();
+        __atomic_store_n(&g_bink_last_close_frame, close_fr ? close_fr : 1ull, __ATOMIC_RELEASE);
+#ifdef __ANDROID__
+        if (left == 0) ff13_lsfg_set_fmv_active(0);
+#endif
+        LOG("[bink2] REAL BinkClose(0x%08X) (active=%d, frame=%llu)", bink, left, (unsigned long long)close_fr);
         return;
     }
     LOG("[bink2] BinkClose(0x%08X) (dummy)", bink);

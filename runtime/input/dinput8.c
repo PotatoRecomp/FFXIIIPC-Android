@@ -134,6 +134,23 @@ static void sample_dik_keyboard(uint8_t out[256]) {
 #elif defined(FF13_USE_SDL2)
     rt_platform_sample_dik(out);
 #endif
+    /* M7.2 Title Screen frame-0 black-background guard:
+     * Suppress trailing confirm/skip keys for 8 frames (~130ms) right after a real Bink2
+     * FMV closes so the key press that exited LMV cannot abort frame 0 of the Title reveal
+     * fade-in before its background alpha steps off 0.0.
+     */
+    {
+        uint64_t close_fr = rt_bink2_last_close_frame();
+        if (close_fr > 0ull) {
+            uint64_t cur_fr = rt_d3d9_get_present_count();
+            if (cur_fr >= close_fr && (cur_fr - close_fr) <= 8ull) {
+                out[0x1C] = 0u; /* DIK_RETURN */
+                out[0x39] = 0u; /* DIK_SPACE */
+                out[0x02] = 0u; /* DIK_1 (Skip) */
+                out[0x0B] = 0u; /* DIK_0 (Pause) */
+            }
+        }
+    }
 }
 
 /* ---- IDirectInputDevice8A (32 COM slots) ---- */
