@@ -16,11 +16,11 @@ The game's x86-32 machine code (`ffxiiiimg.exe` and `bink2w32.dll`) is lifted ah
 ## Features
 
 - **Ahead-of-Time Static Recompilation:** Recompiles `61,928` functions from `ffxiiiimg.exe` and `659` functions from `bink2w32.dll` into native x64 and ARM64 machine code with `-O2`, full-program PGO, ThinLTO, and bit-exact NEON / SSE2 hot-function overrides.
-- **Vulkan Graphics on Android (DXVK-Native):** Translates D3D9 to Vulkan with mobile TBDR optimization (`VK_KHR_load_store_op_none`), D3D9 redundant state deduplication, flicker-free async VFX pipeline compilation, and a universal BC1–BC5 software texture fallback for GPUs without hardware BC support.
-- **Custom GPU Drivers, Upscaling & Frame Generation:** Built-in `libadrenotools` Turnip driver loader (with 20-second crash guard), AMD FidelityFX FSR 1.0 (`EASU` + `RCAS`), and optional Vulkan Lossless Frame Generation (LSFG using a user-supplied `Lossless.dll`, with automatic FMV bypass).
+- **Vulkan Graphics on Android (DXVK-Native):** Translates D3D9 to Vulkan via a unified Vulkan `1.1–1.3` loader with mobile TBDR optimization (`VK_KHR_load_store_op_none`), D3D9 redundant state deduplication, flicker-free async VFX pipeline compilation, Mali stock driver quirk guards, and hardware `BC1–BC5 -> ETC2/EAC` texture transcoding (4×–8× lower VRAM on System Stock Vulkan GPUs without desktop BC support, with `A8R8G8B8` fallback).
+- **Custom GPU Drivers, Upscaling & Frame Generation:** Built-in `libadrenotools` Turnip/PanVK driver loader (with 20-second crash guard), AMD FidelityFX FSR 1.0 (`EASU` + `RCAS`), and optional Vulkan Lossless Frame Generation (LSFG using a user-supplied `Lossless.dll`, with automatic FMV bypass).
 - **Native Bink2 (`KB2i`) Video & Audio:** Plays `.win32.wmp` FMVs at 60 FPS with 5.1 / stereo XAudio2 audio (AAudio/SDL2 on Android, WinMM on Windows), or cleanly skips FMVs if the optional movie pack is omitted.
 - **Android Launcher & In-Game Quick Menu:**
-  - Portrait launcher with automatic CLEAN SHA-256 verification, folder picker, graphics/performance configuration, and one-tap crash log sharing (`Logs/ff13.log`).
+  - Portrait launcher with automatic CLEAN SHA-256 verification, folder picker, graphics/performance configuration, and one-tap diagnostic log sharing (`Logs/ff13.log`, ARM64 crash backtraces/tombstones, and DXVK logs).
   - Full 16-button + dual-stick touch gamepad with interactive Layout Editor and physical controller auto-hide.
   - 2-column landscape in-game Quick Menu with automatic native game pause, live graphics/effect presets (`Default`, `Performance`, `Ultra Raw FPS`), live Engine Frame Pacer unlock, `Restart`, and clean `Exit Game`.
   - Top-center Performance Overlay (`Off`, `Minimal`, `Compact`, `Full + Graph` with frametime sparkline).

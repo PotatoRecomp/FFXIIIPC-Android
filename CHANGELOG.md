@@ -6,6 +6,38 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 
 ---
 
+## [M7 — Track 8 / Beta 2] — 2026-12-19 (Unified Vulkan `1.1–1.3`, Hardware `BC1–BC5 -> ETC2/EAC` Transcoder, Mali Stock & `LSFG+FSR` Fixes, Save/Camera Fixes & ARM64 Native Crash Diagnostics)
+
+> **Scope note:** Addresses Beta 1 field-tester findings (Mali Stock Vulkan, Adreno Stock Vulkan, `LSFG+FSR`, Save Game, Camera, `sgw.dll` Lite boot, and Android 16 crash diagnostics) under Milestone M7; M7 Track 4 remains intentionally deferred per user instruction.
+
+### Added
+- **Unified Vulkan Loader & Dynamic `1.1–1.3` API Negotiation ([ff13_gpu_driver.h](android/jni/ff13_gpu_driver.h), [ff13_gpu_driver.cpp](android/jni/ff13_gpu_driver.cpp), [vulkan_loader_custom.cpp](android/jni/dxvk_patches/vulkan_loader_custom.cpp), [dxvk_instance_custom.cpp](android/jni/dxvk_patches/dxvk_instance_custom.cpp), [dxvk_sdl2_exts_custom.cpp](android/jni/dxvk_patches/dxvk_sdl2_exts_custom.cpp), [dxvk_log_android.cpp](android/jni/dxvk_patches/dxvk_log_android.cpp), [platform_sdl.c](runtime/platform/platform_sdl.c), [GpuDrivers.java](android/app/src/main/java/com/shiinobu/ff13/GpuDrivers.java)):**
+  - Routed DXVK, LSFG ([instance.cpp](android/jni/third_party/lsfgvk/framegen/src/core/instance.cpp), [device.cpp](android/jni/third_party/lsfgvk/framegen/src/core/device.cpp)), and driver probes through a single loader entrypoint `ff13_vk_get_instance_proc_addr()` and dynamic `1.3 -> 1.2 -> 1.1` version negotiation (`ff13_vk_select_api_version()`) without duplicate SDL2 `libvulkan.so` handles or Vulkan 1.2 `pNext` structs on 1.1 drivers.
+  - Added out-of-tree Android DXVK logger (`dxvk_log_android.cpp`) forwarding DXVK Info/Warn/Error lines to `logcat` (`DXVK`) and `<workspace>/Logs/*_d3d9.log`.
+- **Hardware `BC1–BC5 -> ETC2/EAC` Texture Transcoder for System Stock Vulkan ([d3d9_bridge.h](runtime/graphics/d3d9_bridge.h), [d3d9_bridge.cpp](runtime/graphics/d3d9_bridge.cpp), [d3dx9.cpp](runtime/graphics/d3dx9.cpp), [dxvk_format_etc2.cpp](android/jni/dxvk_patches/dxvk_format_etc2.cpp), [d3d9_format_etc2.cpp](android/jni/dxvk_patches/d3d9_format_etc2.cpp)):**
+  - When mobile GPUs lack desktop `textureCompressionBC` but support mandatory mobile `textureCompressionETC2` (System Stock Vulkan on Adreno, Mali, and Xclipse), transcodes `DXT1 -> ETC2_R8G8B8A1`, `DXT2..5 -> ETC2_R8G8B8A8`, `ATI1 -> EAC_R11`, and `ATI2 -> EAC_R11G11` at 1:1 block footprint (4×–8× lower VRAM than `A8R8G8B8` software fallback), mapped via custom DXVK FourCCs (`ETC1`, `ETC2`, `EAC1`, `EAC2`).
+- **ARM64 Native Crash Backtrace, Tombstone Re-Raise & DXVK Log Bundling ([diag_posix.c](runtime/loader/diag_posix.c), [android/jni/CMakeLists.txt](android/jni/CMakeLists.txt), [FF13Log.java](android/app/src/main/java/com/shiinobu/ff13/FF13Log.java)):**
+  - Upgraded `crash_signal_handler()` to record thread name (`prctl(PR_GET_NAME)`), `pid`/`tid`, `si_code`, ARM64 `PC`/`LR`/`SP`/`FP`/`PSTATE`/`X0..X30`, `dladdr()` module+offset/symbol resolution, and 24-frame `_Unwind_Backtrace`, flushing registers via `rt_log_sync_to_master(0)` before unwinding and re-raising the fatal signal (`SIG_DFL` + `tgkill`) so Android `debuggerd` captures `REASON_CRASH_NATIVE` and `last_crash_tombstone.pb`.
+  - Extended `FF13Log.shareLogZip()` to bundle `Logs/*_d3d9.log` / `Logs/dxvk*` and `Config/dxvk_override.conf` (when present) alongside `Logs/ff13.log` and `last_crash_tombstone.pb`.
+- **Side-by-Side `.pgorec` Package & `sgw.dll` Lite MD5 Bypass (`fe3a23f`, `1498fa5`):**
+  - Assigned `.pgorec` Application ID suffix and `PGO` label to PGO Recorder builds so testers can install PGO Recorder side-by-side with Beta/Release APKs sharing one workspace; added `0x00C1BC10` (`SgwWrapper_Init`) offline HLE override in [sgw.c](runtime/middleware/sgw.c) and [overrides.json](config/ff13/overrides.json) so CLEAN Lite installs without `sgw.dll` boot directly.
+
+### Fixed
+- **Mali Proprietary Stock Vulkan Vertex Stretch & Dynamic VB Race ([dxvk_adapter_ahb.cpp](android/jni/dxvk_patches/dxvk_adapter_ahb.cpp), [d3d9_bridge.cpp](runtime/graphics/d3d9_bridge.cpp)):**
+  - Disabled `VK_EXT_extended_dynamic_state` (`vkCmdBindVertexBuffers2EXT` `pSizes` clamping bug) and `VK_EXT_robustness2` on proprietary ARM Mali drivers (`vendorID == 0x13B5`, non-PanVK) and removed unsafe `D3DLOCK_NOOVERWRITE` injection on `flags == 0` vertex buffer locks.
+- **Vulkan `LSFG + FSR` Corruption & Compatibility ([ff13_lsfg.h](android/jni/ff13_lsfg.h), [ff13_lsfg.cpp](android/jni/ff13_lsfg.cpp), [vulkan_presenter_lsfg.cpp](android/jni/dxvk_patches/vulkan_presenter_lsfg.cpp), [ff13_fsr.cpp](android/jni/ff13_fsr.cpp)):**
+  - Matched `VK_IMAGE_USAGE_STORAGE_BIT` on shared `AHardwareBuffer` images (UBWC/AFBC layout consistency), added one-time `VK_IMAGE_LAYOUT_GENERAL` init and symmetric `VK_QUEUE_FAMILY_EXTERNAL` handoff, removed dual-swapchain `directNativePass`, dropped false `VK_EXT_robustness2` requirement so System Stock Vulkan Adreno can run LSFG via `fallbackDescriptorImage`, fixed FSR fallback double-acquire, and expanded FSR descriptor ring from `8` to `32`.
+- **Save Game Creation & Camera Rotation Unlock ([kernel32.c](runtime/win32/kernel32.c), [entry_android.c](runtime/loader/entry_android.c), [user32.c](runtime/win32/user32.c)):**
+  - Implemented recursive parent directory creation in `CreateFileA` (`O_CREAT`) / `CreateDirectoryA`, mapped missing parent paths to `ERROR_PATH_NOT_FOUND (3)` (matching FF13 `f_839A60`), and pre-created `Saves/SquareEnix/FinalFantasyXIII/save` at Android startup; logged a warning when a user `Config/dxvk_override.conf` overrides `d3d9.shaderModel`.
+  - Dispatched `WM_ACTIVATEAPP`, `WM_ACTIVATE (WA_ACTIVE)`, and `WM_SETFOCUS` on main window show in non-Win32 builds so FF13's `WndProc` sets `*(uint8_t*)0x283EAD0 = 1`, unlocking `SysMouse` camera rotation for both touchscreen swipe and right analog stick.
+
+### Verified (Offline, Build & Redmi Launcher/Workspace)
+- **PGO Profile Merge & Builds:** Merged 3 live sessions including tester `ff13.profraw` (`18.41 MB`) into `build/android/ff13_android.profdata` (`67,434` functions, `exit code 0`); Windows host `cmake --build build/win --target ff13_host` (`exit code 0`); Android **Beta 2** `ff13-beta2-android-arm64.apk` (`142.74 MB`, `PGO+ThinLTO`, v3-signed, `exit code 0`) and `ff13-beta2-pgorec-android-arm64.apk` (`197.47 MB`, `PGO-Recorder+ThinLTO`, v3-signed, `exit code 0`).
+- **Isolated Checks:** Khronos DFS v1.3 Section 18 ETC2/EAC reference decoder test (`0/16` punchthrough alpha mismatch, `39.89 dB` gradient PSNR, `exit code 0`); NDK `llvm-nm -D` dynamic symbol audit across `libff13_gpu_lsfg.so`, `libdxvk_d3d9.so`, and `libmain.so` (`dladdr@LIBC`, `prctl@LIBC`, `sigprocmask@LIBC`, `ff13_vk_*`, `ff13_lsfg_*`, `ff13_fsr_*` clean, `exit code 0`).
+- **On-Device Status (`Xiaomi 2209116AG`, Android 13):** Installed both Beta 2 APKs (`Success`), pushed CLEAN Lite `White_Data` (`99/99` zones) to `/sdcard/FF13-Recomp-Beta/White_Data/`, and verified cold Launcher boot (`1042 ms`, `CLEAN Verified · Lite Edition`). Live 3D in-game verification of Beta 2 (System Stock Vulkan `ETC2/EAC`, camera, save slot, `LSFG+FSR`) and Android 16 Mali (`mt6789` API 36 `SIGSEGV host 0x50` follow-up) remain pending live device runs.
+
+---
+
 ## [M7 — Track 7] — 2026-12-19 (Package Migration `com.shiinobu.ff13`, Beta Channel & `BetaGate`, Title-Case CLEAN Workspace, DOAX3S Portrait Launcher & Quick Menu, Auto-Pause & Top-Center Performance Overlay)
 
 > **Scope note:** Added under Milestone M7 to prepare public Beta distribution; M7 Track 4 remains intentionally deferred per user instruction.
