@@ -1,16 +1,21 @@
 /* Android SDL_main entry point for ff13-recomp (invoked by FF13Activity / SDLActivity).
  *
  * Expected arguments from FF13Activity.getArguments():
- *   argv[1] = game root directory containing white_data/ (default: /sdcard/ff13)
- *   argv[2] = isolated save/log directory (default: <game_root>/ff13_recomp_saves)
+ *   argv[1] = unified workspace & game root directory (default: /sdcard/FF13-Recomp)
+ *   argv[2] = save directory (default: <game_root>/saves)
+ *
+ * Unified workspace layout under <game_root> (Opsi A, Title Case):
+ *   <game_root>/White_Data/       CLEAN game assets (also accepts lowercase white_data/)
+ *   <game_root>/Saves/            Save data (SquareEnix/FinalFantasyXIII/save/<slot>.dat)
+ *   <game_root>/Cache/Dxvk/       DXVK Vulkan pipeline state cache
+ *   <game_root>/Cache/Lsfg_Spv/   LSFG compiled SPIR-V cache
+ *   <game_root>/Config/           dxvk.conf / dxvk_override.conf
+ *   <game_root>/Logs/ff13.log     Unified newest-first session + crash + trace log
+ *   <game_root>/Mods/             Reserved mods directory
+ *   <game_root>/Texture/          Reserved texture override directory
  *
  * Runtime configuration is passed via environment variables set in FF13Activity.onCreate()
- * before SDL loads native libraries / starts SDL_main:
- *   FF13_WIDTH, FF13_HEIGHT, FF13_FPS_CAP, FF13_AUDIO_VOLUME,
- *   FF13_DXVK_MAX_LATENCY, FF13_DXVK_VSYNC, FF13_DXVK_COMPILER_THREADS,
- *   FF13_DXVK_LENIENT_CLEAR, FF13_DXVK_FLOAT_EMU,
- *   FF13_GPU_DRIVER, FF13_GPU_HOOK_DIR, FF13_GPU_DRIVER_MARKER,
- *   FF13_LSFG_MULT, FF13_LSFG_FLOW, FF13_LSFG_PERF, FF13_LSFG_DLL, FF13_LSFG_CACHE_DIR.
+ * before SDL loads native libraries / starts SDL_main.
  */
 #include "rt.h"
 
@@ -43,24 +48,61 @@ static float env_float(const char *name, float def_val, float min_val, float max
     return x;
 }
 
+static const char *env_str(const char *name, const char *def_val) {
+    const char *v = getenv(name);
+    return (v && v[0]) ? v : def_val;
+}
+
 int SDL_main(int argc, char *argv[]) {
-    const char *game_dir = (argc >= 2 && argv[1] && argv[1][0]) ? argv[1] : "/sdcard/ff13";
+    const char *game_dir = (argc >= 2 && argv[1] && argv[1][0]) ? argv[1] : "/sdcard/FF13-Recomp";
     char save_dir[1024];
     if (argc >= 3 && argv[2] && argv[2][0]) {
         snprintf(save_dir, sizeof(save_dir), "%s", argv[2]);
     } else {
-        snprintf(save_dir, sizeof(save_dir), "%s/ff13_recomp_saves", game_dir);
+        snprintf(save_dir, sizeof(save_dir), "%s/Saves", game_dir);
     }
+
+    char cache_dir[1024], dxvk_cache_dir[1024], lsfg_cache[1024];
+    char config_dir[1024], log_dir[1024], mods_dir[1024], texture_dir[1024];
+    snprintf(cache_dir,      sizeof(cache_dir),      "%s", env_str("FF13_CACHE_DIR", ""));
+    if (!cache_dir[0]) snprintf(cache_dir, sizeof(cache_dir), "%s/Cache", game_dir);
+    snprintf(dxvk_cache_dir, sizeof(dxvk_cache_dir), "%s/Dxvk", cache_dir);
+    snprintf(lsfg_cache,     sizeof(lsfg_cache),     "%s/Lsfg_Spv", cache_dir);
+
+    snprintf(config_dir,     sizeof(config_dir),     "%s", env_str("FF13_CONFIG_DIR", ""));
+    if (!config_dir[0]) snprintf(config_dir, sizeof(config_dir), "%s/Config", game_dir);
+
+    snprintf(log_dir,        sizeof(log_dir),        "%s", env_str("FF13_LOG_DIR", ""));
+    if (!log_dir[0]) snprintf(log_dir, sizeof(log_dir), "%s/Logs", game_dir);
+
+    snprintf(mods_dir,       sizeof(mods_dir),       "%s", env_str("FF13_MODS_DIR", ""));
+    if (!mods_dir[0]) snprintf(mods_dir, sizeof(mods_dir), "%s/Mods", game_dir);
+
+    snprintf(texture_dir,    sizeof(texture_dir),    "%s", env_str("FF13_TEXTURE_DIR", ""));
+    if (!texture_dir[0]) snprintf(texture_dir, sizeof(texture_dir), "%s/Texture", game_dir);
+
+    mkdir(game_dir, 0755);
     mkdir(save_dir, 0755);
+    mkdir(cache_dir, 0755);
+    mkdir(dxvk_cache_dir, 0755);
+    mkdir(lsfg_cache, 0755);
+    mkdir(config_dir, 0755);
+    mkdir(log_dir, 0755);
+    mkdir(mods_dir, 0755);
+    mkdir(texture_dir, 0755);
+
+    /* Configure unified newest-first master log (<game_root>/logs/ff13.log). */
+    char session_log_path[1024];
+    char master_log_path[1024];
+    snprintf(session_log_path, sizeof(session_log_path), "%s/.ff13_session.log", log_dir);
+    snprintf(master_log_path,  sizeof(master_log_path),  "%s/ff13.log", log_dir);
+    rt_log_set_master_path(master_log_path, "GAME_NATIVE");
 
     /* Activate custom Vulkan driver (libadrenotools / Turnip) BEFORE DXVK or SDL Vulkan init. */
     ff13_gpu_driver_begin();
 
     /* Configure Vulkan LSFG from env vars (lazy-allocated on first swapchain present if enabled). */
-    char lsfg_cache[1024];
-    snprintf(lsfg_cache, sizeof(lsfg_cache), "%s/lsfg_spv", save_dir);
-    mkdir(lsfg_cache, 0755);
-    setenv("FF13_LSFG_CACHE_DIR", lsfg_cache, 0);
+    setenv("FF13_LSFG_CACHE_DIR", lsfg_cache, 1);
     ff13_lsfg_init_from_env(lsfg_cache);
 
     /* Apply runtime audio, FPS cap, graphics opts & thermal control settings immediately. */
@@ -70,17 +112,14 @@ int SDL_main(int argc, char *argv[]) {
     rt_k32_set_thermal_level(0, env_int("FF13_THERMAL_CTRL", 1, 0, 1));
     rt_gfx_init_from_env();
 
-    /* Persist DXVK Vulkan pipeline state cache under app-writable storage. */
-    char dxvk_cache_dir[1024];
-    snprintf(dxvk_cache_dir, sizeof(dxvk_cache_dir), "%s/dxvk_cache", save_dir);
-    mkdir(dxvk_cache_dir, 0755);
+    /* Persist DXVK Vulkan pipeline state cache under <game_root>/cache/dxvk. */
     setenv("DXVK_STATE_CACHE_PATH", dxvk_cache_dir, 1);
 
-    /* Write DXVK config from current UI settings (unless user placed dxvk_override.conf). */
+    /* Write DXVK config from current UI settings (unless user placed config/dxvk_override.conf). */
     char dxvk_override[1024];
-    snprintf(dxvk_override, sizeof(dxvk_override), "%s/dxvk_override.conf", save_dir);
+    snprintf(dxvk_override, sizeof(dxvk_override), "%s/dxvk_override.conf", config_dir);
     char dxvk_cfg[1024];
-    snprintf(dxvk_cfg, sizeof(dxvk_cfg), "%s/dxvk.conf", save_dir);
+    snprintf(dxvk_cfg, sizeof(dxvk_cfg), "%s/dxvk.conf", config_dir);
     struct stat st_ov;
     if (stat(dxvk_override, &st_ov) == 0) {
         setenv("DXVK_CONFIG_FILE", dxvk_override, 1);
@@ -121,10 +160,15 @@ int SDL_main(int argc, char *argv[]) {
     snprintf(arg_shadow, sizeof(arg_shadow), "-Shadow=%d", shadow);
 
     char exe_path[1024];
-    snprintf(exe_path, sizeof(exe_path), "%s/white_data/prog/win/bin/ffxiiiimg.exe", game_dir);
-
-    char log_path[1024];
-    snprintf(log_path, sizeof(log_path), "%s/ff13_android.log", save_dir);
+    snprintf(exe_path, sizeof(exe_path), "%s/White_Data/prog/win/bin/ffxiiiimg.exe", game_dir);
+    struct stat st_exe;
+    if (stat(exe_path, &st_exe) != 0) {
+        char exe_lower[1024];
+        snprintf(exe_lower, sizeof(exe_lower), "%s/white_data/prog/win/bin/ffxiiiimg.exe", game_dir);
+        if (stat(exe_lower, &st_exe) == 0) {
+            snprintf(exe_path, sizeof(exe_path), "%s", exe_lower);
+        }
+    }
 
     /* Clear crash-guard marker after 20s of healthy runtime if custom GPU driver is active. */
     ff13_gpu_driver_start_watchdog();
@@ -134,7 +178,7 @@ int SDL_main(int argc, char *argv[]) {
         (char *)"--exe",      exe_path,
         (char *)"--game-dir", (char *)game_dir,
         (char *)"--save-dir", save_dir,
-        (char *)"--log",      log_path,
+        (char *)"--log",      session_log_path,
         (char *)"-FullScreenMode=Disable",
         arg_w,
         arg_h,
@@ -143,6 +187,8 @@ int SDL_main(int argc, char *argv[]) {
         NULL
     };
     int rt_argc = 14;
-    return rt_main(rt_argc, rt_argv);
+    int rc = rt_main(rt_argc, rt_argv);
+    rt_log_sync_to_master(1);
+    return rc;
 }
 #endif /* __ANDROID__ */

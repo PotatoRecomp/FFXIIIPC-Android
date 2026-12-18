@@ -13,8 +13,10 @@
 #define strcasecmp _stricmp
 #else
 #include <errno.h>
+#include <fcntl.h>
 #include <strings.h>
 #include <time.h>
+#include <unistd.h>
 #ifdef __ANDROID__
 #include <android/log.h>
 #endif
@@ -41,12 +43,149 @@ RtConfig g_rt_cfg;
 FILE *g_log_file = NULL;
 static rt_mutex_t g_log_lock;
 static int g_log_lock_ready = 0;
+static char g_master_log_path[1024];
+static char g_session_marker[128];
+static char g_session_end_marker[128];
 
 static void ensure_log_lock(void) {
     if (!g_log_lock_ready) {
         rt_mutex_init(&g_log_lock);
         g_log_lock_ready = 1;
     }
+}
+
+void rt_log_set_master_path(const char *master_path, const char *session_label) {
+    ensure_log_lock();
+    rt_mutex_lock(&g_log_lock);
+    if (master_path && master_path[0]) {
+        snprintf(g_master_log_path, sizeof(g_master_log_path), "%s", master_path);
+    } else {
+        g_master_log_path[0] = '\0';
+    }
+#ifndef _WIN32
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    struct tm tm_now;
+    localtime_r(&ts.tv_sec, &tm_now);
+    char stamp[32];
+    strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", &tm_now);
+    unsigned pid = (unsigned)getpid();
+    const char *lbl = (session_label && session_label[0]) ? session_label : "GAME";
+    snprintf(g_session_marker, sizeof(g_session_marker),
+             "==== [%s] SESSION #%u-%lld — %s ====",
+             stamp, pid, (long long)ts.tv_sec, lbl);
+    snprintf(g_session_end_marker, sizeof(g_session_end_marker),
+             "==== END SESSION #%u-%lld ====",
+             pid, (long long)ts.tv_sec);
+#else
+    (void)session_label;
+    g_session_marker[0] = '\0';
+    g_session_end_marker[0] = '\0';
+#endif
+    rt_mutex_unlock(&g_log_lock);
+}
+
+#ifndef _WIN32
+/* Prepend current session log to the TOP of master log (newest-first, capped at 2 MiB).
+ * Replaces any prior live snapshot of the same session marker to prevent duplication. */
+static void sync_session_to_master_unlocked(int finalize_session) {
+    if (!g_master_log_path[0] || !g_rt_cfg.log_path[0]) return;
+    if (g_log_file) fflush(g_log_file);
+
+    FILE *sf = fopen(g_rt_cfg.log_path, "rb");
+    if (!sf) return;
+    fseek(sf, 0, SEEK_END);
+    long ssz = ftell(sf);
+    if (ssz <= 0) {
+        fclose(sf);
+        if (finalize_session) remove(g_rt_cfg.log_path);
+        return;
+    }
+    if (ssz > 1024L * 1024L) ssz = 1024L * 1024L;
+    fseek(sf, 0, SEEK_SET);
+    char *sbuf = (char *)malloc((size_t)ssz + 1u);
+    if (!sbuf) { fclose(sf); return; }
+    size_t sread = fread(sbuf, 1, (size_t)ssz, sf);
+    fclose(sf);
+    sbuf[sread] = '\0';
+
+    /* Read existing master log (up to 2 MiB) and strip previous snapshot of this same session. */
+    const size_t kMaxMaster = 2u * 1024u * 1024u;
+    char *old_buf = NULL;
+    size_t old_len = 0;
+    size_t old_skip = 0;
+    FILE *mf = fopen(g_master_log_path, "rb");
+    if (mf) {
+        fseek(mf, 0, SEEK_END);
+        long msz = ftell(mf);
+        if (msz > 0) {
+            size_t to_read = (size_t)msz > kMaxMaster ? kMaxMaster : (size_t)msz;
+            fseek(mf, 0, SEEK_SET);
+            old_buf = (char *)malloc(to_read + 1u);
+            if (old_buf) {
+                old_len = fread(old_buf, 1, to_read, mf);
+                old_buf[old_len] = '\0';
+                if (g_session_marker[0] && g_session_end_marker[0] &&
+                    strncmp(old_buf, g_session_marker, strlen(g_session_marker)) == 0) {
+                    char *endp = strstr(old_buf, g_session_end_marker);
+                    if (endp) {
+                        endp += strlen(g_session_end_marker);
+                        while (*endp == '\r' || *endp == '\n') ++endp;
+                        old_skip = (size_t)(endp - old_buf);
+                    }
+                }
+            }
+        }
+        fclose(mf);
+    }
+
+    char tmp_path[1100];
+    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", g_master_log_path);
+    FILE *out = fopen(tmp_path, "wb");
+    if (out) {
+        size_t written = 0;
+        if (g_session_marker[0]) {
+            written += (size_t)fprintf(out, "%s\n", g_session_marker);
+        }
+        written += fwrite(sbuf, 1, sread, out);
+        if (sread > 0 && sbuf[sread - 1] != '\n') {
+            fputc('\n', out);
+            written++;
+        }
+        if (g_session_end_marker[0]) {
+            written += (size_t)fprintf(out, "%s\n\n", g_session_end_marker);
+        }
+        if (old_buf && old_len > old_skip && written < kMaxMaster) {
+            size_t rem = old_len - old_skip;
+            if (written + rem > kMaxMaster) rem = kMaxMaster - written;
+            fwrite(old_buf + old_skip, 1, rem, out);
+        }
+        fflush(out);
+        fclose(out);
+        rename(tmp_path, g_master_log_path);
+    }
+
+    free(old_buf);
+    free(sbuf);
+    if (finalize_session) {
+        if (g_log_file) {
+            fclose(g_log_file);
+            g_log_file = NULL;
+        }
+        remove(g_rt_cfg.log_path);
+    }
+}
+#endif
+
+void rt_log_sync_to_master(int finalize_session) {
+#ifndef _WIN32
+    ensure_log_lock();
+    rt_mutex_lock(&g_log_lock);
+    sync_session_to_master_unlocked(finalize_session);
+    rt_mutex_unlock(&g_log_lock);
+#else
+    (void)finalize_session;
+#endif
 }
 
 void rt_log(const char *fmt, ...) {
@@ -64,6 +203,15 @@ void rt_log(const char *fmt, ...) {
     va_end(ap);
 
     if (g_log_file) {
+#ifdef __ANDROID__
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        struct tm tm_now;
+        localtime_r(&ts.tv_sec, &tm_now);
+        fprintf(g_log_file, "[%04d-%02d-%02d %02d:%02d:%02d.%03ld] ",
+                tm_now.tm_year + 1900, tm_now.tm_mon + 1, tm_now.tm_mday,
+                tm_now.tm_hour, tm_now.tm_min, tm_now.tm_sec, ts.tv_nsec / 1000000L);
+#endif
         va_start(ap, fmt);
         vfprintf(g_log_file, fmt, ap);
         fputc('\n', g_log_file);
@@ -327,6 +475,7 @@ void rt_fatal(const char *fmt, ...) {
     rt_log("FATAL: %s", msg);
     rt_diag_dump_state(rt_current_thread(), msg, 0, 0);
     rt_diag_flush();
+    rt_log_sync_to_master(1);
     exit(2);
 }
 

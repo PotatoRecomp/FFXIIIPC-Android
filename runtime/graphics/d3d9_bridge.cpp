@@ -141,13 +141,27 @@ extern "C" void rt_pgo_flush(void) {
 #ifdef FF13_PGO_GENERATE
     static std::mutex s_pgo_mtx;
     std::lock_guard<std::mutex> lk(s_pgo_mtx);
-    if (!g_rt_cfg.save_dir[0]) return;
     char dir[1088], tmp_path[1152], final_path[1152];
+#ifdef __ANDROID__
+    const char *env_pgo = getenv("FF13_PGO_DIR");
+    if (env_pgo && env_pgo[0]) {
+        snprintf(dir, sizeof(dir), "%s", env_pgo);
+    } else if (g_rt_cfg.game_dir[0]) {
+        snprintf(dir, sizeof(dir), "%s/PGO", g_rt_cfg.game_dir);
+    } else if (g_rt_cfg.save_dir[0]) {
+        snprintf(dir, sizeof(dir), "%s/pgo", g_rt_cfg.save_dir);
+    } else {
+        return;
+    }
+    mkdir(dir, 0755);
+#else
+    if (!g_rt_cfg.save_dir[0]) return;
     snprintf(dir, sizeof(dir), "%s/pgo", g_rt_cfg.save_dir);
 #ifdef _WIN32
     _mkdir(dir);
 #else
     mkdir(dir, 0755);
+#endif
 #endif
     snprintf(tmp_path, sizeof(tmp_path), "%s/ff13.profraw.tmp", dir);
     snprintf(final_path, sizeof(final_path), "%s/ff13.profraw", dir);
@@ -545,10 +559,16 @@ extern "C" float rt_d3d9_get_frametime_ms(void) {
     return g_current_frametime_ms.load(std::memory_order_relaxed);
 }
 
+static std::atomic<int> g_game_paused{0};
+
 extern "C" void rt_d3d9_set_fps_cap(int fps_cap) {
     if (fps_cap < 0) fps_cap = 0;
     if (fps_cap > 240) fps_cap = 240;
     g_fps_cap.store(fps_cap, std::memory_order_relaxed);
+}
+
+extern "C" void rt_d3d9_set_game_paused(int paused) {
+    g_game_paused.store(paused ? 1 : 0, std::memory_order_release);
 }
 
 static void enforce_fps_cap(void) {
@@ -662,15 +682,34 @@ static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uin
     } else {
         s_win_frames++;
         uint32_t dt_win = now_ms - s_win_ms;
-        if (dt_win >= 500u) {
-            float fps = (float)s_win_frames * 1000.0f / (float)dt_win;
-            g_current_fps.store(fps, std::memory_order_relaxed);
-            g_current_frametime_ms.store(fps > 0.01f ? (1000.0f / fps) : 0.0f, std::memory_order_relaxed);
+        if (dt_win >= 1000u) {
+            float raw_fps = (float)s_win_frames * 1000.0f / (float)dt_win;
+            float prev_fps = g_current_fps.load(std::memory_order_relaxed);
+            float smooth_fps = (prev_fps > 0.5f && fabsf(raw_fps - prev_fps) < 10.0f)
+                ? (prev_fps * 0.35f + raw_fps * 0.65f)
+                : raw_fps;
+            g_current_fps.store(smooth_fps, std::memory_order_relaxed);
+            g_current_frametime_ms.store(smooth_fps > 0.5f ? (1000.0f / smooth_fps) : 0.0f, std::memory_order_relaxed);
             s_win_ms = now_ms;
             s_win_frames = 0;
         }
     }
     rt_user32_pump_host_messages();
+    if (g_game_paused.load(std::memory_order_acquire)) {
+        while (g_game_paused.load(std::memory_order_acquire)) {
+            rt_user32_pump_host_messages();
+#ifdef _WIN32
+            Sleep(10);
+#else
+            struct timespec ts{0, 10000000L};
+            nanosleep(&ts, nullptr);
+#endif
+        }
+        s_win_ms = d3d_now_ms();
+        s_win_frames = 0;
+        s_last_frame_us = d3d_now_us();
+        (void)rt_perf_take_t1_wait_us();
+    }
     for (int i = 0; i < g_rt_cfg.dump_frame_count; ++i) {
         if (g_rt_cfg.dump_frames[i] > 0 && n == (uint64_t)g_rt_cfg.dump_frames[i]) {
             save_backbuffer_bmp(dev, n);

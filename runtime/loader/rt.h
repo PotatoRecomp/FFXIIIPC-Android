@@ -126,6 +126,8 @@ extern uint32_t g_guest_env_w;
 
 void rt_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void rt_log_flush(void);
+void rt_log_set_master_path(const char *master_path, const char *session_label);
+void rt_log_sync_to_master(int finalize_session);
 void rt_fatal(const char *fmt, ...) __attribute__((noreturn, format(printf, 1, 2)));
 
 #define LOG(...)   do { if (g_rt_cfg.log_level >= 1) rt_log(__VA_ARGS__); } while (0)
@@ -321,6 +323,7 @@ uint64_t rt_d3d9_get_present_count(void);
 float    rt_d3d9_get_fps(void);
 float    rt_d3d9_get_frametime_ms(void);
 void     rt_d3d9_set_fps_cap(int fps_cap);
+void     rt_d3d9_set_game_paused(int paused);
 
 /* ---- Dynamic module lookup hooks (sgw.dll, etc.) ---- */
 uint32_t rt_dynamic_get_proc(const char *dll_name, const char *proc_name);

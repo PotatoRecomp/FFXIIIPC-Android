@@ -54,6 +54,7 @@ static void crash_signal_handler(int sig, siginfo_t *si, void *ucontext) {
     GuestThread *gt = rt_current_thread();
     rt_diag_dump_state(gt, reason, fault_va, in_guest);
     rt_diag_flush();
+    rt_log_sync_to_master(1);
     _exit(128 + sig);
 }
 

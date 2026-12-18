@@ -74,7 +74,7 @@ extern float ff13_lsfg_get_output_fps(void);
 extern void  ff13_fsr_set_config(int mode, int sharpness_pct);
 
 JNIEXPORT void JNICALL
-Java_com_ff13recomp_app_FF13Activity_nativeSetTouchInput(
+Java_com_shiinobu_ff13_FF13Activity_nativeSetTouchInput(
         JNIEnv *env, jclass cls, jfloat sx, jfloat sy, jfloat rsx, jfloat rsy,
         jint btn_mask, jint cam_dx, jint cam_dy) {
     (void)env; (void)cls;
@@ -88,7 +88,7 @@ Java_com_ff13recomp_app_FF13Activity_nativeSetTouchInput(
 }
 
 JNIEXPORT void JNICALL
-Java_com_ff13recomp_app_FF13Activity_nativeSetKeyMap(JNIEnv *env, jclass cls, jintArray arr) {
+Java_com_shiinobu_ff13_FF13Activity_nativeSetKeyMap(JNIEnv *env, jclass cls, jintArray arr) {
     (void)cls;
     ensure_dik_map_init();
     if (!arr) return;
@@ -102,7 +102,7 @@ Java_com_ff13recomp_app_FF13Activity_nativeSetKeyMap(JNIEnv *env, jclass cls, ji
 }
 
 JNIEXPORT void JNICALL
-Java_com_ff13recomp_app_FF13Activity_nativeSetCameraSens(JNIEnv *env, jclass cls, jfloat sens) {
+Java_com_shiinobu_ff13_FF13Activity_nativeSetCameraSens(JNIEnv *env, jclass cls, jfloat sens) {
     (void)env; (void)cls;
     if (sens < 0.1f) sens = 0.1f;
     if (sens > 6.0f) sens = 6.0f;
@@ -110,44 +110,44 @@ Java_com_ff13recomp_app_FF13Activity_nativeSetCameraSens(JNIEnv *env, jclass cls
 }
 
 JNIEXPORT void JNICALL
-Java_com_ff13recomp_app_FF13Activity_nativeSetAudioVolume(JNIEnv *env, jclass cls, jfloat vol) {
+Java_com_shiinobu_ff13_FF13Activity_nativeSetAudioVolume(JNIEnv *env, jclass cls, jfloat vol) {
     (void)env; (void)cls;
     rt_xaudio2_set_master_volume((float)vol);
 }
 
 JNIEXPORT void JNICALL
-Java_com_ff13recomp_app_FF13Activity_nativeSetFpsCap(JNIEnv *env, jclass cls, jint fps_cap) {
+Java_com_shiinobu_ff13_FF13Activity_nativeSetFpsCap(JNIEnv *env, jclass cls, jint fps_cap) {
     (void)env; (void)cls;
     rt_d3d9_set_fps_cap((int)fps_cap);
 }
 
 JNIEXPORT jfloat JNICALL
-Java_com_ff13recomp_app_FF13Activity_nativeGetFps(JNIEnv *env, jclass cls) {
+Java_com_shiinobu_ff13_FF13Activity_nativeGetFps(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;
     return (jfloat)rt_d3d9_get_fps();
 }
 
 JNIEXPORT jfloat JNICALL
-Java_com_ff13recomp_app_FF13Activity_nativeGetFrameTimeMs(JNIEnv *env, jclass cls) {
+Java_com_shiinobu_ff13_FF13Activity_nativeGetFrameTimeMs(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;
     return (jfloat)rt_d3d9_get_frametime_ms();
 }
 
 JNIEXPORT jint JNICALL
-Java_com_ff13recomp_app_FF13Activity_nativeHasPhysicalGamepad(JNIEnv *env, jclass cls) {
+Java_com_shiinobu_ff13_FF13Activity_nativeHasPhysicalGamepad(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;
     return g_pad != NULL ? 1 : 0;
 }
 
 JNIEXPORT jstring JNICALL
-Java_com_ff13recomp_app_FF13Activity_nativeGetGpuDriverName(JNIEnv *env, jclass cls) {
+Java_com_shiinobu_ff13_FF13Activity_nativeGetGpuDriverName(JNIEnv *env, jclass cls) {
     (void)cls;
     const char *name = ff13_gpu_driver_get_name();
     return (*env)->NewStringUTF(env, name ? name : "System Vulkan");
 }
 
 JNIEXPORT void JNICALL
-Java_com_ff13recomp_app_FF13Activity_nativeSetLsfgConfig(
+Java_com_shiinobu_ff13_FF13Activity_nativeSetLsfgConfig(
         JNIEnv *env, jclass cls, jint mult, jint flow_scale, jboolean perf_mode, jstring dll_path) {
     (void)cls;
     const char *path = dll_path ? (*env)->GetStringUTFChars(env, dll_path, NULL) : NULL;
@@ -156,7 +156,7 @@ Java_com_ff13recomp_app_FF13Activity_nativeSetLsfgConfig(
 }
 
 JNIEXPORT jstring JNICALL
-Java_com_ff13recomp_app_FF13Activity_nativeValidateLsfgDll(JNIEnv *env, jclass cls, jstring dll_path) {
+Java_com_shiinobu_ff13_FF13Activity_nativeValidateLsfgDll(JNIEnv *env, jclass cls, jstring dll_path) {
     (void)cls;
     const char *path = dll_path ? (*env)->GetStringUTFChars(env, dll_path, NULL) : NULL;
     char err[256];
@@ -167,7 +167,7 @@ Java_com_ff13recomp_app_FF13Activity_nativeValidateLsfgDll(JNIEnv *env, jclass c
 }
 
 JNIEXPORT jstring JNICALL
-Java_com_ff13recomp_app_FF13Activity_nativeGetLsfgStatus(JNIEnv *env, jclass cls) {
+Java_com_shiinobu_ff13_FF13Activity_nativeGetLsfgStatus(JNIEnv *env, jclass cls) {
     (void)cls;
     char buf[256];
     ff13_lsfg_get_status(buf, sizeof(buf));
@@ -175,44 +175,62 @@ Java_com_ff13recomp_app_FF13Activity_nativeGetLsfgStatus(JNIEnv *env, jclass cls
 }
 
 JNIEXPORT jfloat JNICALL
-Java_com_ff13recomp_app_FF13Activity_nativeGetLsfgOutputFps(JNIEnv *env, jclass cls) {
+Java_com_shiinobu_ff13_FF13Activity_nativeGetLsfgOutputFps(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;
     return (jfloat)ff13_lsfg_get_output_fps();
 }
 
 JNIEXPORT void JNICALL
-Java_com_ff13recomp_app_FF13Activity_nativeSetLsfgBypassFmv(JNIEnv *env, jclass cls, jboolean enabled) {
+Java_com_shiinobu_ff13_FF13Activity_nativeSetLsfgBypassFmv(JNIEnv *env, jclass cls, jboolean enabled) {
     (void)env; (void)cls;
     ff13_lsfg_set_bypass_fmv(enabled ? 1 : 0);
 }
 
 JNIEXPORT void JNICALL
-Java_com_ff13recomp_app_FF13Activity_nativeSetFsrConfig(JNIEnv *env, jclass cls, jint mode, jint sharpness_pct) {
+Java_com_shiinobu_ff13_FF13Activity_nativeSetFsrConfig(JNIEnv *env, jclass cls, jint mode, jint sharpness_pct) {
     (void)env; (void)cls;
     ff13_fsr_set_config((int)mode, (int)sharpness_pct);
 }
 
 JNIEXPORT void JNICALL
-Java_com_ff13recomp_app_FF13Activity_nativeSetThermalLevel(JNIEnv *env, jclass cls, jint level, jboolean control_enabled) {
+Java_com_shiinobu_ff13_FF13Activity_nativeSetThermalLevel(JNIEnv *env, jclass cls, jint level, jboolean control_enabled) {
     (void)env; (void)cls;
     rt_k32_set_thermal_level((int)level, control_enabled ? 1 : 0);
 }
 
 JNIEXPORT void JNICALL
-Java_com_ff13recomp_app_FF13Activity_nativeSetAppPaused(JNIEnv *env, jclass cls, jboolean paused) {
+Java_com_shiinobu_ff13_FF13Activity_nativeSetAppPaused(JNIEnv *env, jclass cls, jboolean paused) {
     (void)env; (void)cls;
     rt_xaudio2_set_paused(paused ? 1 : 0);
-    if (paused) rt_pgo_flush();
+    if (paused) {
+        rt_pgo_flush();
+        rt_log_sync_to_master(0);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_shiinobu_ff13_FF13Activity_nativeSetGamePaused(JNIEnv *env, jclass cls, jboolean paused) {
+    (void)env; (void)cls;
+    int p = paused ? 1 : 0;
+    rt_d3d9_set_game_paused(p);
+    rt_xaudio2_set_paused(p);
+}
+
+JNIEXPORT void JNICALL
+Java_com_shiinobu_ff13_FF13Activity_nativeFlushLog(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    rt_pgo_flush();
+    rt_log_sync_to_master(1);
 }
 
 JNIEXPORT jint JNICALL
-Java_com_ff13recomp_app_FF13Activity_nativeIsBinkPlaying(JNIEnv *env, jclass cls) {
+Java_com_shiinobu_ff13_FF13Activity_nativeIsBinkPlaying(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;
     return (jint)rt_bink2_is_playing();
 }
 
 JNIEXPORT void JNICALL
-Java_com_ff13recomp_app_FF13Activity_nativeSetGfxOpts(
+Java_com_shiinobu_ff13_FF13Activity_nativeSetGfxOpts(
         JNIEnv *env, jclass cls,
         jboolean shadows, jboolean bloom, jboolean dof, jboolean blur,
         jboolean vol_light, jboolean postfx, jint lighting_mode,
@@ -225,13 +243,13 @@ Java_com_ff13recomp_app_FF13Activity_nativeSetGfxOpts(
 }
 
 JNIEXPORT void JNICALL
-Java_com_ff13recomp_app_FF13Activity_nativeSetAudioPerfMode(JNIEnv *env, jclass cls, jint mode) {
+Java_com_shiinobu_ff13_FF13Activity_nativeSetAudioPerfMode(JNIEnv *env, jclass cls, jint mode) {
     (void)env; (void)cls;
     rt_xaudio2_set_perf_mode((int)mode);
 }
 
 JNIEXPORT void JNICALL
-Java_com_ff13recomp_app_FF13Activity_nativeSetFramePacerUnlock(JNIEnv *env, jclass cls, jboolean unlock) {
+Java_com_shiinobu_ff13_FF13Activity_nativeSetFramePacerUnlock(JNIEnv *env, jclass cls, jboolean unlock) {
     (void)env; (void)cls;
     rt_set_frame_pacer_unlock(unlock ? 1 : 0);
 }
