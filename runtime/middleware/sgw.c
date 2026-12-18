@@ -33,7 +33,7 @@ SHIM(sgw_slot9_ret4)          { LOG("[sgw] vtable[9] (1 arg)"); RET(0, 1); }
 SHIM(sgw_slot10_run_cb)       { RET(0, 0); }
 SHIM(sgw_slot11_shutdown)     { LOG("[sgw] vtable[11] Shutdown()"); RET(0, 0); }
 
-SHIM(white_steam_init) {
+static uint32_t sgw_ensure_offline_obj(void) {
     if (!g_sgw_obj_va) {
         uint32_t vt = gmisc_alloc(12u * 4u, 16u);
         M32(vt + 0x00u) = rt_thunk(shim_sgw_slot0_get_lang,   "sgw::GetLanguage");
@@ -54,9 +54,31 @@ SHIM(white_steam_init) {
         M8(g_sgw_obj_va + 0x04u)  = 1u; /* initialized = true */
         strcpy((char *)(MEM + g_sgw_obj_va + 0x0Cu), "english");
     }
+    return g_sgw_obj_va;
+}
+
+SHIM(white_steam_init) {
+    uint32_t obj = sgw_ensure_offline_obj();
     LOG("[sgw] white_steam_init() called from 0x%08X -> offline stub obj 0x%08X (lang=\"english\")",
-        M32(c->r[4]), g_sgw_obj_va);
-    RET(g_sgw_obj_va, 0);
+        M32(c->r[4]), obj);
+    RET(obj, 0);
+}
+
+/* 0x00C1BC10: __thiscall SgwWrapper *SgwWrapper::SgwWrapper(this=ecx, ret 0)
+ * Verified against ffxiiiimg.exe (SHA-256 0E48F3F3...): loads sgw.dll, opens
+ * it on disk via fopen/CreateFileA to verify its MD5 against 4 obfuscated
+ * constants, then calls white_steam_init() and stores [0x028339C8] = obj and
+ * [0x028339CC] = hmod. CLEAN installs omit sgw.dll because it is fully HLE'd
+ * offline; populate [0x028339C8] directly so f_405470 never calls ExitProcess(0). */
+void f_C1BC10(CPU *c) {
+    uint32_t this_ptr = c->r[1];
+    uint32_t obj = sgw_ensure_offline_obj();
+    M32(0x028339CCu) = 0u; /* Checked before FreeLibrary in dtor f_C1BF70 */
+    M32(0x028339C8u) = obj;
+    LOG("[sgw] SgwWrapper_Init (0x00C1BC10, caller 0x%08X) -> offline stub obj 0x%08X (lang=\"english\")",
+        M32(c->r[4]), obj);
+    c->r[0] = this_ptr;
+    c->r[4] += 4u;
 }
 
 static const ShimDef g_sgw_shims[] = {

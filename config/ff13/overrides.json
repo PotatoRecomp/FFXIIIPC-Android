@@ -149,6 +149,10 @@
     "0x00727710": {
       "symbol": "Vec4_Scale",
       "reason": "Verified SSE vector*scalar multiply called inside VolumeCull_Loop 0x00F14110 with 0x40 stack frame + /GS cookie (thiscall: ecx=src, [esp+4]=dst, [esp+8]=scale, ret 8); bit-exact NEON/SSE2 override."
+    },
+    "0x00C1BC10": {
+      "symbol": "SgwWrapper_Init",
+      "reason": "Verified Square Enix Steam wrapper loader (thiscall: ecx=this, ret 0 -> eax=this): opens sgw.dll on disk via fopen/CreateFileA to MD5-verify it before calling white_steam_init() and storing obj at [0x028339C8]; offline HLE override in runtime/middleware/sgw.c eliminates on-disk sgw.dll dependency for CLEAN installs."
     }
   },
   "wrap_overrides": {
