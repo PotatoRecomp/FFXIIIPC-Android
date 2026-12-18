@@ -290,11 +290,14 @@ void rt_user32_get_client_size(uint32_t guest_hwnd, uint32_t *w, uint32_t *h) {
             }
         }
 #elif defined(FF13_USE_SDL2)
-        uint32_t pw = 0, ph = 0;
-        rt_platform_get_size(&pw, &ph);
-        if (pw > 0 && ph > 0) {
-            gw->w = (int32_t)pw;
-            gw->h = (int32_t)ph;
+        /* Keep the guest window dimensions requested by FF13 (-Width / -Height) so
+         * internal render resolution scaling (360p/480p/540p/720p/1080p) works cleanly
+         * while DXVK hardware-upscales the backbuffer to the physical SDL2 surface. */
+        if (gw->w <= 0 || gw->h <= 0) {
+            const char *ew = getenv("FF13_WIDTH");
+            const char *eh = getenv("FF13_HEIGHT");
+            gw->w = (ew && atoi(ew) > 0) ? atoi(ew) : 1280;
+            gw->h = (eh && atoi(eh) > 0) ? atoi(eh) : 720;
         }
 #endif
         if (gw->w > 0) rw = (uint32_t)gw->w;
@@ -703,7 +706,10 @@ SHIM(EnumDisplaySettingsA) {
         { 1920u, 1080u, 60u },
         { 1600u, 900u,  60u },
         { 1024u, 768u,  60u },
+        { 960u,  540u,  60u },
+        { 854u,  480u,  60u },
         { 800u,  600u,  60u },
+        { 640u,  360u,  60u },
     };
     uint32_t w = 1280u, h = 720u, hz = 60u;
     if (mode_num == 0xFFFFFFFFu || mode_num == 0xFFFFFFFEu) {

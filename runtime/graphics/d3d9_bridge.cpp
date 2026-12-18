@@ -22,6 +22,7 @@
 #include <vector>
 
 #ifndef _WIN32
+#include <errno.h>
 #include <time.h>
 #endif
 
@@ -401,6 +402,8 @@ static void save_backbuffer_bmp(IDirect3DDevice9 *dev, uint64_t frame_no) {
 }
 
 static std::atomic<float> g_current_fps{0.0f};
+static std::atomic<float> g_current_frametime_ms{0.0f};
+static std::atomic<int>   g_fps_cap{0};
 
 extern "C" uint64_t rt_d3d9_get_present_count(void) {
     return g_present_count.load(std::memory_order_relaxed);
@@ -410,10 +413,62 @@ extern "C" float rt_d3d9_get_fps(void) {
     return g_current_fps.load(std::memory_order_relaxed);
 }
 
+extern "C" float rt_d3d9_get_frametime_ms(void) {
+    return g_current_frametime_ms.load(std::memory_order_relaxed);
+}
+
+extern "C" void rt_d3d9_set_fps_cap(int fps_cap) {
+    if (fps_cap < 0) fps_cap = 0;
+    if (fps_cap > 240) fps_cap = 240;
+    g_fps_cap.store(fps_cap, std::memory_order_relaxed);
+}
+
+static void enforce_fps_cap(void) {
+    int cap = g_fps_cap.load(std::memory_order_relaxed);
+    if (cap <= 0) return;
+#ifndef _WIN32
+    static int64_t s_next_ns = 0;
+    struct timespec now_ts;
+    clock_gettime(CLOCK_MONOTONIC, &now_ts);
+    int64_t now_ns = (int64_t)now_ts.tv_sec * 1000000000ll + (int64_t)now_ts.tv_nsec;
+    int64_t period_ns = 1000000000ll / (int64_t)cap;
+    if (s_next_ns == 0 || now_ns - s_next_ns > period_ns * 2) {
+        s_next_ns = now_ns + period_ns;
+        return;
+    }
+    if (s_next_ns > now_ns) {
+        struct timespec target_ts;
+        target_ts.tv_sec = (time_t)(s_next_ns / 1000000000ll);
+        target_ts.tv_nsec = (long)(s_next_ns % 1000000000ll);
+        while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &target_ts, nullptr) == EINTR) {}
+    }
+    s_next_ns += period_ns;
+#else
+    static LARGE_INTEGER s_freq{};
+    static int64_t s_next_qpc = 0;
+    if (s_freq.QuadPart == 0) QueryPerformanceFrequency(&s_freq);
+    LARGE_INTEGER now_qpc;
+    QueryPerformanceCounter(&now_qpc);
+    int64_t period = s_freq.QuadPart / (int64_t)cap;
+    if (s_next_qpc == 0 || now_qpc.QuadPart - s_next_qpc > period * 2) {
+        s_next_qpc = now_qpc.QuadPart + period;
+        return;
+    }
+    while (now_qpc.QuadPart < s_next_qpc) {
+        int64_t rem_ms = (s_next_qpc - now_qpc.QuadPart) * 1000ll / s_freq.QuadPart;
+        if (rem_ms > 2) Sleep((DWORD)(rem_ms - 1));
+        else SwitchToThread();
+        QueryPerformanceCounter(&now_qpc);
+    }
+    s_next_qpc += period;
+#endif
+}
+
 static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms) {
     static uint32_t s_first_ms = 0;
     static uint32_t s_win_ms = 0;
     static uint32_t s_win_frames = 0;
+    enforce_fps_cap();
     uint64_t n = g_present_count.fetch_add(1u, std::memory_order_relaxed) + 1u;
     uint32_t now_ms = d3d_now_ms();
     if (n == 1u) {
@@ -424,7 +479,9 @@ static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms) {
         s_win_frames++;
         uint32_t dt_win = now_ms - s_win_ms;
         if (dt_win >= 500u) {
-            g_current_fps.store((float)s_win_frames * 1000.0f / (float)dt_win, std::memory_order_relaxed);
+            float fps = (float)s_win_frames * 1000.0f / (float)dt_win;
+            g_current_fps.store(fps, std::memory_order_relaxed);
+            g_current_frametime_ms.store(fps > 0.01f ? (1000.0f / fps) : 0.0f, std::memory_order_relaxed);
             s_win_ms = now_ms;
             s_win_frames = 0;
         }

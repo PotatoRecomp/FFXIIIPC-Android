@@ -45,6 +45,10 @@
     "0x00711F40": {
       "symbol": "Mat3x4_TransformVec3",
       "reason": "Measured #1 3D cutscene math hotspot in M5 simpleperf (3.19% of T1): MSVC /Od SSE 3x3 rotation/scale vector transform ((m.row0*v.x + m.row1*v.y) + m.row2*v.z, thiscall ret 8); bit-exact ARM64 NEON/C override."
+    },
+    "0x00C77820": {
+      "symbol": "zlib_inflate_fast",
+      "reason": "Measured top remaining lifted hotspot in M5.2 simpleperf (2.47% total CPU): MSVC /Od zlib 1.1.4 inffast.c inflate_fast (cdecl: bl, bd, tl, td, s, z) spilling every local variable to guest stack; bit-exact native register C override."
     }
   }
 }

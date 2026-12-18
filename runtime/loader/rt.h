@@ -277,10 +277,13 @@ void rt_register_dinput8(void);
 int rt_xaudio2_cocreate(uint32_t rclsid_va, uint32_t riid_va, uint32_t ppv_va, uint32_t *out_hr);
 int rt_xaudio2_get_class_object(uint32_t rclsid_va, uint32_t riid_va, uint32_t ppv_va, uint32_t *out_hr);
 void rt_xaudio2_dump_stats(void);
+void rt_xaudio2_set_master_volume(float vol);
 
-/* ---- D3D9 frame telemetry ---- */
+/* ---- D3D9 frame telemetry & pacing ---- */
 uint64_t rt_d3d9_get_present_count(void);
 float    rt_d3d9_get_fps(void);
+float    rt_d3d9_get_frametime_ms(void);
+void     rt_d3d9_set_fps_cap(int fps_cap);
 
 /* ---- Dynamic module lookup hooks (sgw.dll, etc.) ---- */
 uint32_t rt_dynamic_get_proc(const char *dll_name, const char *proc_name);

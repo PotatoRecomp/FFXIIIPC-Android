@@ -1,7 +1,7 @@
 {
   "binary_sha256": "0E48F3F374A28958493BE97A77A76764E33854F92714FE7CFBB01E12D606EB75",
   "lifter_base": "refs/Skyrim_Android/tools/lift.py",
-  "elapsed_seconds": 136.75,
+  "elapsed_seconds": 131.96,
   "input_functions": 62329,
   "lifted_functions": 61928,
   "rejected_functions": 401,
