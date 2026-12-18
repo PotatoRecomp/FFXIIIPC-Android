@@ -6,6 +6,40 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 
 ---
 
+## [M7 — Tracks 1–3] — 2026-12-18 (DXVK TBDR, AMD FSR 1.0, LSFG 4-Slot & FMV Auto-Bypass, 4 NEON Overrides, Lifecycle & Thermal Control)
+
+> **Scope note:** M7 Track 4 (removal of legacy M2 files `d3d9_boot.c`/`dinput8_stub.c`, Launcher Save Manager, release-signed APK & cleanup) is intentionally deferred per user instruction.
+
+### Added
+- **Track 1 — Out-of-Tree DXVK TBDR Optimization (`refs/` untouched):**
+  - Added [dxvk_renderpass_tbdr.cpp](android/jni/dxvk_patches/dxvk_renderpass_tbdr.cpp) (swapped via [android/jni/CMakeLists.txt](android/jni/CMakeLists.txt), controlled by `FF13_DXVK_TBDR=0/1`, default `1`): applies `VK_ATTACHMENT_STORE_OP_NONE` (`1000301000`) on read-only depth render passes, sets `stencilLoadOp`/`stencilStoreOp = DONT_CARE` for depth-only formats, and fixes upstream DXVK 1.9.2b setting `VK_IMAGE_ASPECT_STENCIL_BIT` on depth-only clear masks.
+  - Extended [dxvk_adapter_ahb.cpp](android/jni/dxvk_patches/dxvk_adapter_ahb.cpp) to probe and enable `VK_KHR_load_store_op_none` / `VK_EXT_load_store_op_none` (`FF13Tbdr` logcat tag), and bumped `kMaxCachedFramebuffers` from `64` to `128` in [dxvk_device_cached.cpp](android/jni/dxvk_patches/dxvk_device_cached.cpp).
+- **Track 1 — AMD FidelityFX FSR 1.0 (EASU + RCAS) Vulkan Presenter:**
+  - Added GLSL shaders [fsr_fullscreen.vert](android/jni/shaders/fsr_fullscreen.vert), [fsr_easu.frag](android/jni/shaders/fsr_easu.frag), and [fsr_rcas.frag](android/jni/shaders/fsr_rcas.frag), SPIR-V build tool [gen_fsr_spv.py](tools/build/gen_fsr_spv.py) (compiling via NDK 28 `glslc` into [ff13_fsr_spv.h](android/jni/ff13_fsr_spv.h)), and Vulkan presenter engine [ff13_fsr.h](android/jni/ff13_fsr.h) + [ff13_fsr.cpp](android/jni/ff13_fsr.cpp) (modes `Off`, `RCAS`, `EASU+RCAS`; sharpness `0–100%`; renders directly into swapchain `VkImageView`s both standalone and integrated with LSFG AHB views).
+- **Track 1 — 4 New Measured NEON/C CPU Overrides:**
+  - Added `f_457E50` (`AABB_TransformMat4`, 8-corner NEON transform, `1.60%` baseline `simpleperf`), `f_455D80` (`Mat4_Copy`, `0.54%`), `f_455840` (`Vec4_Assign`, `0.41%`), and `f_458460` (`Vec4_Add`, `0.41%`) in [crt_overrides.c](runtime/loader/crt_overrides.c) with provenance recorded in [overrides.json](config/ff13/overrides.json).
+- **Track 2 & 3 — Android Lifecycle, Audio Focus, FMV Auto-Bypass & Thermal Control:**
+  - Wired `rt_bink2_is_playing()` / `rt_bink2_last_close_frame()` in [bink2.c](runtime/middleware/bink2.c) and [rt.h](runtime/loader/rt.h) to notify `ff13_lsfg_set_fmv_active(1/0)` automatically during real Bink2 FMVs (keeps LSFG chain warm for `0 ms` instant resume and resets `frameNo = 0`).
+  - Added 8-frame post-`BinkClose` confirm/skip key guard in [dinput8.c](runtime/input/dinput8.c) to prevent accidental Title Screen fade-in aborts.
+  - Added `rt_xaudio2_set_paused()` in [xaudio2.c](runtime/com/xaudio2.c) (`SDL_PauseAudioDevice` + `SDL_ClearQueuedAudio`), `AudioFocusRequest` + `onPause()`/`onResume()` + `clearTouchState()` in [FF13Activity.java](android/app/src/main/java/com/ff13recomp/app/FF13Activity.java) and [TouchOverlayView.java](android/app/src/main/java/com/ff13recomp/app/TouchOverlayView.java).
+  - Added Android thermal & battery temperature polling (`PowerManager.getCurrentThermalStatus()` + `BatteryManager.EXTRA_TEMPERATURE`), API 31+ `PerformanceHintManager` (ADPF, with graceful fallback on devices without vendor HAL support), progressive non-`T1` worker `Sleep(0)` thermal backoff (`100 → 250 → 500 → 1000 µs`) via `rt_k32_set_thermal_level()` in [kernel32.c](runtime/win32/kernel32.c) & [entry_android.c](runtime/loader/entry_android.c), 5 new JNI exports in [platform_sdl.c](runtime/platform/platform_sdl.c) (18 total), and live UI controls/HUD telemetry in [AppSettings.java](android/app/src/main/java/com/ff13recomp/app/AppSettings.java), [SettingsDialog.java](android/app/src/main/java/com/ff13recomp/app/SettingsDialog.java), and [TouchOverlayView.java](android/app/src/main/java/com/ff13recomp/app/TouchOverlayView.java).
+
+### Changed
+- **LSFG 4-Slot Pipelined Ring, Zero-Blit Native Pass-Through & Compute-Aware Pacer:** upgraded [ff13_lsfg.h](android/jni/ff13_lsfg.h), [ff13_lsfg.cpp](android/jni/ff13_lsfg.cpp), and [vulkan_presenter_lsfg.cpp](android/jni/dxvk_patches/vulkan_presenter_lsfg.cpp) to a 4-slot command/fence ring (eliminating post-present `waitFences` GPU stalls), zero-blit `directNativePass` when `FSR=Off && swapImageCount >= 3`, direct AHB `VkImageView` handoff to FSR 1.0, and a compute-time-aware frame pacer with `[8 ms, 120 ms]` outlier clamping.
+
+### Verified (Offline, Windows Host & Live Android `2209116AG`)
+- **Offline / Windows Host:** `python tools/build/gen_fsr_spv.py` (`exit code 0`), `python tools/recomp/lift.py` (`61,928 / 62,329` lifted, `0` user traps, `exit code 0`), isolated scratch check `check_m7_overrides.py` (`500/500` randomized `AABB_TransformMat4` bit-exact matches, `exit code 0`), `python tools/verify/difftest.py` (`46/46 PASSED`, `exit code 0`), `build_win.ps1` (`exit code 0`, 0 warnings), M2 gate `--stop-at-d3d9` (`exit code 0`), Windows 700-frame Title render (`frame_680.bmp` `960x540`, `510,127 / 518,400` non-black pixels, `exit code 0`), and `build_android.ps1 -LiftedOpt -O2 -LiftedJobs 4` (`exit code 0`, v3-signed `135.35 MB` APK, `18` JNI / `15` GPU+LSFG+FSR exports, `0` leaked SPIR-V symbols).
+- **Save `.dat` Enumeration (Windows & Android):** confirmed `SHGetFolderPathA(0x001C)` + `FindFirstFileA("*.dat")` cleanly enumerates `ff13-00.dat` on both Windows (`generated/data/saves/SquareEnix/FinalFantasyXIII/save/`) and Android (`/sdcard/Android/data/com.ff13recomp.app/files/saves/SquareEnix/FinalFantasyXIII/save/`).
+- **Live on `2209116AG` (Snapdragon 732G, Adreno 618, Turnip T30, Android 13):**
+  - `FF13Tbdr: Enabled VK_KHR_load_store_op_none` active; `FF13Fsr: FSR 1.0 pipelines ready (swap=1920x1080 fmt=37 imgs=5)`.
+  - **`simpleperf` 6s on live 3D Hanging Edge (`cpu-clock -f 1000`):** total samples dropped **`9,941 → 8,945` (-10.0%)**; `f_457E50` dropped `1.60% → 0.48%` (-73%); `f_455D80`, `f_455840`, and `f_458460` disappeared from top hotspots (`<0.1%`).
+  - **Live 3D Manasvin Warmech Battle (`960x540`, Turnip T30, TBDR ON):** FSR 1.0 EASU+RCAS standalone at `FPS 13.6`, FSR 1.0 + LSFG 2x (`3.1P`) at **`FPS 10.3 (97.3ms) | LSFG 20`** (`PurpleVK publi · FSR · 40°C`, `TOTAL PSS 1.06 GB`), and LSFG 2x + FSR Off (`directNativePass`) at **`FPS 12.4 (80.7ms) | LSFG 25`** (zero-blit saved ~16.6 ms/frame with 0 flicker).
+  - **LSFG FMV Auto-Bypass:** confirmed live `LSFG auto-bypassed for active Bink2 FMV (native 60fps)` and instant `LSFG resumed after Bink2 FMV` (`0 ms` re-init) with HUD `| LSFG FMV`.
+  - **Android Lifecycle & Thermal:** confirmed live `onPause()` -> `abandonAudioFocus()` -> `AAudioStream_requestPause()` -> `onStop()` -> `onStart()` -> `onResume()` -> `requestAudioFocus()` on same PID (`0` crash); `PowerManager` thermal status & battery temperature (`36°C–40°C`) live on HUD (MIUI Android 13 HAL returned `Session creation failed` for ADPF `PerformanceHintManager`, handled via clean null fallback).
+  - **Root Cause Note (Low-Res Title Black Background):** reproduced on Redmi that `854x480` and `640x360` fail to draw Crystal Tools's white Title background quad (menu text/cursor still draw), whereas `960x540` and `1280x720` always draw bright white Title + Crystal logo.
+
+---
+
 ## [M6] — 2026-12-18 (Full Touch Controls, Settings UI, Turnip Custom Driver, Vulkan LSFG & On-Device Bink2 FMV)
 
 ### Added

@@ -29,7 +29,19 @@
   5. **M6.5 Vulkan LSFG (`lsfg-vk-android` 3.1 / 3.1P):** vendored `android/jni/third_party/lsfgvk/`, terisolasi di `libff13_gpu_lsfg.so` (`-Wl,-Bsymbolic`, `--exclude-libs,ALL`), `ff13_lsfg.cpp` (AHB ping-pong di resolusi render game max 720p `960x536` + SPIR-V cache `26/26 hit` dari `/sdcard/Download/Lossless.dll`). Terverifikasi live: Title **`FPS 20.6 (48.6ms)` | `| LSFG 41`**, `z016` FMV **`FPS 19.8 (50.4ms)` | `| LSFG 40`**, 3D Manasvin Warmech Battle **`FPS 12.8–14.8` | `| LSFG 25–28`** (`TOTAL PSS 1.01 GB`, 0 crash).
   6. **Real Bink2 `KB2i` FMV di Android ARM64:** `z000_us.win32.wmp` (`LMV`, 261 MB) **59.6–60.5 FPS** + audio 5.1 dan `z016_us.win32.wmp` (`OPN`, 1.6 GB) berjalan live di `/sdcard/ff13/white_data/movie/`.
   7. **Catatan Title Screen Black Background:** terverifikasi bukan bug LSFG/Turnip/540p — cold-boot & live toggle dengan LSFG Off/On menghasilkan Title Screen putih + logo normal (`m6_lsfg_coldboot_title.png`, `m6_test_early_skip2.png`); layar hitam hanya muncul sekali di `18:19:40` saat urutan logo-reveal Title ter-skip tepat di frame 0 setelah `BinkClose("LMV")`.
-  8. **Catatan Legacy:** file legacy M2 `runtime/graphics/d3d9_boot.c` dan `runtime/input/dinput8_stub.c` masih dipertahankan sampai disetujui user untuk dihapus; semua perubahan M6 saat ini belum di-commit.
+  8. **Catatan Legacy:** file legacy M2 `runtime/graphics/d3d9_boot.c` dan `runtime/input/dinput8_stub.c` masih dipertahankan (masuk M7 Track 4 yang ditunda user); seluruh M6 sudah ter-commit di `main` (`324ce59`).
+- **M7 (3D Performance, DXVK TBDR, AMD FSR 1.0, LSFG Pipeline, Stability & Thermal Control — Tracks 1–3):** `[~]` **TRACKS 1–3 SELESAI & TERVERIFIKASI LIVE DI WINDOWS x64 & ANDROID `2209116AG` (TRACK 4 DITUNDA SESUAI ARAHAN USER):**
+  1. **Track 1 — DXVK TBDR, AMD FSR 1.0, LSFG 4-Slot & 4 NEON Overrides:**
+     - Out-of-tree DXVK TBDR (`android/jni/dxvk_patches/dxvk_renderpass_tbdr.cpp`, `dxvk_adapter_ahb.cpp`, `dxvk_device_cached.cpp` 128-FB cache): `VK_KHR_load_store_op_none` aktif live di Turnip T30 (`FF13_DXVK_TBDR=1`).
+     - AMD FidelityFX FSR 1.0 (EASU + RCAS) Vulkan presenter (`android/jni/shaders/*`, `tools/build/gen_fsr_spv.py`, `android/jni/ff13_fsr.{h,cpp}`, `ff13_fsr_spv.h`): live di FMV, Title, dan 3D Battle (standalone maupun terintegrasi dengan LSFG AHB).
+     - LSFG 4-slot pipelined command/fence ring + zero-blit `directNativePass` (`ff13_lsfg.{h,cpp}`, `vulkan_presenter_lsfg.cpp`): live di 3D Battle **`FPS 10.3 | LSFG 20`** (FSR EASU+RCAS) dan **`FPS 12.4 | LSFG 25`** (FSR Off `directNativePass`, hemat ~16.6 ms/frame).
+     - 4 NEON/C CPU overrides (`f_457E50` `AABB_TransformMat4` `500/500` bit-exact, `f_455D80`, `f_455840`, `f_458460`): `simpleperf` 6 detik 3D Hanging Edge turun **`9,941 → 8,945` (-10.0%)**, `f_457E50` turun `-73%`.
+  2. **Track 2 — Save `.dat`, Title Guard & Android Lifecycle:**
+     - Enumerasi `SHGetFolderPathA(0x001C)` + `FindFirstFileA("*.dat")` terverifikasi bersih pada Windows & Android; 8-frame post-`BinkClose` confirm-key guard di `dinput8.c`; `AudioFocusRequest` + `onPause()`/`onResume()` (`AAudioStream_requestPause`, `clearTouchState`) terverifikasi live di Redmi (PID tetap hidup, 0 crash).
+     - Temuan ground-truth: latar hitam Title hanya muncul pada resolusi rendah `854×480` dan `640×360` di Crystal Tools; `960×540` dan `1280×720` selalu tampil putih + logo Crystal normal.
+  3. **Track 3 — LSFG FMV Auto-Bypass, Frame Pacing & Thermal Control:**
+     - Auto-bypass LSFG saat real Bink2 FMV aktif (`rt_bink2_is_playing()` -> `ff13_lsfg_set_fmv_active`, resume instan `0 ms` pasca-`BinkClose`, HUD `| LSFG FMV`), frame pacer sadar compute-time (`[8 ms, 120 ms]` clamp), serta thermal/battery HUD (`36–40°C`) + ADPF API 31+ (graceful null fallback di MIUI Android 13 `sm6150`) + progressive worker `Sleep(0)` thermal backoff (`kernel32.c`).
+  4. **Track 4 (DITUNDA):** Penghapusan `d3d9_boot.c`/`dinput8_stub.c`, Launcher Save Manager, release-signed APK & cleanup ditunda sampai instruksi user berikutnya. Semua perubahan M7 Tracks 1–3 belum di-commit.
 
 ---
 
@@ -41,7 +53,7 @@
 
 ## 3. Build & Verification Commands (Terverifikasi)
 - Build Windows x64 host: `powershell -ExecutionPolicy Bypass -File tools/build/build_win.ps1` (`exit code 0`)
-- Build & sign Android ARM64 APK: `powershell -ExecutionPolicy Bypass -File tools/build/build_android.ps1 -LiftedOpt -O1 -LiftedJobs 3` (`exit code 0`)
+- Build & sign Android ARM64 APK: `powershell -ExecutionPolicy Bypass -File tools/build/build_android.ps1 -LiftedOpt -O2 -LiftedJobs 4` (`exit code 0`, `135.35 MB`)
 - Install Android APK: `adb install -r build/android/ff13-recomp-debug.apk` (`Success`)
 - Difftest x86-32 hardware vs 64-bit C: `python tools/verify/difftest.py` (`46/46 PASSED`, `exit code 0`)
 
