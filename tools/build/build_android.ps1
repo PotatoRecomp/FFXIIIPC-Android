@@ -8,11 +8,50 @@ param(
     [switch]$PgoGenerate,
     [string]$PgoProfile = "",
     [switch]$ThinLto,
+    [switch]$Beta,
+    [int]$BetaNumber = 1,
+    [string]$BetaLabel = "",
+    [string]$BetaTrack = "",
+    [string]$VersionName = "1.0.0",
+    [int]$VersionCode = 1,
     [switch]$NativeOnly,
     [switch]$Clean
 )
 
 $ErrorActionPreference = "Stop"
+
+# Validate Beta / Release channel identity (matching re4wii-android convention)
+$TrackLower = $BetaTrack.Trim().ToLowerInvariant()
+if ($TrackLower -ne "") {
+    if (-not $Beta) { throw "-BetaTrack requires -Beta" }
+    if ($TrackLower -notmatch '^[a-z][a-z0-9]*$') { throw "-BetaTrack must start with a letter and contain only letters/digits" }
+}
+$TrackCap = if ($TrackLower -ne "") { $TrackLower.Substring(0,1).ToUpperInvariant() + $TrackLower.Substring(1) } else { "" }
+$CleanBetaLabel = $BetaLabel.Replace('"', '')
+
+$AppId = if ($Beta) {
+    if ($TrackLower -ne "") { "com.shiinobu.ff13.beta.$TrackLower" } else { "com.shiinobu.ff13.beta" }
+} else {
+    "com.shiinobu.ff13"
+}
+$AppLabel = if ($Beta) {
+    if ($TrackCap -ne "") { "FF13 $TrackCap" } else { "FF13 Beta" }
+} else {
+    "FF13 Recomp"
+}
+$EffVerCode = if ($Beta) { $BetaNumber } else { $VersionCode }
+$EffVerName = if ($Beta) {
+    if ($CleanBetaLabel -ne "") { $CleanBetaLabel } else { "Beta $BetaNumber" }
+} else {
+    $VersionName
+}
+$IsPgoBuild = ($PgoProfile -ne "" -and $ThinLto)
+$PgoSuffix = if ($PgoGenerate) { "-pgorec" } else { "" }
+$ApkFileName = if ($Beta) {
+    if ($TrackLower -ne "") { "ff13-$TrackLower-beta$BetaNumber$PgoSuffix-android-arm64.apk" } else { "ff13-beta$BetaNumber$PgoSuffix-android-arm64.apk" }
+} else {
+    "ff13-recomp$PgoSuffix-android-arm64.apk"
+}
 
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $SdkRoot = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { Join-Path $env:LOCALAPPDATA "Android\Sdk" }
@@ -103,20 +142,56 @@ foreach ($d in @($ResFlat, $GenJava, $Classes, $DexDir)) {
     New-Item -ItemType Directory -Force -Path $d | Out-Null
 }
 
+Write-Host "[build_android] Channel: AppId=$AppId Label='$AppLabel' Ver=$EffVerName (code $EffVerCode) Beta=$($Beta.IsPresent) PGO=$IsPgoBuild"
 Write-Host "[build_android] Compiling resources via aapt2..."
 & $Aapt2 compile --dir (Join-Path $Root "android\app\src\main\res") -o (Join-Path $ResFlat "res.zip")
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+# Stage manifest with channel-specific package id, label, and LogShareProvider authority
+$SrcManifest = Join-Path $Root "android\app\src\main\AndroidManifest.xml"
+$StagedManifest = Join-Path $StageRoot "AndroidManifest.xml"
+$mText = [System.IO.File]::ReadAllText($SrcManifest, [System.Text.UTF8Encoding]::new($false))
+$mText = $mText.Replace('package="com.shiinobu.ff13"', "package=`"$AppId`"")
+$mText = $mText.Replace('android:versionCode="1"', "android:versionCode=`"$EffVerCode`"")
+$mText = $mText.Replace('android:versionName="1.0.0"', "android:versionName=`"$EffVerName`"")
+$mText = $mText.Replace('android:authorities="com.shiinobu.ff13.logs"', "android:authorities=`"$AppId.logs`"")
+$mText = $mText.Replace('android:label="@string/app_name"', "android:label=`"$AppLabel`"")
+[System.IO.File]::WriteAllText($StagedManifest, $mText, [System.Text.UTF8Encoding]::new($false))
+
+# Generate com.shiinobu.ff13.BuildConfig
+$BcDir = Join-Path $GenJava "com\shiinobu\ff13"
+New-Item -ItemType Directory -Force -Path $BcDir | Out-Null
+$BetaBool   = if ($Beta) { "true" } else { "false" }
+$OnlineBool = if ($Beta) { "false" } else { "true" }
+$PgoBool    = if ($IsPgoBuild) { "true" } else { "false" }
+$PgoGenBool = if ($PgoGenerate) { "true" } else { "false" }
+$BcSrc = @"
+package com.shiinobu.ff13;
+
+public final class BuildConfig {
+    public static final String APPLICATION_ID = "$AppId";
+    public static final String VERSION_NAME   = "$EffVerName";
+    public static final int    VERSION_CODE   = $EffVerCode;
+    public static final boolean BETA          = $BetaBool;
+    public static final String BETA_TRACK     = "$TrackCap";
+    public static final String BETA_LABEL     = "$CleanBetaLabel";
+    public static final boolean ONLINE_UPDATES = $OnlineBool;
+    public static final boolean PGO_BUILD     = $PgoBool;
+    public static final boolean PGO_RECORDER  = $PgoGenBool;
+}
+"@
+[System.IO.File]::WriteAllText((Join-Path $BcDir "BuildConfig.java"), $BcSrc, [System.Text.UTF8Encoding]::new($false))
 
 $BaseApk = Join-Path $StageRoot "base_unaligned.apk"
 if (Test-Path $BaseApk) { Remove-Item -Force $BaseApk }
 & $Aapt2 link -o $BaseApk `
     -I $AndroidJar `
-    --manifest (Join-Path $Root "android\app\src\main\AndroidManifest.xml") `
+    --manifest $StagedManifest `
     --java $GenJava `
     --min-sdk-version 28 `
     --target-sdk-version 29 `
-    --version-code 3 `
-    --version-name "0.6-m6" `
+    --version-code $EffVerCode `
+    --version-name "$EffVerName" `
     (Join-Path $ResFlat "res.zip")
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -167,7 +242,7 @@ if (-not (Test-Path $Keystore)) {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
-$FinalApk = Join-Path $ApkOutDir "ff13-recomp-debug.apk"
+$FinalApk = Join-Path $ApkOutDir $ApkFileName
 & $ApkSigner sign --ks $Keystore --ks-pass pass:android --key-pass pass:android `
     --ks-key-alias androiddebugkey --out $FinalApk $AlignedApk
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
