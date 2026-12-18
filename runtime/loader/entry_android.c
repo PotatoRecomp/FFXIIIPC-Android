@@ -63,10 +63,12 @@ int SDL_main(int argc, char *argv[]) {
     setenv("FF13_LSFG_CACHE_DIR", lsfg_cache, 0);
     ff13_lsfg_init_from_env(lsfg_cache);
 
-    /* Apply runtime audio, FPS cap & thermal control settings immediately. */
+    /* Apply runtime audio, FPS cap, graphics opts & thermal control settings immediately. */
     rt_d3d9_set_fps_cap(env_int("FF13_FPS_CAP", 0, 0, 240));
     rt_xaudio2_set_master_volume(env_float("FF13_AUDIO_VOLUME", 1.0f, 0.0f, 2.0f));
+    rt_xaudio2_set_perf_mode(env_int("FF13_AUDIO_PERF", 0, 0, 2));
     rt_k32_set_thermal_level(0, env_int("FF13_THERMAL_CTRL", 1, 0, 1));
+    rt_gfx_init_from_env();
 
     /* Persist DXVK Vulkan pipeline state cache under app-writable storage. */
     char dxvk_cache_dir[1024];
@@ -109,9 +111,14 @@ int SDL_main(int argc, char *argv[]) {
 
     int width  = env_int("FF13_WIDTH",  1280, 320, 3840);
     int height = env_int("FF13_HEIGHT",  720, 240, 2160);
-    char arg_w[64], arg_h[64];
+    int msaa   = env_int("FF13_MSAA",      0,   0,   16);
+    int shadow = env_int("FF13_SHADOW_RES", 512, 256, 2048);
+    if (msaa != 0 && msaa != 2 && msaa != 4 && msaa != 8 && msaa != 16) msaa = 0;
+    char arg_w[64], arg_h[64], arg_msaa[64], arg_shadow[64];
     snprintf(arg_w, sizeof(arg_w), "-Width=%d", width);
     snprintf(arg_h, sizeof(arg_h), "-Height=%d", height);
+    snprintf(arg_msaa, sizeof(arg_msaa), "-MSAA=%d", msaa);
+    snprintf(arg_shadow, sizeof(arg_shadow), "-Shadow=%d", shadow);
 
     char exe_path[1024];
     snprintf(exe_path, sizeof(exe_path), "%s/white_data/prog/win/bin/ffxiiiimg.exe", game_dir);
@@ -131,9 +138,11 @@ int SDL_main(int argc, char *argv[]) {
         (char *)"-FullScreenMode=Disable",
         arg_w,
         arg_h,
+        arg_msaa,
+        arg_shadow,
         NULL
     };
-    int rt_argc = 12;
+    int rt_argc = 14;
     return rt_main(rt_argc, rt_argv);
 }
 #endif /* __ANDROID__ */

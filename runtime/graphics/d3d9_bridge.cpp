@@ -677,6 +677,74 @@ void B_IDirect3DDevice9_StretchRect(CPU *c) {
     RET((uint32_t)hr, 6);
 }
 
+void B_IDirect3DDevice9_SetViewport(CPU *c) {
+    auto *dev = (IDirect3DDevice9 *)com_host(ARG(0));
+    d3d9_note_dev_method(47u, "SetViewport");
+    const D3DVIEWPORT9 *vp_in = (const D3DVIEWPORT9 *)GHOST_PTR(ARG(1));
+    if (!dev || !vp_in) { RET((uint32_t)D3DERR_INVALIDCALL, 2); }
+    D3DVIEWPORT9 vp = *vp_in;
+    HRESULT hr = dev->SetViewport(&vp);
+    if (FAILED(hr)) {
+        /* Low-res safety (< 540p): clamp out-of-bounds viewports to the active RT dimensions. */
+        IDirect3DSurface9 *rt = nullptr;
+        if (SUCCEEDED(dev->GetRenderTarget(0, &rt)) && rt) {
+            D3DSURFACE_DESC desc{};
+            if (SUCCEEDED(rt->GetDesc(&desc)) && desc.Width > 0 && desc.Height > 0) {
+                D3DVIEWPORT9 clamped = vp;
+                if (clamped.X >= desc.Width) clamped.X = 0;
+                if (clamped.Y >= desc.Height) clamped.Y = 0;
+                if (clamped.X + clamped.Width > desc.Width) clamped.Width = desc.Width - clamped.X;
+                if (clamped.Y + clamped.Height > desc.Height) clamped.Height = desc.Height - clamped.Y;
+                if (clamped.Width == 0) clamped.Width = 1;
+                if (clamped.Height == 0) clamped.Height = 1;
+                static std::atomic<uint32_t> s_vp_clamp_logs{0};
+                if (s_vp_clamp_logs.fetch_add(1u, std::memory_order_relaxed) < 8u) {
+                    rt_log("[d3d9] SetViewport clamped (%u,%u %ux%u) -> (%u,%u %ux%u) for RT %ux%u",
+                           (unsigned)vp.X, (unsigned)vp.Y, (unsigned)vp.Width, (unsigned)vp.Height,
+                           (unsigned)clamped.X, (unsigned)clamped.Y, (unsigned)clamped.Width, (unsigned)clamped.Height,
+                           (unsigned)desc.Width, (unsigned)desc.Height);
+                }
+                hr = dev->SetViewport(&clamped);
+            }
+            rt->Release();
+        }
+    }
+    RET((uint32_t)hr, 2);
+}
+
+void B_IDirect3DDevice9_SetSamplerState(CPU *c) {
+    auto *dev = (IDirect3DDevice9 *)com_host(ARG(0));
+    d3d9_note_dev_method(69u, "SetSamplerState");
+    if (!dev) { RET((uint32_t)D3DERR_INVALIDCALL, 4); }
+    DWORD sampler = (DWORD)ARG(1);
+    D3DSAMPLERSTATETYPE type = (D3DSAMPLERSTATETYPE)ARG(2);
+    DWORD value = (DWORD)ARG(3);
+
+    int tf = g_rt_gfx.tex_filter;
+    if (tf > 0) {
+        if (type == D3DSAMP_MAXANISOTROPY) {
+            value = 1u;
+        } else if (type == D3DSAMP_MAGFILTER || type == D3DSAMP_MINFILTER) {
+            if (value == D3DTEXF_ANISOTROPIC) value = D3DTEXF_LINEAR;
+        } else if (type == D3DSAMP_MIPFILTER) {
+            if (tf >= 2) {
+                value = D3DTEXF_NONE;
+            } else if (value > D3DTEXF_POINT) {
+                value = D3DTEXF_POINT;
+            }
+        }
+    }
+    int lod = g_rt_gfx.mip_lod_bias;
+    if (lod > 0 && type == D3DSAMP_MIPMAPLODBIAS) {
+        float f = 0.0f;
+        memcpy(&f, &value, sizeof(f));
+        f += (float)lod;
+        memcpy(&value, &f, sizeof(value));
+    }
+
+    RET((uint32_t)dev->SetSamplerState(sampler, type, value), 4);
+}
+
 // ----------------------------------------------------------------- IDirect3DSwapChain9 hand-written
 void B_IDirect3DSwapChain9_Present(CPU *c) {
     auto *s = (IDirect3DSwapChain9 *)com_host(ARG(0));

@@ -209,6 +209,25 @@ Java_com_ff13recomp_app_FF13Activity_nativeIsBinkPlaying(JNIEnv *env, jclass cls
     (void)env; (void)cls;
     return (jint)rt_bink2_is_playing();
 }
+
+JNIEXPORT void JNICALL
+Java_com_ff13recomp_app_FF13Activity_nativeSetGfxOpts(
+        JNIEnv *env, jclass cls,
+        jboolean shadows, jboolean bloom, jboolean dof, jboolean blur,
+        jboolean vol_light, jboolean postfx, jint lighting_mode,
+        jboolean particles, jboolean fog, jint tex_filter, jint mip_lod_bias) {
+    (void)env; (void)cls;
+    rt_gfx_set_opts(
+        shadows ? 1 : 0, bloom ? 1 : 0, dof ? 1 : 0, blur ? 1 : 0,
+        vol_light ? 1 : 0, postfx ? 1 : 0, (int)lighting_mode,
+        particles ? 1 : 0, fog ? 1 : 0, (int)tex_filter, (int)mip_lod_bias);
+}
+
+JNIEXPORT void JNICALL
+Java_com_ff13recomp_app_FF13Activity_nativeSetAudioPerfMode(JNIEnv *env, jclass cls, jint mode) {
+    (void)env; (void)cls;
+    rt_xaudio2_set_perf_mode((int)mode);
+}
 #endif
 
 /* Map SDL scancode to DirectInput DIK scancode. */

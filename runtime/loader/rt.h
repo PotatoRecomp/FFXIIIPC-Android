@@ -279,6 +279,28 @@ int rt_xaudio2_get_class_object(uint32_t rclsid_va, uint32_t riid_va, uint32_t p
 void rt_xaudio2_dump_stats(void);
 void rt_xaudio2_set_master_volume(float vol);
 void rt_xaudio2_set_paused(int paused);
+void rt_xaudio2_set_perf_mode(int mode); /* 0=normal 48kHz, 1=low-CPU, 2=silent drain */
+
+/* ---- Engine-level live graphics / raw-performance toggles (crt_overrides.c & d3d9_bridge.cpp) ---- */
+typedef struct {
+    int shadows;          /* 1=On, 0=Off (DrawShadow + DrawProjectionShadow) */
+    int bloom;            /* 1=On, 0=Off (PostEffectImpl +0x25 Glare/Bloom) */
+    int dof;              /* 1=On, 0=Off (PostEffectImpl +0x26 Depth of Field) */
+    int blur;             /* 1=On, 0=Off (PostEffectImpl +0x28/+0x2A..+0x2D + RadialBlur) */
+    int volumetric_light; /* 1=On, 0=Off (PostEffectImpl +0x24 VolumetricLightFilter) */
+    int postfx;           /* 1=On, 0=Off (master PostEffectManager kill switch) */
+    int lighting_mode;    /* 0=Full, 1=No Dynamic Point Lights, 2=Simple (no dynamic/volumetric) */
+    int particles;        /* 1=On, 0=Off (VfxParticleSubmit 0x00C5CEC0) */
+    int fog;              /* 1=On, 0=Off (FogShaderDriver::ApplyParam 0x00F82610) */
+    int tex_filter;       /* 0=Game default, 1=Fast Bilinear (AF=1), 2=Point Mip */
+    int mip_lod_bias;     /* 0=Default, 1=+1.0, 2=+2.0 */
+} RtGfxOpts;
+
+extern volatile RtGfxOpts g_rt_gfx;
+void rt_gfx_init_from_env(void);
+void rt_gfx_set_opts(int shadows, int bloom, int dof, int blur, int vol_light,
+                     int postfx, int lighting_mode, int particles, int fog,
+                     int tex_filter, int mip_lod_bias);
 
 /* ---- Bink2 FMV state hooks (bink2.c -> LSFG FMV auto-bypass & post-close input guard) ---- */
 int      rt_bink2_is_playing(void);

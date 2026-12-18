@@ -210,6 +210,7 @@ int rt_main(int argc, char **argv) {
     LOG("[main] save_dir      = %s", g_rt_cfg.save_dir);
     LOG("[main] guest_cmdline = %s", g_rt_cfg.guest_cmdline);
     LOG("[main] stop_at_d3d9  = %d, max_presents = %d", g_rt_cfg.stop_at_d3d9, g_rt_cfg.max_presents);
+    rt_gfx_init_from_env();
 
     rt_mem_init();
 

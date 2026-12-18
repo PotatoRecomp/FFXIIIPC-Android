@@ -65,6 +65,48 @@
     "0x00457E50": {
       "symbol": "AABB_TransformMat4",
       "reason": "Measured #2 lifted CPU hotspot in M7.1 540p+Turnip simpleperf (1.60% CPU): MSVC /Od 8-corner AABB matrix transform (0x540 stack frame + 12 nested calls, thiscall ret 8); bit-exact NEON/C override."
+    },
+    "0x00FFFFB0": {
+      "symbol": "SpinlockListTransfer",
+      "reason": "Measured in M7 simpleperf (0.89% post-M7 / 1.74% pre-M7 CPU): tight xchg [ecx+4],1 spinlock without yield/backoff protecting doubly-linked list node transfer (thiscall ret 8); native C atomic backoff + exact list transfer override."
+    }
+  },
+  "wrap_overrides": {
+    "0x00E51460": {
+      "symbol": "PostEffectManager_Draw",
+      "reason": "Verified PostEffectManager::Draw (registered on DRAW_POST_EFFECT @ 0x00E510C0); saves/masks PostEffectImpl byte flags +0x24(VolumetricLight), +0x25(Glare/Bloom), +0x26(DOF), +0x28/+0x2A/+0x2B/+0x2C/+0x2D(Blur/Filters) around orig call for live reversible graphics toggles."
+    },
+    "0x00CC37A0": {
+      "symbol": "RadialBlur_IsActive",
+      "reason": "Verified radial blur activity check called at 0x00E5175D inside PostEffectManager::Draw; returns 0 when Blur or PostFX is disabled."
+    },
+    "0x00ECC280": {
+      "symbol": "DrawManager_DrawShadow",
+      "reason": "Verified SQEX::CDev::Engine::Dw::Renderer::DrawManager::DrawShadow; temporarily clears native shadow enable byte [ecx+0x870] & [ecx+0x874] around orig call when Shadows are disabled."
+    },
+    "0x00ECD120": {
+      "symbol": "DrawManager_DrawProjectionShadow",
+      "reason": "Verified SQEX::CDev::Engine::Dw::Renderer::DrawManager::DrawProjectionShadow (thiscall ret 4); skipped cleanly when Shadows are disabled."
+    },
+    "0x00ED73A0": {
+      "symbol": "LightEnv_DrawLights",
+      "reason": "Verified SQEX::CDev::Engine::Dw::Renderer::LightEnv::DrawLights (thiscall ret 4); skipped cleanly when Dynamic Lighting is reduced/disabled."
+    },
+    "0x00F82DB0": {
+      "symbol": "VertexLight_ApplyParam",
+      "reason": "Verified VertexLightShaderDriver::ApplyParam (vtable 0x0265CAF0 slot 1, thiscall ret 8); temporarily sets DrawContext+0x8FC=1 around orig call to zero dynamic vertex point light count (+0x900) when Lighting Mode >= Reduced."
+    },
+    "0x00F85B20": {
+      "symbol": "PixelLight_ApplyParam",
+      "reason": "Verified PixelLightShaderDriver::ApplyParam (vtable 0x0265CF94 slot 1, thiscall ret 8); temporarily sets DrawContext+0x8FC=1 around orig call to zero dynamic pixel point light count (+0x904) when Lighting Mode >= Reduced."
+    },
+    "0x00C5CEC0": {
+      "symbol": "VfxParticleSubmit",
+      "reason": "Verified VFX particle draw handler submitter (5 callers: 0x00C43BD8/C44867/C45F75/C46632/C48E8D, cdecl void ret); skipped cleanly when VFX Particles are disabled."
+    },
+    "0x00F82610": {
+      "symbol": "FogShaderDriver_ApplyParam",
+      "reason": "Verified FogShaderDriver::ApplyParam (thiscall ret 8); temporarily sets fogParam at DrawContext+0x1C8 to {1e6f, 1e6f, 1e6f, 0.0f} around orig call when Fog is disabled."
     }
   }
 }

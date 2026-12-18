@@ -710,6 +710,7 @@ SHIM(EnumDisplaySettingsA) {
         { 854u,  480u,  60u },
         { 800u,  600u,  60u },
         { 640u,  360u,  60u },
+        { 424u,  240u,  60u },
     };
     uint32_t w = 1280u, h = 720u, hz = 60u;
     if (mode_num == 0xFFFFFFFFu || mode_num == 0xFFFFFFFEu) {

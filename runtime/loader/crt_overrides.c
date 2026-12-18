@@ -498,3 +498,287 @@ void f_457E50(CPU *c) {
 #endif
     RET(out_va, 2);
 }
+
+/* ---- Verified M7.5 spinlock backoff override (0x00FFFFB0: 0.89% post-M7 / 1.74% pre-M7 CPU) ---- */
+#ifndef _WIN32
+#include <sched.h>
+#endif
+
+static inline void rt_spin_pause(int iters) {
+#if defined(__aarch64__) || defined(_M_ARM64)
+    if (iters < 16) {
+        __asm__ __volatile__("yield" ::: "memory");
+    } else {
+        sched_yield();
+    }
+#elif defined(_WIN32)
+    if (iters < 16) {
+        _mm_pause();
+    } else {
+        SwitchToThread();
+    }
+#else
+    (void)iters;
+#endif
+}
+
+/* 0x00FFFFB0: __thiscall uint32_t SpinlockListTransfer(this=ecx, arg0=[esp+4], arg1=[esp+8], ret 8)
+ * Verified exact disassembly 0x00FFFFB0..0x010000C5: acquires spinlock [this+4], unlinks head node
+ * from list [this+0x10] + arg1*8 + 8 and inserts after [this+0x0c] + ((stride+1)*arg0 + arg1 + 1)*8.
+ */
+void f_FFFFB0(CPU *c) {
+    uint32_t self_va = c->r[1];
+    uint32_t arg0    = ARG(0);
+    uint32_t arg1    = ARG(1);
+    uint32_t *lock_p = (uint32_t *)(MEM + self_va + 4u);
+
+    int spins = 0;
+    while (__atomic_exchange_n(lock_p, 1u, __ATOMIC_ACQ_REL) != 0u) {
+        rt_spin_pause(spins++);
+    }
+
+    uint32_t src_base  = M32(self_va + 0x10u);
+    uint32_t list_head = src_base + arg1 * 8u + 8u;
+    uint32_t node      = M32(list_head + 4u);
+    if (node == list_head) {
+        __atomic_store_n(lock_p, 0u, __ATOMIC_RELEASE);
+        RET(0u, 2);
+    }
+
+    if ((M32(0x026E80E4u) & 1u) == 0u) {
+        M32(0x026E80E4u) |= 1u;
+        uint32_t val = rt_invoke(c, 0x00FFF8F0u, 0, NULL);
+        M32(0x026E80E0u) = val;
+    }
+
+    uint32_t stride   = M32(0x026E80E0u) + 1u;
+    uint32_t dst_idx  = stride * arg0 + arg1 + 1u;
+    uint32_t dst_head = M32(self_va + 0x0Cu) + dst_idx * 8u;
+
+    uint32_t prev = M32(node + 0u);
+    uint32_t next = M32(node + 4u);
+    M32(prev + 4u) = next;
+    M32(next + 0u) = prev;
+
+    uint32_t dst_next = M32(dst_head + 4u);
+    M32(dst_next + 0u) = node;
+    M32(node + 4u)     = dst_next;
+    M32(node + 0u)     = dst_head;
+    M32(dst_head + 4u) = node;
+
+    __atomic_store_n(lock_p, 0u, __ATOMIC_RELEASE);
+    RET(node, 2);
+}
+
+/* ---- Engine-level live graphics / raw-performance toggles (M7 Track 5) ---- */
+volatile RtGfxOpts g_rt_gfx = {
+    1, /* shadows */
+    1, /* bloom */
+    1, /* dof */
+    1, /* blur */
+    1, /* volumetric_light */
+    1, /* postfx */
+    0, /* lighting_mode (0=Full, 1=No Dynamic Point Lights, 2=Simple) */
+    1, /* particles */
+    1, /* fog */
+    0, /* tex_filter (0=Game default, 1=Fast Bilinear, 2=Point Mip) */
+    0  /* mip_lod_bias (0=Default, 1=+1.0, 2=+2.0) */
+};
+
+static int gfx_env_int(const char *name, int def_val, int lo, int hi) {
+    const char *v = getenv(name);
+    if (!v || !v[0]) return def_val;
+    int x = atoi(v);
+    if (x < lo) x = lo;
+    if (x > hi) x = hi;
+    return x;
+}
+
+void rt_gfx_init_from_env(void) {
+    rt_gfx_set_opts(
+        gfx_env_int("FF13_GFX_SHADOWS",   1, 0, 1),
+        gfx_env_int("FF13_GFX_BLOOM",     1, 0, 1),
+        gfx_env_int("FF13_GFX_DOF",       1, 0, 1),
+        gfx_env_int("FF13_GFX_BLUR",      1, 0, 1),
+        gfx_env_int("FF13_GFX_VOLLIGHT",  1, 0, 1),
+        gfx_env_int("FF13_GFX_POSTFX",    1, 0, 1),
+        gfx_env_int("FF13_GFX_LIGHTING",  0, 0, 2),
+        gfx_env_int("FF13_GFX_PARTICLES", 1, 0, 1),
+        gfx_env_int("FF13_GFX_FOG",       1, 0, 1),
+        gfx_env_int("FF13_GFX_TEXFILTER", 0, 0, 2),
+        gfx_env_int("FF13_GFX_MIPLOD",    0, 0, 2));
+}
+
+void rt_gfx_set_opts(int shadows, int bloom, int dof, int blur, int vol_light,
+                     int postfx, int lighting_mode, int particles, int fog,
+                     int tex_filter, int mip_lod_bias) {
+    g_rt_gfx.shadows          = shadows ? 1 : 0;
+    g_rt_gfx.bloom            = bloom ? 1 : 0;
+    g_rt_gfx.dof              = dof ? 1 : 0;
+    g_rt_gfx.blur             = blur ? 1 : 0;
+    g_rt_gfx.volumetric_light = vol_light ? 1 : 0;
+    g_rt_gfx.postfx           = postfx ? 1 : 0;
+    g_rt_gfx.lighting_mode    = (lighting_mode < 0) ? 0 : (lighting_mode > 2 ? 2 : lighting_mode);
+    g_rt_gfx.particles        = particles ? 1 : 0;
+    g_rt_gfx.fog              = fog ? 1 : 0;
+    g_rt_gfx.tex_filter       = (tex_filter < 0) ? 0 : (tex_filter > 2 ? 2 : tex_filter);
+    g_rt_gfx.mip_lod_bias     = (mip_lod_bias < 0) ? 0 : (mip_lod_bias > 2 ? 2 : mip_lod_bias);
+    LOG("[gfx] opts: shadows=%d bloom=%d dof=%d blur=%d vol=%d postfx=%d light=%d particles=%d fog=%d filter=%d lod=%d",
+        g_rt_gfx.shadows, g_rt_gfx.bloom, g_rt_gfx.dof, g_rt_gfx.blur,
+        g_rt_gfx.volumetric_light, g_rt_gfx.postfx, g_rt_gfx.lighting_mode,
+        g_rt_gfx.particles, g_rt_gfx.fog, g_rt_gfx.tex_filter, g_rt_gfx.mip_lod_bias);
+}
+
+/* 0x00E51460: PostEffectManager::Draw (thiscall, ret 0).
+ * Saves and temporarily masks PostEffectImpl enable bytes [inner + 0x24..0x2D] around orig(c).
+ */
+void rt_wrap_E51460(CPU *c, void (*orig)(CPU *)) {
+    int postfx = g_rt_gfx.postfx;
+    int bloom  = g_rt_gfx.bloom;
+    int dof    = g_rt_gfx.dof;
+    int blur   = g_rt_gfx.blur;
+    int vol    = g_rt_gfx.volumetric_light && (g_rt_gfx.lighting_mode < 2);
+    if (postfx && bloom && dof && blur && vol) {
+        orig(c);
+        return;
+    }
+    uint32_t self_va = c->r[1];
+    uint32_t inner   = rt_mem_is_valid_ptr(self_va, 12u) ? M32(self_va + 8u) : 0u;
+    if (!inner || !rt_mem_is_valid_ptr(inner + 0x24u, 10u)) {
+        orig(c);
+        return;
+    }
+    uint8_t saved[10];
+    memcpy(saved, MEM + inner + 0x24u, 10u);
+    if (!postfx) {
+        memset(MEM + inner + 0x24u, 0, 10u);
+    } else {
+        if (!vol)   M8(inner + 0x24u) = 0; /* VolumetricLightFilter */
+        if (!bloom) M8(inner + 0x25u) = 0; /* Glare / Bloom */
+        if (!dof)   M8(inner + 0x26u) = 0; /* Depth of Field */
+        if (!blur) {
+            M8(inner + 0x28u) = 0;
+            M8(inner + 0x2Au) = 0;
+            M8(inner + 0x2Bu) = 0;
+            M8(inner + 0x2Cu) = 0; /* Motion / Screen Blur */
+            M8(inner + 0x2Du) = 0;
+        }
+    }
+    orig(c);
+    memcpy(MEM + inner + 0x24u, saved, 10u);
+}
+
+/* 0x00CC37A0: RadialBlur::IsActive (cdecl, ret 0 -> eax=0/1). */
+void rt_wrap_CC37A0(CPU *c, void (*orig)(CPU *)) {
+    if (!g_rt_gfx.postfx || !g_rt_gfx.blur) {
+        RETC(0u);
+    }
+    orig(c);
+}
+
+/* 0x00ECC280: DrawManager::DrawShadow (thiscall, ret 0).
+ * Uses Square Enix's own [this + 0x870] shadow-enable gate so clean epilogue state always runs.
+ */
+void rt_wrap_ECC280(CPU *c, void (*orig)(CPU *)) {
+    if (g_rt_gfx.shadows) {
+        orig(c);
+        return;
+    }
+    uint32_t self_va = c->r[1];
+    if (!rt_mem_is_valid_ptr(self_va + 0x870u, 8u)) {
+        orig(c);
+        return;
+    }
+    uint8_t orig_en = M8(self_va + 0x870u);
+    M8(self_va + 0x870u) = 0;
+    M8(self_va + 0x874u) = 0;
+    orig(c);
+    M8(self_va + 0x870u) = orig_en;
+}
+
+/* 0x00ECD120: DrawManager::DrawProjectionShadow (thiscall, ret 4). */
+void rt_wrap_ECD120(CPU *c, void (*orig)(CPU *)) {
+    if (!g_rt_gfx.shadows) {
+        RET(0u, 1);
+    }
+    orig(c);
+}
+
+/* 0x00ED73A0: LightEnv::DrawLights (thiscall, ret 4). */
+void rt_wrap_ED73A0(CPU *c, void (*orig)(CPU *)) {
+    if (g_rt_gfx.lighting_mode >= 1) {
+        RET(0u, 1);
+    }
+    orig(c);
+}
+
+/* 0x00F82DB0: VertexLightShaderDriver::ApplyParam (thiscall, ret 8).
+ * DrawContext = ARG(0); setting [ctx + 0x8FC] = 1 zeroes vertex point light count [ctx + 0x900].
+ */
+void rt_wrap_F82DB0(CPU *c, void (*orig)(CPU *)) {
+    if (g_rt_gfx.lighting_mode == 0) {
+        orig(c);
+        return;
+    }
+    uint32_t ctx_va = ARG(0);
+    if (!rt_mem_is_valid_ptr(ctx_va + 0x8FCu, 12u)) {
+        orig(c);
+        return;
+    }
+    uint8_t  orig_flag = M8(ctx_va + 0x8FCu);
+    uint32_t orig_cnt  = M32(ctx_va + 0x900u);
+    M8(ctx_va + 0x8FCu) = 1;
+    orig(c);
+    M8(ctx_va + 0x8FCu)  = orig_flag;
+    M32(ctx_va + 0x900u) = orig_cnt;
+}
+
+/* 0x00F85B20: PixelLightShaderDriver::ApplyParam (thiscall, ret 8).
+ * DrawContext = ARG(0); setting [ctx + 0x8FC] = 1 zeroes pixel point light count [ctx + 0x904].
+ */
+void rt_wrap_F85B20(CPU *c, void (*orig)(CPU *)) {
+    if (g_rt_gfx.lighting_mode == 0) {
+        orig(c);
+        return;
+    }
+    uint32_t ctx_va = ARG(0);
+    if (!rt_mem_is_valid_ptr(ctx_va + 0x8FCu, 12u)) {
+        orig(c);
+        return;
+    }
+    uint8_t  orig_flag = M8(ctx_va + 0x8FCu);
+    uint32_t orig_cnt  = M32(ctx_va + 0x904u);
+    M8(ctx_va + 0x8FCu) = 1;
+    orig(c);
+    M8(ctx_va + 0x8FCu)  = orig_flag;
+    M32(ctx_va + 0x904u) = orig_cnt;
+}
+
+/* 0x00C5CEC0: VfxParticleSubmit (cdecl, void ret). */
+void rt_wrap_C5CEC0(CPU *c, void (*orig)(CPU *)) {
+    if (!g_rt_gfx.particles) {
+        RETC(0u);
+    }
+    orig(c);
+}
+
+/* 0x00F82610: FogShaderDriver::ApplyParam (thiscall, ret 8).
+ * Temporarily pushes fog start/end far out with 0 density when Fog is disabled.
+ */
+void rt_wrap_F82610(CPU *c, void (*orig)(CPU *)) {
+    if (g_rt_gfx.fog) {
+        orig(c);
+        return;
+    }
+    uint32_t ctx_va = ARG(0);
+    if (!rt_mem_is_valid_ptr(ctx_va + 0x1C8u, 16u)) {
+        orig(c);
+        return;
+    }
+    float saved[4];
+    memcpy(saved, MEM + ctx_va + 0x1C8u, 16u);
+    const float no_fog[4] = { 1.0e6f, 1.0e6f, 1.0e6f, 0.0f };
+    memcpy(MEM + ctx_va + 0x1C8u, no_fog, 16u);
+    orig(c);
+    memcpy(MEM + ctx_va + 0x1C8u, saved, 16u);
+}
