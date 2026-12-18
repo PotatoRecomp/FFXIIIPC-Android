@@ -2,6 +2,9 @@ param(
     [string]$OptLevel = "-O1",
     [string]$Target = "ff13_host",
     [int]$LiftedJobs = 3,
+    [switch]$PgoGenerate,
+    [string]$PgoProfile = "",
+    [switch]$ThinLto,
     [switch]$Clean,
     [int]$Jobs = 0
 )
@@ -33,11 +36,15 @@ if ($Jobs -gt 0) {
     $JobsArg = "-j $Jobs"
 }
 
+$PgoGenVal = if ($PgoGenerate) { "ON" } else { "OFF" }
+$ThinLtoVal = if ($ThinLto) { "ON" } else { "OFF" }
+$PgoProfArg = if ($PgoProfile -ne "") { "-DFF13_PGO_PROFILE=`"$PgoProfile`"" } else { "-DFF13_PGO_PROFILE=" }
+
 $Cmd = @"
-call "$VcVars" >nul && cmake -S "$RepoRoot" -B "$BuildDir" -G Ninja -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_LINKER=lld-link -DCMAKE_BUILD_TYPE=Release -DFF13_LIFTED_OPT=$OptLevel -DFF13_LIFTED_JOBS=$LiftedJobs && cmake --build "$BuildDir" --target $Target $JobsArg
+call "$VcVars" >nul && cmake -S "$RepoRoot" -B "$BuildDir" -G Ninja -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_LINKER=lld-link -DCMAKE_BUILD_TYPE=Release -DFF13_LIFTED_OPT=$OptLevel -DFF13_LIFTED_JOBS=$LiftedJobs -DFF13_PGO_GENERATE=$PgoGenVal $PgoProfArg -DFF13_THINLTO=$ThinLtoVal && cmake --build "$BuildDir" --target $Target $JobsArg
 "@
 
-Write-Host "[build_win] Configuring and building $Target (FF13_LIFTED_OPT=$OptLevel, lifted_pool=$LiftedJobs)..."
+Write-Host "[build_win] Configuring and building $Target (Opt=$OptLevel, PGO_GEN=$PgoGenVal, ThinLTO=$ThinLtoVal, lifted_pool=$LiftedJobs)..."
 cmd /c $Cmd
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE

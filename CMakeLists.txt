@@ -9,6 +9,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # Configurable optimization level for the 64 generated C chunks (~287 MB).
 # -O1 keeps bring-up rebuilds fast; switch to -O2 for release/profiling.
 set(FF13_LIFTED_OPT "-O1" CACHE STRING "Compiler optimization flag for lifted C chunks")
+option(FF13_PGO_GENERATE "Instrument all lifted chunks and runtime with -fprofile-instr-generate" OFF)
+set(FF13_PGO_PROFILE "" CACHE FILEPATH "Merged .profdata file for -fprofile-instr-use across all functions")
+option(FF13_THINLTO "Enable ThinLTO (-flto=thin) with LTO cache across all functions" OFF)
 
 set(FF13_GENERATED_LIFTED_DIR "${CMAKE_SOURCE_DIR}/generated/lifted")
 
@@ -142,4 +145,75 @@ if(WIN32)
         /DEBUG
         /STACK:8388608
     )
+endif()
+
+# ---- PGO (Profile-Guided Optimization) + ThinLTO across all 64 lifted chunks & runtime ----
+function(ff13_apply_pgo_lto tgt)
+    if(MSVC)
+        if(FF13_PGO_GENERATE)
+            target_compile_definitions(${tgt} PRIVATE FF13_PGO_GENERATE=1)
+            target_compile_options(${tgt} PRIVATE /clang:-fprofile-instr-generate)
+        elseif(FF13_PGO_PROFILE AND EXISTS "${FF13_PGO_PROFILE}")
+            target_compile_options(${tgt} PRIVATE
+                "/clang:-fprofile-instr-use=${FF13_PGO_PROFILE}"
+                /clang:-Wno-profile-instr-unprofiled
+                /clang:-Wno-profile-instr-out-of-date
+            )
+        endif()
+        if(FF13_THINLTO)
+            target_compile_options(${tgt} PRIVATE
+                /clang:-flto=thin
+                /clang:-ffunction-sections
+                /clang:-fdata-sections
+            )
+        endif()
+    else()
+        if(FF13_PGO_GENERATE)
+            target_compile_definitions(${tgt} PRIVATE FF13_PGO_GENERATE=1)
+            target_compile_options(${tgt} PRIVATE -fprofile-instr-generate)
+        elseif(FF13_PGO_PROFILE AND EXISTS "${FF13_PGO_PROFILE}")
+            target_compile_options(${tgt} PRIVATE
+                "-fprofile-instr-use=${FF13_PGO_PROFILE}"
+                -Wno-profile-instr-unprofiled
+                -Wno-profile-instr-out-of-date
+            )
+        endif()
+        if(FF13_THINLTO)
+            target_compile_options(${tgt} PRIVATE
+                -flto=thin
+                -ffunction-sections
+                -fdata-sections
+            )
+        endif()
+    endif()
+endfunction()
+
+ff13_apply_pgo_lto(ff13_lifted)
+ff13_apply_pgo_lto(ff13_runtime)
+if(TARGET ff13_host)
+    ff13_apply_pgo_lto(ff13_host)
+    if(MSVC AND FF13_PGO_GENERATE)
+        execute_process(
+            COMMAND "${CMAKE_C_COMPILER}" /clang:--print-resource-dir
+            OUTPUT_VARIABLE _ff13_clang_res
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+        )
+        set(_ff13_prof_lib "${_ff13_clang_res}/lib/windows/clang_rt.profile-x86_64.lib")
+        if(EXISTS "${_ff13_prof_lib}")
+            target_link_libraries(ff13_host PRIVATE "${_ff13_prof_lib}")
+        else()
+            message(FATAL_ERROR "clang_rt.profile-x86_64.lib not found at ${_ff13_prof_lib}")
+        endif()
+    endif()
+    if(MSVC AND FF13_THINLTO)
+        set(_ff13_win_lto_cache "${CMAKE_BINARY_DIR}/thinlto-cache")
+        file(MAKE_DIRECTORY "${_ff13_win_lto_cache}")
+        target_link_options(ff13_host PRIVATE
+            "/lldltocache:${_ff13_win_lto_cache}"
+            /opt:lldltojobs=4
+            /OPT:REF
+            /OPT:ICF
+            /mllvm:-hot-cold-split=true
+        )
+    endif()
 endif()

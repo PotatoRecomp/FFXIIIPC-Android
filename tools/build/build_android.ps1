@@ -5,6 +5,9 @@ param(
     [string]$BuildTools = "34.0.0",
     [string]$LiftedOpt = "-O2",
     [int]$LiftedJobs = 3,
+    [switch]$PgoGenerate,
+    [string]$PgoProfile = "",
+    [switch]$ThinLto,
     [switch]$NativeOnly,
     [switch]$Clean
 )
@@ -28,8 +31,15 @@ if ($Clean -and (Test-Path $NativeBuildDir)) {
 }
 New-Item -ItemType Directory -Force -Path $NativeBuildDir, $ApkOutDir | Out-Null
 
+$PgoGenVal = if ($PgoGenerate) { "ON" } else { "OFF" }
+$ThinLtoVal = if ($ThinLto) { "ON" } else { "OFF" }
+$PgoProfPath = ""
+if ($PgoProfile -ne "") {
+    $PgoProfPath = (Resolve-Path $PgoProfile).Path.Replace('\', '/')
+}
+
 Write-Host "[build_android] NDK: $NdkDir"
-Write-Host "[build_android] Configuring arm64-v8a ($Platform, FF13_LIFTED_OPT=$LiftedOpt, jobs=$LiftedJobs)..."
+Write-Host "[build_android] Configuring arm64-v8a ($Platform, FF13_LIFTED_OPT=$LiftedOpt, PGO_GEN=$PgoGenVal, ThinLTO=$ThinLtoVal, jobs=$LiftedJobs)..."
 
 cmake -S (Join-Path $Root "android\jni") -B $NativeBuildDir -G Ninja `
     "-DCMAKE_TOOLCHAIN_FILE=$Toolchain" `
@@ -38,7 +48,10 @@ cmake -S (Join-Path $Root "android\jni") -B $NativeBuildDir -G Ninja `
     "-DANDROID_STL=c++_shared" `
     "-DCMAKE_BUILD_TYPE=Release" `
     "-DFF13_LIFTED_OPT=$LiftedOpt" `
-    "-DFF13_LIFTED_JOBS=$LiftedJobs"
+    "-DFF13_LIFTED_JOBS=$LiftedJobs" `
+    "-DFF13_PGO_GENERATE=$PgoGenVal" `
+    "-DFF13_PGO_PROFILE=$PgoProfPath" `
+    "-DFF13_THINLTO=$ThinLtoVal"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "[build_android] Building libSDL2.so, libdxvk_d3d9.so, libmain.so..."

@@ -10,6 +10,9 @@ set(FF13_LIFTED_JOBS 3 CACHE STRING "Parallel compile jobs for lifted C chunks")
 set_property(GLOBAL APPEND PROPERTY JOB_POOLS lifted_pool=${FF13_LIFTED_JOBS})
 
 set(FF13_LIFTED_OPT "-O2" CACHE STRING "Optimization level for lifted ARM64 C chunks")
+option(FF13_PGO_GENERATE "Instrument all lifted ARM64 chunks and runtime with -fprofile-instr-generate" OFF)
+set(FF13_PGO_PROFILE "" CACHE FILEPATH "Merged .profdata file for -fprofile-instr-use across all functions")
+option(FF13_THINLTO "Enable ThinLTO (-flto=thin) with LTO cache across all lifted chunks and runtime" OFF)
 
 get_filename_component(FF13_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
 set(FF13_LIFTED_DIR "${FF13_ROOT}/generated/lifted" CACHE PATH "Directory containing lifted C chunks")
@@ -68,6 +71,7 @@ target_link_libraries(ff13_gpu_lsfg PRIVATE adrenotools lsfg-vk-framegen aurora_
 #   - dxvk_device_cached.cpp: 128-entry LRU VkFramebuffer cache
 #   - dxvk_adapter_ahb.cpp: enable Android AHardwareBuffer + VK_EXT_load_store_op_none
 #   - dxvk_renderpass_tbdr.cpp: TBDR read-only depth STORE_OP_NONE & stencil DONT_CARE
+#   - dxvk_graphics_async.cpp: asynchronous background VkPipeline compilation (eliminates 300-2482ms shader stutter)
 #   - vulkan_loader_custom.cpp: route vkGetInstanceProcAddr through libadrenotools Turnip driver
 #   - vulkan_presenter_lsfg.cpp: hook swapchain present for Vulkan LSFG + FSR 1.0
 #   - wsi_presenter_sdl2_custom.cpp: create VkSurfaceKHR directly via DXVK's active vki
@@ -76,6 +80,7 @@ list(REMOVE_ITEM DXVK_D3D9_SRCS
     "src/dxvk/dxvk_device.cpp"
     "src/dxvk/dxvk_adapter.cpp"
     "src/dxvk/dxvk_renderpass.cpp"
+    "src/dxvk/dxvk_graphics.cpp"
     "src/vulkan/vulkan_loader.cpp"
     "src/vulkan/vulkan_presenter.cpp"
     "src/wsi/sdl2/wsi_presenter_sdl2.cpp"
@@ -84,6 +89,7 @@ list(APPEND DXVK_D3D9_SRCS
     "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_device_cached.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_adapter_ahb.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_renderpass_tbdr.cpp"
+    "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_graphics_async.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/vulkan_loader_custom.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/vulkan_presenter_lsfg.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/wsi_presenter_sdl2_custom.cpp"
@@ -127,6 +133,10 @@ target_compile_options(ff13_lifted PRIVATE
     -fno-strict-aliasing
     -fwrapv
     -fsigned-char
+    -fno-semantic-interposition
+    -fno-stack-protector
+    -fomit-frame-pointer
+    -fvisibility=hidden
     -fPIC
     -w
 )
@@ -182,6 +192,9 @@ target_compile_options(main PRIVATE
     -fno-strict-aliasing
     -fwrapv
     -fsigned-char
+    -fno-semantic-interposition
+    -fno-stack-protector
+    -fomit-frame-pointer
     -fPIC
     -Wno-deprecated-declarations
     -Wno-unused-parameter
@@ -191,6 +204,46 @@ target_compile_options(main PRIVATE
 target_link_options(main PRIVATE
     -Wl,-Bsymbolic
 )
+
+# ---- PGO (Profile-Guided Optimization) + ThinLTO across all 64 ARM64 lifted chunks & runtime ----
+if(FF13_PGO_GENERATE)
+    target_compile_definitions(ff13_lifted PRIVATE FF13_PGO_GENERATE=1)
+    target_compile_definitions(main PRIVATE FF13_PGO_GENERATE=1)
+    target_compile_options(ff13_lifted PRIVATE -fprofile-instr-generate)
+    target_compile_options(main PRIVATE -fprofile-instr-generate)
+    target_link_options(main PRIVATE -fprofile-instr-generate)
+elseif(FF13_PGO_PROFILE AND EXISTS "${FF13_PGO_PROFILE}")
+    message(STATUS "ff13_recomp_android: applying PGO profile ${FF13_PGO_PROFILE}")
+    foreach(_pgo_tgt ff13_lifted main)
+        target_compile_options(${_pgo_tgt} PRIVATE
+            "-fprofile-instr-use=${FF13_PGO_PROFILE}"
+            -Wno-profile-instr-unprofiled
+            -Wno-profile-instr-out-of-date
+        )
+    endforeach()
+    target_link_options(main PRIVATE "-fprofile-instr-use=${FF13_PGO_PROFILE}")
+endif()
+
+if(FF13_THINLTO)
+    set(_ff13_android_lto_cache "${CMAKE_BINARY_DIR}/thinlto-cache")
+    file(MAKE_DIRECTORY "${_ff13_android_lto_cache}")
+    foreach(_lto_tgt ff13_lifted main)
+        target_compile_options(${_lto_tgt} PRIVATE
+            -flto=thin
+            -ffunction-sections
+            -fdata-sections
+        )
+    endforeach()
+    # Note: do NOT pass -fsplit-machine-functions on NDK r28c (Clang 19 omits CFI on .cold fragments);
+    # use IR-level -mllvm,-hot-cold-split=true at ThinLTO link time instead.
+    target_link_options(main PRIVATE
+        -flto=thin
+        "LINKER:--thinlto-cache-dir=${_ff13_android_lto_cache}"
+        "LINKER:--thinlto-jobs=4"
+        "LINKER:--gc-sections"
+        "LINKER:-mllvm,-hot-cold-split=true"
+    )
+endif()
 
 target_link_libraries(main PRIVATE
     SDL2
