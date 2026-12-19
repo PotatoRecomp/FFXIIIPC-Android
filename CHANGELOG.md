@@ -6,6 +6,42 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 
 ---
 
+## [M7 — Track 9 / Beta 3] — 2026-12-19 (CPU-Bound Recompiler Codegen, Async LSFG Worker, Mali Safe D3D9 Preset, Persistent `VkPipelineCache` + `MESA_SHADER_CACHE_DIR` & Upfront Shader Pre-Warming)
+
+> **Scope note:** Implements full CPU-bound static-recompilation optimizations, async LSFG optical-flow threading, Mali Safe D3D9 defaults, persistent Vulkan pipeline & Mesa disk shader caches, and maps upcoming Tracks 10 (Zero-Record GPL Shader Pre-Compiler) and 11 (720p Stable Low-End GPU) in `ROADMAP.md` and `HANDOFF.md`.
+
+### Added
+- **Persistent Per-Driver `VkPipelineCache` & Mesa Disk Shader Cache ([dxvk_pipecache_custom.cpp](android/jni/dxvk_patches/dxvk_pipecache_custom.cpp), [dxvk_state_cache_custom.cpp](android/jni/dxvk_patches/dxvk_state_cache_custom.cpp), [AppSettings.java](android/app/src/main/java/com/shiinobu/ff13/AppSettings.java), [build_android.ps1](tools/build/build_android.ps1), [ff13_seed.dxvk-cache](android/app/src/main/assets/ff13_seed.dxvk-cache)):**
+  - Replaced DXVK 1.9.2b's ephemeral empty `DxvkPipelineCache` (`initialDataSize = 0`) with an out-of-tree persistent per-driver `VkPipelineCache` (`Cache/Dxvk/vk_pipeline_cache_<driver_hash>.bin`) loaded on device creation and atomically flushed (`tmp -> rename`) whenever shader pre-warming completes, every 256 compiled pipelines, and on shutdown.
+  - Exported `FF13_VK_PIPE_CACHE_DIR`, `MESA_SHADER_CACHE_DISABLE=false`, `MESA_SHADER_CACHE_MAX_SIZE=512M`, `MESA_SHADER_CACHE_DIR`, and `XDG_CACHE_HOME` to fast internal app storage (`ext4`/`f2fs`) so Turnip/Mesa retains compiled GPU machine code across launches.
+  - Bundled GPU-agnostic `assets/ff13_seed.dxvk-cache` (`415 KB`, non-destructively seeded on fresh installs) via `aapt2 link -A`, added one-shot post-burst zone shader pre-warming (`FF13_SHADER_PREWARM_MS`, default `2000 ms`) in [d3d9_bridge.cpp](runtime/graphics/d3d9_bridge.cpp), and added the amber `SHADERS <N>` indicator in [TouchOverlayView.java](android/app/src/main/java/com/shiinobu/ff13/TouchOverlayView.java) via JNI #25 `nativeGetShaderCompilePending()` ([platform_sdl.c](runtime/platform/platform_sdl.c), [FF13Activity.java](android/app/src/main/java/com/shiinobu/ff13/FF13Activity.java)).
+- **ARM Mali Safe D3D9 Preset ([d3d9_options_custom.cpp](android/jni/dxvk_patches/d3d9_options_custom.cpp), [dxvk_adapter_ahb.cpp](android/jni/dxvk_patches/dxvk_adapter_ahb.cpp), [CMakeLists.txt](android/jni/CMakeLists.txt)):**
+  - Automatically applies `strictPow=1`, `floatEmulation=1`, `lenientClear=0`, and `invariantPosition=1` on proprietary ARM Mali Vulkan drivers (`vendorID == 0x13B5`, non-PanVK; opt-out via `FF13_MALI_SAFE_PRESET=0`).
+- **Lite Edition FMV Hint & `LSFG N/A` HUD Warning ([bink2.c](runtime/middleware/bink2.c), [rt.h](runtime/loader/rt.h), [platform_sdl.c](runtime/platform/platform_sdl.c), [FF13Activity.java](android/app/src/main/java/com/shiinobu/ff13/FF13Activity.java), [TouchOverlayView.java](android/app/src/main/java/com/shiinobu/ff13/TouchOverlayView.java)):**
+  - Tracked active dummy Bink2 handles (`nativeIsBinkDummy()`) to show `"Lite Edition (No FMV) · Tap SKIP"` when missing FMVs fall back for >= 2 s, and surfaced `LSFG N/A` badge + one-time toast when LSFG is requested on an unsupported driver.
+
+### Changed
+- **Lifted Codegen & Indirect Call Dispatch Optimization ([lift_prelude.h](runtime/cpu/lift_prelude.h), [lift.py](tools/recomp/lift.py), [dispatch.c](runtime/loader/dispatch.c), [CMakeLists.txt](android/jni/CMakeLists.txt)):**
+  - Cached global `MEM` into function-local `uint8_t *const rt_mem_` (`RT_MEM_LOCAL`) to eliminate global base-pointer reloads under `-fno-strict-aliasing`, replaced over-broad ARM64 `volatile` `TL*`/`TS*` macros with plain loads/stores matching Windows x64 (paired with `RT_PAUSE()` `yield` + memory barrier for x86 `pause`; opt-in `FF13_VOLATILE_TSO` preserved), and promoted used `xmm0..xmm7` vectors per function to local `Xmm` variables (`61,928` functions re-lifted, shrinking `libmain.so` from `91.67 MB` to `82.86 MB` / `-9.6%`).
+  - Cached COM/D3D9/Win32 thunks in `g_thunk_fn_entries[]` so 30,000+ per-frame D3D9 COM vtable calls hit the per-site inline cache directly, upgraded `g_fn_cache` to 2-way set-associative `64K` `RELAXED` entries, and enabled LLD `--call-graph-profile-sort=cdsort` for ThinLTO+PGO.
+- **Expanded `D3d9StateCache`, THP Huge Pages & LITTLE-Core Compiler Isolation ([d3d9_bridge.cpp](runtime/graphics/d3d9_bridge.cpp), [d3d9_bridge_gen.cpp](runtime/graphics/d3d9_bridge_gen.cpp), [mem.c](runtime/loader/mem.c), [kernel32.c](runtime/win32/kernel32.c), [dxvk_state_cache_custom.cpp](android/jni/dxvk_patches/dxvk_state_cache_custom.cpp), [dxvk_graphics_async.cpp](android/jni/dxvk_patches/dxvk_graphics_async.cpp)):**
+  - Added deduplication for `SetTexture`, `SetVertexDeclaration`, `SetVertexShader`, `SetPixelShader`, `SetIndices`, and bitwise dirty-range trimming for `SetVertexShaderConstantF` (`256` vec4) & `SetPixelShaderConstantF` (`224` vec4) with `SetFVF`/`StateBlock` invalidation.
+  - Added `madvise(..., MADV_HUGEPAGE)` on contiguous guest commits `>= 2 MiB` (`mem.c`) and pinned `dxvk-shader` (max 4 workers), `dxvk-writer`, and `AsyncPipelineCompiler` threads to Android LITTLE cores (`rt_affinity_pin_little_cores()` / `sched_setaffinity`).
+- **Async LSFG Optical-Flow Worker & Anti-Feedback-Loop Pacer ([ff13_lsfg.h](android/jni/ff13_lsfg.h), [ff13_lsfg.cpp](android/jni/ff13_lsfg.cpp), [vulkan_presenter_lsfg.cpp](android/jni/dxvk_patches/vulkan_presenter_lsfg.cpp)):**
+  - Moved `LSFG_3_1P`/`3_1` compute off `dxvk-submit` onto a dedicated 1-frame pipelined async worker thread, passed `VkPresentModeKHR` so FIFO mode skips redundant software sleep, prevented pacing feedback loops on `smoothIntervalNs`, and added periodic 120-frame `async perf` telemetry.
+
+### Fixed
+- **ARM64 Native Crash Backtrace & `debuggerd` Chaining + Lazy `DXVK_LOG_PATH` ([diag_posix.c](runtime/loader/diag_posix.c), [dxvk_log_android.cpp](android/jni/dxvk_patches/dxvk_log_android.cpp), [AppSettings.java](android/app/src/main/java/com/shiinobu/ff13/AppSettings.java)):**
+  - Preserved Android's prior `debuggerd_signal_handler` `sigaction` (without `SA_RESETHAND`) and chained synchronous hardware faults cleanly so tombstones are recorded; added safe non-blocking pipe-probed ARM64 `X29/FP` stack walking; exported `DXVK_LOG_PATH`/`DXVK_LOG_LEVEL=info` early and lazily opened `*_d3d9.log` in `Logger::emitMsg()`.
+
+### Verified (Build, Difftest & Live Android `2209116AG`)
+- **Builds & Checks:** `python tools/recomp/lift.py` (`61,928/62,329` lifted, `0` user-mode traps, `exit code 0`), `python tools/verify/difftest.py` (`46/46 PASSED`, `exit code 0`), Windows `cmake --build build/win --target ff13_host --parallel 4` (`90/90`, `exit code 0`), Android Beta 3 `ff13-beta3-android-arm64.apk` (`134.55 MB`, `PGO+ThinLTO`, `25/25` JNI exports, `assets/ff13_seed.dxvk-cache`, v3-signed, `exit code 0`).
+- **Live on `2209116AG` (Adreno 618, Turnip `26.2.99` Vulkan `1.3.363`, Async LSFG 2x):**
+  - `simpleperf` 3D gameplay (`SDLThread`): `f_F0EE60` `1.72% -> 0.99%` (`-42.4%`), `f_5168E0` `1.00% -> 0.53%` (`-47.0%`), `rt_call_ic` + `f_D26D20` + `f_EA3B50` + 10 other top lifted hotspots all dropped below `0.5%`, `[kernel.kallsyms]` `11.10% -> 8.79%`, Chapter 1 recap `27 -> 35 FPS` (`+30%`), `1280×720` Hanging Edge steady **`CPU 18%`**, `719 MB`, `40°C`, `LSFG 34.4–35.2 fps` (`dxvk_present=3.23–4.82ms`, `0` character blink, `0` crash).
+  - Persistent `VkPipelineCache` verified across 2 cold boots: Boot #1 saved `2.3 MB -> 4.5 MB` (`vk_pipeline_cache_7152dad1.bin`), Boot #2 hit **`571` pipelines in `90 ms` (`0.09 s`)**.
+
+---
+
 ## [M7 — Track 8.1 / Beta 2 Hotfixes] — 2026-12-19 (10 MHz Guest QPC Character Blink Fix, System Stock Vulkan FC/ETC2/FPS Fixes, `MSAA=0` Hair `ATOC` Fix, Audio Crackling Fix & Launcher Scroll Preservation)
 
 > **Scope note:** Live-verified Beta 2 field hotfixes on Redmi Note 10 Pro (`2209116AG`, Adreno 618, Android 13) resolving all remaining gameplay regressions reported on System Stock Vulkan and Beta 2 builds.
