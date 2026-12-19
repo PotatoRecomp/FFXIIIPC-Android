@@ -16,8 +16,8 @@ The game's x86-32 machine code (`ffxiiiimg.exe` and `bink2w32.dll`) is lifted ah
 ## Features
 
 - **Ahead-of-Time Static Recompilation:** Recompiles `61,928` functions from `ffxiiiimg.exe` and `659` functions from `bink2w32.dll` into native x64 and ARM64 machine code with `-O2`, full-program PGO, ThinLTO, and bit-exact NEON / SSE2 hot-function overrides.
-- **Vulkan Graphics on Android (DXVK-Native):** Translates D3D9 to Vulkan via a unified Vulkan `1.1–1.3` loader with mobile TBDR optimization (`VK_KHR_load_store_op_none`), D3D9 redundant state deduplication, flicker-free async VFX pipeline compilation, `MSAA=0` alpha-test preservation (`ATOC`/`A2M1` guard), Mali stock driver quirk guards, and hardware `BC1–BC5 -> ETC2/EAC` texture transcoding (4×–8× lower VRAM on System Stock Vulkan GPUs without desktop BC support, with `A8R8G8B8` fallback).
-- **Custom GPU Drivers, Upscaling & Frame Generation:** Built-in `libadrenotools` Turnip/PanVK driver loader (with 20-second crash guard), AMD FidelityFX FSR 1.0 (`EASU` + `RCAS`), and optional Vulkan Lossless Frame Generation (LSFG using a user-supplied `Lossless.dll`, with automatic FMV bypass).
+- **Vulkan Graphics on Android (DXVK-Native + Zero-Record GPL Shader Pre-Compiler):** Translates D3D9 to Vulkan via a unified Vulkan `1.1–1.3` loader with dynamic **`VK_EXT_graphics_pipeline_library` (GPL)** 4-library fast-linking on Vulkan 1.3 / custom Turnip drivers and automatic **Hybrid Fallback** on Stock Vulkan 1.1/1.2 or proprietary Mali drivers. Compiles all `14,237` built-in Square Enix SM3.0 shaders (`157 VS + 14,080 PS`) from the user's own `White_Data/` once per driver (via an isolated `:precompile` setup screen with UUID-validated persistent `vk_pipeline_cache_<hash>.bin` and per-driver `MESA_SHADER_CACHE_DIR`), paired with mobile TBDR optimization (`VK_KHR_load_store_op_none`), D3D9 state/constant deduplication, flicker-free async VFX compilation, `MSAA=0` alpha-test preservation (`ATOC`/`A2M1` guard), Mali safe D3D9 defaults, and hardware `BC1–BC5 -> ETC2/EAC` transcoding.
+- **Custom GPU Drivers, Upscaling & Frame Generation:** Built-in `libadrenotools` Turnip/PanVK driver loader with 20-second crash guard and live capability badges (`[Vk 1.3 · GPL · BC · AHB]` / `[Vk 1.1 · Hybrid · ETC2 · AHB]`), AMD FidelityFX FSR 1.0 (`EASU` + `RCAS`), and optional async Vulkan Lossless Frame Generation (LSFG using a user-supplied `Lossless.dll`, with automatic FMV bypass).
 - **Native Bink2 (`KB2i`) Video, Clean Audio & PC-Accurate Timing:** Plays `.win32.wmp` FMVs at 60 FPS with 5.1 / stereo XAudio2 audio (lock-free MS-ADPCM + soft-knee limiter over AAudio/SDL2 on Android, WinMM on Windows), cleanly skips FMVs if the optional movie pack is omitted, and exposes a Windows-standard 10 MHz process-epoch `QueryPerformanceCounter` clock to prevent timer-overflow character blinking on long-uptime Android devices.
 - **Android Launcher & In-Game Quick Menu:**
   - Portrait launcher with automatic CLEAN SHA-256 verification, folder picker, graphics/performance configuration, and one-tap diagnostic log sharing (`Logs/ff13.log`, ARM64 crash backtraces/tombstones, and DXVK logs).
@@ -37,6 +37,8 @@ All figures below were measured directly on real hardware using the `-O2 + PGO +
 | **Android ARM64** (Snapdragon 732G / Adreno 618, `2209116AG`, Android 13) | Bink2 `KB2i` `1280×736` FMVs + 5.1 audio | **59.6–60.5 FPS** |
 | **Android ARM64** (Snapdragon 732G / Turnip T30, `240p Ultra Raw`, Pacer Unlocked) | Chapter 1 3D Cutscenes & Mid-Battle Cinematics | **32.0–44.4 FPS** (`0` character blink-out) |
 | **Android ARM64** (Snapdragon 732G / Turnip T30, `240p Ultra Raw`, Pacer Unlocked) | Full-HUD 3D ATB Battle (`224–264 draws/frame`) | **27.4–32.0 FPS** (`30.4 FPS` avg, `1.08 GB` PSS, `37–39°C`) |
+| **Android ARM64** (Snapdragon 732G / Turnip `1.3.363` GPL, `1280×720` Native, LSFG Off) | Mandatory 1× Full Pre-Compile (`14,237` SM3.0 shaders) & 3D Combat | **`14,237/14,237` (`0` fail) in `111 s`** (`74.59 MB` cache); **29 FPS** (`34 ms`, `CPU 17%`, `35°C`, `2,750+` GPL fast-links, `fallbacks=0`) |
+| **Android ARM64** (Snapdragon 732G / System Stock Vulkan `1.1.128`, Hybrid) | Mandatory 1× Full Hybrid Pre-Warm & Title Screen | **`1,164` pipelines (`4.12 MB`) in `44 s`**; **57 FPS** (`18 ms`, isolated cache) |
 | **Android ARM64** (Snapdragon 732G / Turnip T30, `240p Ultra Raw`, Pacer Unlocked) | Hanging Edge 3D Field Exploration (`218 draws/frame`) | **29.7–31.4 FPS** (vs `19.3–19.7 FPS` with Pacer locked) |
 
 ---
@@ -88,7 +90,7 @@ On first launch, the app initializes its workspace on internal storage (with `.n
 1. Install the APK (`com.shiinobu.ff13` or `com.shiinobu.ff13.beta`).
 2. Grant All Files Access when prompted by the launcher.
 3. Copy your CLEAN `White_Data` folder into `/sdcard/FF13-Recomp/White_Data/` (or pick any custom folder via **Browse** in the launcher).
-4. Wait for the **CLEAN Verified** badge, adjust graphics/driver settings if desired, and tap **Play**.
+4. Wait for the **CLEAN Verified** badge, adjust graphics/driver settings if desired, and tap **Play** (the app performs a mandatory 1× Full shader pre-compile per active GPU driver before launching the game).
 
 ---
 
