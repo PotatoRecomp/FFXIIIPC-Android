@@ -490,6 +490,12 @@ public class LauncherActivity extends Activity {
             settings.setGfxTexFilter(idx);
             buildPage();
         });
+
+        sectionLabel(card, "Texture Detail (Mipmap LOD Bias)");
+        addChipRow(card, new String[] { "0 (Sharp)", "+1", "+2 (Max Save)" }, settings.gfxMipLodBias(), idx -> {
+            settings.setGfxMipLodBias(idx);
+            buildPage();
+        });
     }
 
     private void buildPerfAudioCard(LinearLayout parent) {
@@ -1165,6 +1171,18 @@ public class LauncherActivity extends Activity {
                 String dir = settings.gameDir();
                 settings.ensureWorkspaceDirs(this);
                 String saveDir = settings.savesDir(this).getAbsolutePath();
+                if (settings.needsFirstTimePrecompile(this)) {
+                    FF13Log.logEvent(this, settings, "PRECOMPILE",
+                        "Mandatory 1x Full pre-compile after restart for driver " + settings.driverCacheHash(this));
+                    Intent pi = new Intent(this, ShaderPrecompileActivity.class);
+                    pi.putExtra(ShaderPrecompileActivity.EXTRA_GAME_DIR, dir);
+                    pi.putExtra(ShaderPrecompileActivity.EXTRA_SAVE_DIR, saveDir);
+                    pi.putExtra(ShaderPrecompileActivity.EXTRA_LAUNCH_AFTER, true);
+                    pi.putExtra(ShaderPrecompileActivity.EXTRA_MODE, 0);
+                    startActivity(pi);
+                    finish();
+                    return;
+                }
                 FF13Log.logEvent(this, settings, "RESTART",
                     "Restarting FF13Activity | " + FF13Log.deviceBanner(this, settings));
                 Intent intent = new Intent(this, FF13Activity.class);

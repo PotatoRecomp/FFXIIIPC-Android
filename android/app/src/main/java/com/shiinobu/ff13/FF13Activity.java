@@ -304,6 +304,9 @@ public class FF13Activity extends SDLActivity {
         } catch (UnsatisfiedLinkError ignored) {}
     }
 
+    private int lastSurfaceBufW = 0;
+    private int lastSurfaceBufH = 0;
+
     private void applySurfaceAspectMode() {
         if (mSurface == null || settings == null) return;
         DisplayMetrics dm = new DisplayMetrics();
@@ -312,19 +315,53 @@ public class FF13Activity extends SDLActivity {
         int sh = Math.min(dm.widthPixels, dm.heightPixels);
         if (sw <= 0 || sh <= 0) return;
 
+        int viewW, viewH;
         RelativeLayout.LayoutParams slp;
         if (settings.aspectMode() == AppSettings.ASPECT_16_9_FIT) {
             int fitW = Math.min(sw, Math.round(sh * 16f / 9f));
             int fitH = Math.min(sh, Math.round(sw * 9f / 16f));
+            viewW = fitW;
+            viewH = fitH;
             slp = new RelativeLayout.LayoutParams(fitW, fitH);
             slp.addRule(RelativeLayout.CENTER_IN_PARENT);
         } else {
+            viewW = sw;
+            viewH = sh;
             slp = new RelativeLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             );
         }
         mSurface.setLayoutParams(slp);
+
+        /* Match Vulkan swapchain buffer size to internal render resolution when FSR/LSFG are off
+         * so Android HWC hardware-scales to panel resolution at 0 GPU cost (cuts swapchain VRAM &
+         * present fill-rate 4-5x on mobile TBDR GPUs). Cap output when FSR/LSFG are active so
+         * 2K+ panels never force bloated swapchains for 540p/720p rendering. */
+        int resW = Math.max(320, settings.resWidth());
+        int resH = Math.max(180, settings.resHeight());
+        boolean wantUpscaleHeadroom = (settings.fsrMode() > AppSettings.FSR_OFF);
+        int targetH;
+        if (!wantUpscaleHeadroom) {
+            targetH = Math.min(viewH, resH);
+        } else {
+            int capH = (resH <= 540) ? 720 : 1080;
+            targetH = Math.min(viewH, Math.max(resH, capH));
+        }
+        int bufH = Math.max(180, targetH & ~1);
+        int bufW = Math.max(320, Math.round((float) bufH * (float) viewW / (float) viewH) & ~1);
+        if (bufW > viewW) bufW = viewW & ~1;
+        if (bufH > viewH) bufH = viewH & ~1;
+        if (bufW != lastSurfaceBufW || bufH != lastSurfaceBufH) {
+            lastSurfaceBufW = bufW;
+            lastSurfaceBufH = bufH;
+            try {
+                mSurface.getHolder().setFixedSize(bufW, bufH);
+                android.util.Log.i("FF13Activity", "SurfaceView fixed buffer: " + bufW + "x" + bufH
+                    + " (render=" + resW + "x" + resH + ", view=" + viewW + "x" + viewH
+                    + ", fsr=" + settings.fsrMode() + ", lsfg=" + settings.lsfgMultiplier() + "x)");
+            } catch (Throwable ignored) {}
+        }
         mSurface.requestLayout();
     }
 

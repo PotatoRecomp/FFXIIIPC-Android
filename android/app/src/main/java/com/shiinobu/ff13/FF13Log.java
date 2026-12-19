@@ -148,7 +148,9 @@ public final class FF13Log {
               .append(" MSAA=").append(settings.msaaSamples())
               .append(" PacerUnlock=").append(settings.unlockFramePacer() ? 1 : 0)
               .append(" Async=").append(settings.dxvkAsync() ? 1 : 0)
+              .append(" TBDR=").append(settings.dxvkTbdrOpt() ? 1 : 0)
               .append(" LSFG=").append(settings.lsfgMultiplier()).append("x")
+              .append(" Cfg=").append(settings.shaderConfigSignature())
               .append(" | GPU: ").append(drv != null ? drv.label() : "System Stock Vulkan");
         }
         return sb.toString();
@@ -296,7 +298,7 @@ public final class FF13Log {
                         for (File f : extras) {
                             if (f != null && f.isFile()) {
                                 String n = f.getName();
-                                if (n.endsWith("_d3d9.log") || n.startsWith("dxvk")) {
+                                if (n.endsWith("_d3d9.log") || n.startsWith("dxvk") || n.equals("lsfg.log")) {
                                     addFileToZip(zos, f, "Logs/" + n);
                                 }
                             }
@@ -306,6 +308,10 @@ public final class FF13Log {
                 if (settings != null) {
                     addFileToZip(zos, new File(settings.configDir(), "dxvk.conf"), "Config/dxvk.conf");
                     addFileToZip(zos, new File(settings.configDir(), "dxvk_override.conf"), "Config/dxvk_override.conf");
+                    File stateCache = new File(settings.dxvkCacheDir(), "app_process64.dxvk-cache");
+                    if (stateCache.isFile() && stateCache.length() > 0 && stateCache.length() <= 16L * 1024L * 1024L) {
+                        addFileToZip(zos, stateCache, "Cache/Dxvk/app_process64.dxvk-cache");
+                    }
                 }
             }
 

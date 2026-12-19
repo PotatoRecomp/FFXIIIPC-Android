@@ -233,7 +233,7 @@ public class ShaderPrecompileActivity extends Activity {
                 ui.post(() -> {
                     badgeView.setText("\u25CF  HYBRID CACHE PRE-WARM \u00B7 " + fDriver);
                     badgeView.setTextColor(WARN);
-                    titleView.setText("Pre-Warming Hybrid GPU Cache (1\u00D7 Setup)");
+                    titleView.setText("Pre-Warming Hybrid GPU Cache (Non-GPL Driver)");
                 });
             } else {
                 ui.post(() -> {
@@ -281,21 +281,25 @@ public class ShaderPrecompileActivity extends Activity {
                 });
 
             long sec = Math.max(1L, (System.currentTimeMillis() - startMs) / 1000L);
+            String mPrefix = settings.precompileMarkerPrefix();
             boolean readyToLaunch = false;
             if (rc == 0) {
-                String summary = String.format(Locale.ROOT, "Full \u00B7 %d shaders (%ds) \u00B7 %s",
-                    lastVs[0] + lastPs[0], sec, fDriver);
+                String summary = String.format(Locale.ROOT, "%s \u00B7 %d shaders (%ds) \u00B7 %s",
+                    mPrefix, lastVs[0] + lastPs[0], sec, fDriver);
+                try { settings.gplHybridMarkerFile(this).delete(); } catch (Exception ignored) {}
                 writeMarker(settings.gplPrecompileMarkerFile(this), summary);
                 FF13Log.logEvent(this, settings, "PRECOMPILE", "Complete (GPL Full): " + summary);
                 readyToLaunch = true;
             } else if (rc == 2) {
-                String summary = String.format(Locale.ROOT, "Full Hybrid \u00B7 %d pipelines (%ds) \u00B7 %s",
-                    lastVs[0], sec, fDriver);
+                String summary = String.format(Locale.ROOT, "%s \u00B7 Hybrid %d pipelines (%ds) \u00B7 %s",
+                    mPrefix, lastVs[0], sec, fDriver);
+                try { settings.gplPrecompileMarkerFile(this).delete(); } catch (Exception ignored) {}
                 writeMarker(settings.gplHybridMarkerFile(this), summary);
                 FF13Log.logEvent(this, settings, "PRECOMPILE", "Complete (Hybrid Full): " + summary);
                 readyToLaunch = true;
             } else if (rc == 3) {
-                String summary = "Full Hybrid (GPL auto-disabled) \u00B7 " + fDriver;
+                String summary = mPrefix + " \u00B7 Hybrid (GPL auto-disabled) \u00B7 " + fDriver;
+                try { settings.gplPrecompileMarkerFile(this).delete(); } catch (Exception ignored) {}
                 writeMarker(settings.gplHybridMarkerFile(this), summary);
                 FF13Log.logEvent(this, settings, "PRECOMPILE", summary);
                 readyToLaunch = true;

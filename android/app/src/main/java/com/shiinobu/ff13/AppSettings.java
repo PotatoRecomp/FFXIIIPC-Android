@@ -126,9 +126,28 @@ public final class AppSettings {
 
     private final SharedPreferences prefs;
 
+    private static final int PREFS_SCHEMA_VERSION = 5;
+
     @SuppressWarnings("deprecation")
     public AppSettings(Context ctx) {
         prefs = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE | Context.MODE_MULTI_PROCESS);
+        int ver = prefs.getInt("prefs_schema_version", 1);
+        if (ver < PREFS_SCHEMA_VERSION) {
+            SharedPreferences.Editor ed = prefs.edit().putInt("prefs_schema_version", PREFS_SCHEMA_VERSION);
+            if (ver < 2) {
+                ed.putBoolean("dxvk_tbdr_opt", true)
+                  .putBoolean("dxvk_async", true);
+            }
+            if (ver < 4) {
+                ed.putInt("dxvk_max_latency", 2)
+                  .putBoolean("dxvk_lenient_clear", true)
+                  .putBoolean("dxvk_float_emu", false);
+            }
+            ed.commit();
+            if (ver < 5) {
+                migrateAutoDxvkConfToV5();
+            }
+        }
     }
 
     // ---- Paths (Unified Opsi A workspace under <gameDir>, default /sdcard/FF13-Recomp) ----
@@ -272,7 +291,11 @@ public final class AppSettings {
         } catch (Exception ignored) {}
     }
 
-    /** Seed GPU-agnostic DXVK state cache from APK assets on fresh installs without overwriting larger user caches. */
+    /**
+     * Seed or losslessly merge GPU-agnostic DXVK v10 state cache from APK assets into
+     * Cache/Dxvk/app_process64.dxvk-cache without losing user-discovered pipelines.
+     * Also deduplicates existing entries and writes a fast marker so subsequent boots are O(1).
+     */
     private static void seedDxvkStateCacheIfNeeded(Context ctx, File dxvkDir) {
         if (ctx == null || dxvkDir == null || !dxvkDir.isDirectory()) return;
         File dst = new File(dxvkDir, "app_process64.dxvk-cache");
@@ -283,20 +306,131 @@ public final class AppSettings {
             while ((n = in.read(tmp)) > 0) buf.write(tmp, 0, n);
             byte[] seed = buf.toByteArray();
             if (seed.length < 64) return;
-            if (dst.isFile() && dst.length() >= seed.length) return;
-            File tmpFile = new File(dxvkDir, "app_process64.dxvk-cache.tmp");
-            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(tmpFile)) {
-                fos.write(seed);
+
+            String seedTag = seed.length + ":" + fnv1aBytesHex(seed);
+            File marker = new File(dxvkDir, ".seed_merged_tag");
+            if (dst.isFile() && dst.length() >= 12 && seedTag.equals(readFirstLine(marker))) {
+                return;
             }
-            if (!tmpFile.renameTo(dst)) {
-                try (java.io.FileOutputStream fos = new java.io.FileOutputStream(dst)) {
-                    fos.write(seed);
+
+            byte[] outBytes = null;
+            if (!dst.isFile() || dst.length() < 12) {
+                outBytes = seed;
+            } else {
+                byte[] existing = readFileBytesBounded(dst, 32 * 1024 * 1024);
+                if (existing == null || existing.length < 12 || !isDxvkV10Cache(existing)) {
+                    outBytes = seed;
+                } else if (isDxvkV10Cache(seed)) {
+                    java.util.LinkedHashMap<String, byte[]> merged = new java.util.LinkedHashMap<>();
+                    int existingRaw = parseDxvkV10Entries(existing, merged);
+                    int existingUnique = merged.size();
+                    parseDxvkV10Entries(seed, merged);
+                    if (merged.size() > existingUnique || existingRaw > existingUnique) {
+                        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(
+                            Math.max(existing.length, seed.length));
+                        out.write(seed, 0, 12); // DXVK v10 header (magic="DXVK", ver=10, entrySize=0)
+                        for (byte[] rec : merged.values()) {
+                            out.write(rec);
+                        }
+                        outBytes = out.toByteArray();
+                        Log.i(TAG, "Merged DXVK seed cache: existing=" + existingRaw
+                            + " (uniq=" + existingUnique + ") -> merged=" + merged.size()
+                            + " (" + outBytes.length + " B)");
+                    }
                 }
-                tmpFile.delete();
+            }
+
+            if (outBytes != null) {
+                File tmpFile = new File(dxvkDir, "app_process64.dxvk-cache.tmp");
+                try (java.io.FileOutputStream fos = new java.io.FileOutputStream(tmpFile)) {
+                    fos.write(outBytes);
+                    fos.flush();
+                }
+                if (!tmpFile.renameTo(dst)) {
+                    try (java.io.FileOutputStream fos = new java.io.FileOutputStream(dst)) {
+                        fos.write(outBytes);
+                        fos.flush();
+                    }
+                    tmpFile.delete();
+                }
+            }
+            try (java.io.FileOutputStream mf = new java.io.FileOutputStream(marker, false)) {
+                mf.write((seedTag + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
             }
         } catch (Exception ignored) {
             // Optional asset; DXVK will still build its own cache cleanly.
         }
+    }
+
+    private static boolean isDxvkV10Cache(byte[] data) {
+        if (data == null || data.length < 12) return false;
+        if (data[0] != 'D' || data[1] != 'X' || data[2] != 'V' || data[3] != 'K') return false;
+        int ver = (data[4] & 0xFF) | ((data[5] & 0xFF) << 8) | ((data[6] & 0xFF) << 16) | ((data[7] & 0xFF) << 24);
+        int esz = (data[8] & 0xFF) | ((data[9] & 0xFF) << 8) | ((data[10] & 0xFF) << 16) | ((data[11] & 0xFF) << 24);
+        return ver == 10 && esz == 0;
+    }
+
+    private static int parseDxvkV10Entries(byte[] data, java.util.LinkedHashMap<String, byte[]> out) {
+        int off = 12;
+        int count = 0;
+        final char[] hex = "0123456789abcdef".toCharArray();
+        char[] keyChars = new char[42];
+        while (off + 24 <= data.length) {
+            int packed = (data[off] & 0xFF)
+                | ((data[off + 1] & 0xFF) << 8)
+                | ((data[off + 2] & 0xFF) << 16)
+                | ((data[off + 3] & 0xFF) << 24);
+            int stageMask = packed & 0xFF;
+            int esize = packed >>> 8;
+            if (esize <= 0 || off + 24 + esize > data.length) break;
+            keyChars[0] = hex[(stageMask >>> 4) & 0xF];
+            keyChars[1] = hex[stageMask & 0xF];
+            for (int i = 0; i < 20; i++) {
+                int b = data[off + 4 + i] & 0xFF;
+                keyChars[2 + i * 2] = hex[(b >>> 4) & 0xF];
+                keyChars[3 + i * 2] = hex[b & 0xF];
+            }
+            String key = new String(keyChars);
+            if (!out.containsKey(key)) {
+                byte[] rec = new byte[24 + esize];
+                System.arraycopy(data, off, rec, 0, rec.length);
+                out.put(key, rec);
+            }
+            off += 24 + esize;
+            count++;
+        }
+        return count;
+    }
+
+    private static byte[] readFileBytesBounded(File f, int maxBytes) {
+        if (f == null || !f.isFile() || f.length() <= 0 || f.length() > maxBytes) return null;
+        try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+            int len = (int) f.length();
+            byte[] buf = new byte[len];
+            int pos = 0;
+            while (pos < len) {
+                int r = in.read(buf, pos, len - pos);
+                if (r <= 0) break;
+                pos += r;
+            }
+            if (pos != len) {
+                byte[] trimmed = new byte[pos];
+                System.arraycopy(buf, 0, trimmed, 0, pos);
+                return trimmed;
+            }
+            return buf;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static String fnv1aBytesHex(byte[] data) {
+        int h = (int) 2166136261L;
+        for (byte b : data) {
+            h ^= (b & 0xFF);
+            h *= 16777619;
+        }
+        return String.format(java.util.Locale.ROOT, "%08x", h);
     }
 
     private static void writeReadmeIfChanged(File dst) {
@@ -460,7 +594,9 @@ public final class AppSettings {
              .putBoolean("gfx_fog", true)
              .putInt("gfx_tex_filter", 0)
              .putInt("gfx_mip_lod", 0)
-             .putInt("audio_perf_mode", 0);
+             .putInt("audio_perf_mode", 0)
+             .putBoolean("dxvk_async", true)
+             .putBoolean("dxvk_tbdr_opt", true);
         } else if (preset == 1) {
             e.putInt("gfx_msaa", 0)
              .putInt("gfx_shadow_res", 256)
@@ -478,7 +614,9 @@ public final class AppSettings {
              .putInt("gfx_mip_lod", 1)
              .putInt("fsr_mode", FSR_OFF)
              .putInt("lsfg_multiplier", 1)
-             .putInt("audio_perf_mode", 0);
+             .putInt("audio_perf_mode", 0)
+             .putBoolean("dxvk_async", true)
+             .putBoolean("dxvk_tbdr_opt", true);
         } else {
             e.putInt("gfx_msaa", 0)
              .putInt("gfx_shadow_res", 256)
@@ -496,7 +634,9 @@ public final class AppSettings {
              .putInt("gfx_mip_lod", 2)
              .putInt("fsr_mode", FSR_OFF)
              .putInt("lsfg_multiplier", 1)
-             .putInt("audio_perf_mode", 1);
+             .putInt("audio_perf_mode", 1)
+             .putBoolean("dxvk_async", true)
+             .putBoolean("dxvk_tbdr_opt", true);
         }
         e.commit();
     }
@@ -536,20 +676,37 @@ public final class AppSettings {
     public void setFsrSharpness(int pct) { prefs.edit().putInt("fsr_sharpness", Math.max(0, Math.min(100, pct))).commit(); }
 
     // ---- DXVK Tweaks ----
-    public int dxvkMaxLatency() { return prefs.getInt("dxvk_max_latency", 3); }
-    public void setDxvkMaxLatency(int v) { prefs.edit().putInt("dxvk_max_latency", Math.max(1, Math.min(4, v))).commit(); }
+    public int dxvkMaxLatency() { return prefs.getInt("dxvk_max_latency", 2); }
+    public void setDxvkMaxLatency(int v) {
+        int clamped = Math.max(1, Math.min(4, v));
+        prefs.edit().putInt("dxvk_max_latency", clamped).commit();
+        patchDxvkConfKey("d3d9.maxFrameLatency", String.valueOf(clamped));
+    }
 
     public boolean dxvkVsync() { return prefs.getBoolean("dxvk_vsync", false); }
-    public void setDxvkVsync(boolean v) { prefs.edit().putBoolean("dxvk_vsync", v).commit(); }
+    public void setDxvkVsync(boolean v) {
+        prefs.edit().putBoolean("dxvk_vsync", v).commit();
+        patchDxvkConfKey("d3d9.presentInterval", v ? "1" : "0");
+    }
 
     public int dxvkCompilerThreads() { return prefs.getInt("dxvk_compiler_threads", 4); }
-    public void setDxvkCompilerThreads(int v) { prefs.edit().putInt("dxvk_compiler_threads", Math.max(1, Math.min(8, v))).commit(); }
+    public void setDxvkCompilerThreads(int v) {
+        int clamped = Math.max(1, Math.min(8, v));
+        prefs.edit().putInt("dxvk_compiler_threads", clamped).commit();
+        patchDxvkConfKey("dxvk.numCompilerThreads", String.valueOf(clamped));
+    }
 
     public boolean dxvkLenientClear() { return prefs.getBoolean("dxvk_lenient_clear", true); }
-    public void setDxvkLenientClear(boolean v) { prefs.edit().putBoolean("dxvk_lenient_clear", v).commit(); }
+    public void setDxvkLenientClear(boolean v) {
+        prefs.edit().putBoolean("dxvk_lenient_clear", v).commit();
+        patchDxvkConfKey("d3d9.lenientClear", v ? "True" : "False");
+    }
 
     public boolean dxvkFloatEmu() { return prefs.getBoolean("dxvk_float_emu", false); }
-    public void setDxvkFloatEmu(boolean v) { prefs.edit().putBoolean("dxvk_float_emu", v).commit(); }
+    public void setDxvkFloatEmu(boolean v) {
+        prefs.edit().putBoolean("dxvk_float_emu", v).commit();
+        patchDxvkConfKey("d3d9.floatEmulation", v ? "True" : "False");
+    }
 
     public boolean dxvkTbdrOpt() { return prefs.getBoolean("dxvk_tbdr_opt", true); }
     public void setDxvkTbdrOpt(boolean v) { prefs.edit().putBoolean("dxvk_tbdr_opt", v).commit(); }
@@ -586,31 +743,288 @@ public final class AppSettings {
         return new File(dxvkCacheDir(), "gpl_precompile_" + driverCacheHash(ctx) + ".hybrid");
     }
 
-    /** Full 1x shader pre-compile is mandatory once per active GPU driver (no quick/skip bypass). */
-    public boolean needsFirstTimePrecompile(Context ctx) {
-        File done = gplPrecompileMarkerFile(ctx);
-        if (done.isFile() && readFirstLine(done).startsWith("Full")) return false;
+    public File vkPipelineCacheFile(Context ctx) {
+        return new File(dxvkCacheDir(), "vk_pipeline_cache_" + driverCacheHash(ctx) + ".bin");
+    }
+
+    private String buildLegacyAutoDxvkConf() {
+        return
+            "d3d9.maxFrameLatency = " + dxvkMaxLatency() + "\n" +
+            "d3d9.presentInterval = " + (dxvkVsync() ? 1 : 0) + "\n" +
+            "d3d9.lenientClear = " + (dxvkLenientClear() ? "True" : "False") + "\n" +
+            "d3d9.strictPow = False\n" +
+            "d3d9.floatEmulation = " + (dxvkFloatEmu() ? "True" : "False") + "\n" +
+            "dxvk.numCompilerThreads = " + dxvkCompilerThreads() + "\n";
+    }
+
+    /**
+     * One-time schema upgrade (v1..v4 -> v5): re-sync any auto-generated Config/dxvk.conf so
+     * stale keys from Beta 8/9 (e.g. old maxFrameLatency=3 or v3 forceSamplerTypeSpecConstants)
+     * never leave dxvk.conf out of sync with SharedPreferences. Manual user edits are untouched.
+     */
+    private void migrateAutoDxvkConfToV5() {
+        File cfgDir = configDir();
+        if (new File(cfgDir, "dxvk_override.conf").isFile()) return;
+        File cfg = new File(cfgDir, "dxvk.conf");
+        String cur = readSmallFileNormalized(cfg);
+        if (cur == null || cur.trim().isEmpty()) return;
+        if (cur.startsWith("# Auto-generated by FF13 Settings UI") && hasOnlyKnownAutoDxvkKeys(cur)) {
+            writeAutoDxvkConf(cfg);
+        }
+    }
+
+    private static boolean hasOnlyKnownAutoDxvkKeys(String body) {
+        if (body == null) return false;
+        String[] lines = body.split("\n");
+        for (String raw : lines) {
+            String line = raw.trim();
+            if (line.isEmpty() || line.startsWith("#")) continue;
+            int eq = line.indexOf('=');
+            if (eq <= 0) return false;
+            String k = line.substring(0, eq).trim();
+            if (!k.equals("d3d9.maxFrameLatency")
+                && !k.equals("d3d9.presentInterval")
+                && !k.equals("d3d9.lenientClear")
+                && !k.equals("d3d9.strictPow")
+                && !k.equals("d3d9.floatEmulation")
+                && !k.equals("d3d9.forceSamplerTypeSpecConstants")
+                && !k.equals("dxvk.numCompilerThreads")) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private String buildAutoDxvkConf() {
+        return
+            "# Auto-generated by FF13 Settings UI (manual edits here are preserved across launches).\n" +
+            "# For a permanent override immune to Settings UI changes, create Config/dxvk_override.conf.\n" +
+            buildLegacyAutoDxvkConf();
+    }
+
+    private static String fnv1aHex(String s) {
+        int h = (int) 2166136261L;
+        byte[] bytes = s.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        for (byte b : bytes) {
+            h ^= (b & 0xFF);
+            h *= 16777619;
+        }
+        return String.format(java.util.Locale.ROOT, "%08x", h);
+    }
+
+    private static String readSmallFileNormalized(File f) {
+        if (f == null || !f.isFile()) return null;
+        try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+            byte[] buf = new byte[16384];
+            int total = 0;
+            while (total < buf.length) {
+                int n = in.read(buf, total, buf.length - total);
+                if (n <= 0) break;
+                total += n;
+            }
+            return new String(buf, 0, total, java.nio.charset.StandardCharsets.UTF_8).replace("\r\n", "\n");
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private void writeTextFile(File f, String content) {
+        try {
+            byte[] bytes = content.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(f, false)) {
+                out.write(bytes);
+                out.flush();
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to write " + f.getName() + ": " + e.getMessage());
+        }
+    }
+
+    private void writeAutoDxvkConf(File cfg) {
+        String content = buildAutoDxvkConf();
+        writeTextFile(cfg, content);
+        prefs.edit().putString("last_auto_dxvk_conf_hash", fnv1aHex(content)).commit();
+    }
+
+    /** Patch a single DXVK config key in-place so manual edits to other keys in Config/dxvk.conf are never lost. */
+    private void patchDxvkConfKey(String key, String value) {
+        File cfgDir = configDir();
+        if (new File(cfgDir, "dxvk_override.conf").isFile()) return;
+        cfgDir.mkdirs();
+        File cfg = new File(cfgDir, "dxvk.conf");
+        String cur = readSmallFileNormalized(cfg);
+        if (cur == null || cur.trim().isEmpty()) {
+            writeAutoDxvkConf(cfg);
+            return;
+        }
+        String[] lines = cur.split("\n", -1);
+        StringBuilder sb = new StringBuilder(cur.length() + 64);
+        boolean replaced = false;
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i];
+            String trim = line.trim();
+            if (!replaced && !trim.startsWith("#")) {
+                int eq = trim.indexOf('=');
+                if (eq > 0 && trim.substring(0, eq).trim().equals(key)) {
+                    sb.append(key).append(" = ").append(value);
+                    replaced = true;
+                } else {
+                    sb.append(line);
+                }
+            } else {
+                sb.append(line);
+            }
+            if (i + 1 < lines.length) sb.append('\n');
+        }
+        if (!replaced) {
+            if (sb.length() > 0 && sb.charAt(sb.length() - 1) != '\n') sb.append('\n');
+            sb.append(key).append(" = ").append(value).append('\n');
+        }
+        writeTextFile(cfg, sb.toString());
+    }
+
+    /** True when the user manually edited Config/dxvk.conf (and dxvk_override.conf is not present). */
+    public boolean isManualDxvkConfActive() {
+        File cfgDir = configDir();
+        if (new File(cfgDir, "dxvk_override.conf").isFile()) return false;
+        File cfg = new File(cfgDir, "dxvk.conf");
+        String cur = readSmallFileNormalized(cfg);
+        if (cur == null || cur.trim().isEmpty()) return false;
+        return !cur.equals(buildAutoDxvkConf()) && !cur.equals(buildLegacyAutoDxvkConf());
+    }
+
+    /** Ensure a DXVK config file exists without ever overwriting an existing Config/dxvk.conf or dxvk_override.conf. */
+    public File ensureDxvkConfigFile() {
+        File cfgDir = configDir();
+        cfgDir.mkdirs();
+        File ov = new File(cfgDir, "dxvk_override.conf");
+        if (ov.isFile()) return ov;
+        File cfg = new File(cfgDir, "dxvk.conf");
+        String cur = readSmallFileNormalized(cfg);
+        if (cur != null && !cur.trim().isEmpty()) {
+            return cfg;
+        }
+        writeAutoDxvkConf(cfg);
+        return cfg;
+    }
+
+    /**
+     * Short FNV-1a signature of ONLY the DXSO shader-affecting DXVK config options so
+     * non-shader changes (numCompilerThreads, maxFrameLatency, lenientClear, presentInterval,
+     * comments, whitespace, or schema migrations) NEVER trigger false "Re-compile required" loops.
+     */
+    public String shaderConfigSignature() {
+        boolean strictPow = false;
+        boolean floatEmu = dxvkFloatEmu();
+        boolean samplerSpec = false;
+        boolean invPos = false;
+        boolean longMad = false;
+        boolean alphaWiggle = false;
+        boolean devLocalCb = false;
+        int shaderModel = 3;
+
+        File ov = new File(configDir(), "dxvk_override.conf");
+        File active = ov.isFile() ? ov : new File(configDir(), "dxvk.conf");
+        String body = readSmallFileNormalized(active);
+        if (body != null && !body.trim().isEmpty()) {
+            String[] lines = body.split("\n");
+            for (String raw : lines) {
+                String line = raw.trim();
+                if (line.isEmpty() || line.startsWith("#")) continue;
+                int hashIdx = line.indexOf('#');
+                if (hashIdx >= 0) line = line.substring(0, hashIdx).trim();
+                int eq = line.indexOf('=');
+                if (eq <= 0) continue;
+                String k = line.substring(0, eq).trim();
+                String v = line.substring(eq + 1).trim();
+                if (k.equals("d3d9.strictPow")) strictPow = parseDxvkBool(v, strictPow);
+                else if (k.equals("d3d9.floatEmulation")) floatEmu = parseDxvkBool(v, floatEmu);
+                else if (k.equals("d3d9.forceSamplerTypeSpecConstants")) samplerSpec = parseDxvkBool(v, samplerSpec);
+                else if (k.equals("d3d9.invariantPosition")) invPos = parseDxvkBool(v, invPos);
+                else if (k.equals("d3d9.longMad")) longMad = parseDxvkBool(v, longMad);
+                else if (k.equals("d3d9.alphaTestWiggleRoom")) alphaWiggle = parseDxvkBool(v, alphaWiggle);
+                else if (k.equals("d3d9.deviceLocalConstantBuffers")) devLocalCb = parseDxvkBool(v, devLocalCb);
+                else if (k.equals("d3d9.shaderModel")) {
+                    try { shaderModel = Integer.parseInt(v); } catch (Exception ignored) {}
+                }
+            }
+        }
+
+        // Keep canonical default string identical to prior releases ("std:strictPow=0:floatEmu=0" -> b6f9af70)
+        // and append extra shader-affecting flags only when set to non-default values.
+        StringBuilder key = new StringBuilder();
+        key.append("std:strictPow=").append(strictPow ? '1' : '0')
+           .append(":floatEmu=").append(floatEmu ? '1' : '0');
+        if (samplerSpec) key.append(":samplerSpec=1");
+        if (invPos) key.append(":invPos=1");
+        if (longMad) key.append(":longMad=1");
+        if (alphaWiggle) key.append(":alphaWiggle=1");
+        if (devLocalCb) key.append(":devLocalCb=1");
+        if (shaderModel != 3) key.append(":sm=").append(shaderModel);
+        return fnv1aHex(key.toString());
+    }
+
+    private static boolean parseDxvkBool(String v, boolean fallback) {
+        if (v == null) return fallback;
+        String s = v.trim().toLowerCase(java.util.Locale.ROOT);
+        if (s.equals("true") || s.equals("1") || s.equals("yes") || s.equals("on")) return true;
+        if (s.equals("false") || s.equals("0") || s.equals("no") || s.equals("off")) return false;
+        return fallback;
+    }
+
+    public String precompileMarkerPrefix() {
+        return "Full-v4[" + shaderConfigSignature() + "]";
+    }
+
+    /** True when Hybrid (non-GPL) 1x pre-compile has already warmed vk_pipeline_cache_<driver>.bin. */
+    public boolean isHybridPrewarmed(Context ctx) {
+        File cacheBin = vkPipelineCacheFile(ctx);
+        if (!cacheBin.isFile() || cacheBin.length() < 64L) return false;
         File hyb = gplHybridMarkerFile(ctx);
-        if (hyb.isFile() && readFirstLine(hyb).startsWith("Full")) return false;
+        return hyb.isFile() && readFirstLine(hyb).startsWith(precompileMarkerPrefix());
+    }
+
+    /** Full 1x shader pre-compile is mandatory once per active GPU driver + shader config (no quick/skip bypass). */
+    public boolean needsFirstTimePrecompile(Context ctx) {
+        File cacheBin = vkPipelineCacheFile(ctx);
+        if (!cacheBin.isFile() || cacheBin.length() < 64L) return true;
+        String expected = precompileMarkerPrefix();
+        File done = gplPrecompileMarkerFile(ctx);
+        if (done.isFile() && readFirstLine(done).startsWith(expected)) return false;
+        File hyb = gplHybridMarkerFile(ctx);
+        if (hyb.isFile() && readFirstLine(hyb).startsWith(expected)) return false;
         return true;
     }
 
     public String gplPrecompileStatusLabel(Context ctx) {
+        String expected = precompileMarkerPrefix();
+        boolean hasOverride = new File(configDir(), "dxvk_override.conf").isFile();
+        String ovNote = hasOverride
+            ? " \u00B7 Custom Config/dxvk_override.conf active"
+            : (isManualDxvkConfActive() ? " \u00B7 Custom Config/dxvk.conf active" : "");
+        File cacheBin = vkPipelineCacheFile(ctx);
+        boolean hasCache = cacheBin.isFile() && cacheBin.length() >= 64L;
         File done = gplPrecompileMarkerFile(ctx);
-        if (done.isFile()) {
+        if (hasCache && done.isFile()) {
             String line = readFirstLine(done);
+            if (line.startsWith(expected)) {
+                return "Ready \u00B7 " + line + ovNote;
+            }
             if (line.startsWith("Full")) {
-                return "Ready \u00B7 " + line;
+                return "Re-compile required (config/update changed)" + ovNote;
             }
         }
         File hyb = gplHybridMarkerFile(ctx);
-        if (hyb.isFile()) {
+        if (hasCache && hyb.isFile()) {
             String line = readFirstLine(hyb);
+            if (line.startsWith(expected)) {
+                return "Hybrid Ready \u00B7 " + line + ovNote;
+            }
             if (line.startsWith("Full")) {
-                return "Hybrid Ready \u00B7 " + line;
+                return "Re-compile required (config/update changed)" + ovNote;
             }
         }
-        return "Required 1\u00D7 Full compile (runs automatically before Play)";
+        return "Required 1\u00D7 Full compile (runs automatically before Play)" + ovNote;
     }
 
     private static String readFirstLine(File f) {
@@ -743,10 +1157,13 @@ public final class AppSettings {
             Os.setenv("FF13_DXVK_TBDR", dxvkTbdrOpt() ? "1" : "0", true);
             Os.setenv("FF13_DXVK_ASYNC", dxvkAsync() ? "1" : "0", true);
             Os.setenv("FF13_DXVK_GPL", dxvkGpl() ? "1" : "0", true);
+            Os.setenv("FF13_HYBRID_PREWARMED", isHybridPrewarmed(ctx) ? "1" : "0", true);
             Os.setenv("FF13_THERMAL_CTRL", thermalControl() ? "1" : "0", true);
             Os.setenv("FF13_FSR_MODE", String.valueOf(fsrMode()), true);
             Os.setenv("FF13_FSR_SHARPNESS", String.valueOf(fsrSharpness()), true);
             String logDir = logsDir(ctx).getAbsolutePath();
+            File dxvkCfg = ensureDxvkConfigFile();
+            Os.setenv("DXVK_CONFIG_FILE", dxvkCfg.getAbsolutePath(), true);
             Os.setenv("FF13_CACHE_DIR", cacheDir().getAbsolutePath(), true);
             Os.setenv("FF13_CONFIG_DIR", configDir().getAbsolutePath(), true);
             Os.setenv("FF13_LOG_DIR", logDir, true);
