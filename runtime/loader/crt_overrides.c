@@ -1721,7 +1721,11 @@ int rt_get_frame_pacer_unlock(void) {
     return __atomic_load_n(&g_frame_pacer_unlock, __ATOMIC_ACQUIRE);
 }
 
-/* Removed from the history: crt_qpc_raw(). Taken over from another project, rewritten later. */
+extern uint64_t rt_guest_qpc_now(void);
+
+static inline uint64_t crt_qpc_raw(void) {
+    return rt_guest_qpc_now();
+}
 
 static inline uint64_t crt_mono_us(void) {
 #ifdef _WIN32

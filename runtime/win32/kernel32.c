@@ -2217,17 +2217,38 @@ SHIM(GetProcAddress) {
 /* =========================================================================
  * Time & SEH & LastError
  * ========================================================================= */
-SHIM(QueryPerformanceCounter) {
-    uint32_t dst = ARG(0);
+/* Guest QPC clock: 10 MHz (100 ns/tick) matching Windows 10/11 QueryPerformanceFrequency.
+ * Crystal Tools computes (qpc * 1000000LL) / qpf in signed 64-bit integer arithmetic
+ * (f_43D500, f_CB1B30, f_DCD4D0, f_EA62D0) and truncates raw QPC to 32-bit in
+ * SceneObject+0x108 (f_EE7310). Using raw 1 GHz CLOCK_MONOTONIC overflows int64_t
+ * after only 2.56 hours of device uptime and wraps 32-bit QPC every 4.29 seconds.
+ * Rebasing to process start (+1 s so QPC is always non-zero) gives 10.67 continuous
+ * days of overflow-free 64-bit microsecond math and 429.5 s 32-bit wrap matching PC. */
+uint64_t rt_guest_qpc_now(void) {
 #ifdef _WIN32
     LARGE_INTEGER li;
     QueryPerformanceCounter(&li);
-    if (dst) M64(dst) = (uint64_t)li.QuadPart;
+    return (uint64_t)li.QuadPart;
 #else
+    static uint64_t s_epoch_ns = 0;
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    if (dst) M64(dst) = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+    uint64_t now_ns = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+    uint64_t ep = __atomic_load_n(&s_epoch_ns, __ATOMIC_RELAXED);
+    if (ep == 0) {
+        uint64_t expected = 0;
+        __atomic_compare_exchange_n(&s_epoch_ns, &expected, now_ns, 0,
+                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+        ep = __atomic_load_n(&s_epoch_ns, __ATOMIC_ACQUIRE);
+    }
+    uint64_t delta_ns = (now_ns >= ep) ? (now_ns - ep) : 0ull;
+    return (delta_ns / 100ull) + 10000000ull;
 #endif
+}
+
+SHIM(QueryPerformanceCounter) {
+    uint32_t dst = ARG(0);
+    if (dst) M64(dst) = rt_guest_qpc_now();
     RET(1, 1);
 }
 
@@ -2238,7 +2259,7 @@ SHIM(QueryPerformanceFrequency) {
     QueryPerformanceFrequency(&li);
     if (dst) M64(dst) = (uint64_t)li.QuadPart;
 #else
-    if (dst) M64(dst) = 1000000000ull;
+    if (dst) M64(dst) = 10000000ull;
 #endif
     RET(1, 1);
 }
