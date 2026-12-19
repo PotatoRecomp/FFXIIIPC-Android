@@ -15,7 +15,7 @@ namespace dxvk {
     const DxbcAnalysisInfo&   analysis)
   : m_moduleInfo (moduleInfo),
     m_programInfo(programInfo),
-    m_module     (spvVersion(1, 6)),
+    m_module     (moduleInfo.options.spirvVersion ? moduleInfo.options.spirvVersion : spvVersion(1, 6)),
     m_isgn       (isgn),
     m_osgn       (osgn),
     m_psgn       (psgn),
@@ -30,13 +30,19 @@ namespace dxvk {
       m_module.addDebugString(fileName.c_str()),
       nullptr);
 
-    // Set the memory model. This is the same for all shaders.
-    m_module.enableCapability(
-      spv::CapabilityVulkanMemoryModel);
+    // Set the memory model according to device capability.
+    if (m_moduleInfo.options.useVulkanMemoryModel) {
+      m_module.enableCapability(
+        spv::CapabilityVulkanMemoryModel);
 
-    m_module.setMemoryModel(
-      spv::AddressingModelLogical,
-      spv::MemoryModelVulkan);
+      m_module.setMemoryModel(
+        spv::AddressingModelLogical,
+        spv::MemoryModelVulkan);
+    } else {
+      m_module.setMemoryModel(
+        spv::AddressingModelLogical,
+        spv::MemoryModelGLSL450);
+    }
     
     // Make sure our interface registers are clear
     for (uint32_t i = 0; i < DxbcMaxInterfaceRegs; i++) {
@@ -2415,7 +2421,9 @@ namespace dxvk {
     uint32_t semantics = 0;
     
     if (isUav) {
-      scope     = spv::ScopeQueueFamily;
+      scope     = m_moduleInfo.options.useVulkanMemoryModel
+                ? spv::ScopeQueueFamily
+                : spv::ScopeDevice;
       semantics = spv::MemorySemanticsAcquireReleaseMask;
 
       semantics |= isSsbo
@@ -2546,7 +2554,9 @@ namespace dxvk {
       1, &zeroId);
     
     // Define memory scope and semantics based on the operands
-    uint32_t scope     = spv::ScopeQueueFamily;
+    uint32_t scope     = m_moduleInfo.options.useVulkanMemoryModel
+                       ? spv::ScopeQueueFamily
+                       : spv::ScopeDevice;
     uint32_t semantics = spv::MemorySemanticsUniformMemoryMask
                        | spv::MemorySemanticsAcquireReleaseMask;
     
@@ -2597,12 +2607,15 @@ namespace dxvk {
     if (flags.test(DxbcSyncFlag::ThreadsInGroup))
       executionScope   = spv::ScopeWorkgroup;
     
+    const uint32_t vmmAvailVis = m_moduleInfo.options.useVulkanMemoryModel
+      ? (spv::MemorySemanticsMakeAvailableMask | spv::MemorySemanticsMakeVisibleMask)
+      : 0u;
+
     if (flags.test(DxbcSyncFlag::ThreadGroupSharedMemory)) {
       memoryScope      = spv::ScopeWorkgroup;
       memorySemantics |= spv::MemorySemanticsWorkgroupMemoryMask
                       |  spv::MemorySemanticsAcquireReleaseMask
-                      |  spv::MemorySemanticsMakeAvailableMask
-                      |  spv::MemorySemanticsMakeVisibleMask;
+                      |  vmmAvailVis;
     }
     
     if (flags.test(DxbcSyncFlag::UavMemoryGroup)) {
@@ -2610,12 +2623,13 @@ namespace dxvk {
       memorySemantics |= spv::MemorySemanticsImageMemoryMask
                       |  spv::MemorySemanticsUniformMemoryMask
                       |  spv::MemorySemanticsAcquireReleaseMask
-                      |  spv::MemorySemanticsMakeAvailableMask
-                      |  spv::MemorySemanticsMakeVisibleMask;
+                      |  vmmAvailVis;
     }
     
     if (flags.test(DxbcSyncFlag::UavMemoryGlobal)) {
-      memoryScope      = spv::ScopeQueueFamily;
+      memoryScope      = m_moduleInfo.options.useVulkanMemoryModel
+                       ? spv::ScopeQueueFamily
+                       : spv::ScopeDevice;
 
       if (m_programInfo.type() == DxbcProgramType::ComputeShader && !m_hasGloballyCoherentUav)
         memoryScope    = spv::ScopeWorkgroup;
@@ -2623,8 +2637,7 @@ namespace dxvk {
       memorySemantics |= spv::MemorySemanticsImageMemoryMask
                       |  spv::MemorySemanticsUniformMemoryMask
                       |  spv::MemorySemanticsAcquireReleaseMask
-                      |  spv::MemorySemanticsMakeAvailableMask
-                      |  spv::MemorySemanticsMakeVisibleMask;
+                      |  vmmAvailVis;
     }
     
     if (executionScope != spv::ScopeInvocation) {
@@ -2860,7 +2873,7 @@ namespace dxvk {
       coherence = spv::ScopeWorkgroup;
     }
 
-    if (coherence) {
+    if (coherence && m_moduleInfo.options.useVulkanMemoryModel) {
       memoryOperands.flags |= spv::MemoryAccessNonPrivatePointerMask;
 
       if (coherence != spv::ScopeInvocation) {
@@ -3074,7 +3087,7 @@ namespace dxvk {
       coherence = spv::ScopeWorkgroup;
     }
 
-    if (coherence) {
+    if (coherence && m_moduleInfo.options.useVulkanMemoryModel) {
       memoryOperands.flags |= spv::MemoryAccessNonPrivatePointerMask;
 
       if (coherence != spv::ScopeInvocation) {
@@ -4166,7 +4179,7 @@ namespace dxvk {
     SpirvImageOperands imageOperands;
     imageOperands.sparse = ins.dstCount == 2;
 
-    if (uavInfo.coherence) {
+    if (uavInfo.coherence && m_moduleInfo.options.useVulkanMemoryModel) {
       imageOperands.flags |= spv::ImageOperandsNonPrivateTexelMask
                           |  spv::ImageOperandsMakeTexelVisibleMask;
       imageOperands.makeVisible = m_module.constu32(uavInfo.coherence);
@@ -4216,7 +4229,7 @@ namespace dxvk {
     // Set image operands for coherent access if necessary    
     SpirvImageOperands imageOperands;
 
-    if (uavInfo.coherence) {
+    if (uavInfo.coherence && m_moduleInfo.options.useVulkanMemoryModel) {
       imageOperands.flags |= spv::ImageOperandsNonPrivateTexelMask
                           |  spv::ImageOperandsMakeTexelAvailableMask;
       imageOperands.makeAvailable = m_module.constu32(uavInfo.coherence);
@@ -6266,7 +6279,8 @@ namespace dxvk {
     bool hasTgsm = false;
 
     SpirvMemoryOperands memoryOperands;
-    memoryOperands.flags = spv::MemoryAccessNonPrivatePointerMask;
+    if (m_moduleInfo.options.useVulkanMemoryModel)
+      memoryOperands.flags = spv::MemoryAccessNonPrivatePointerMask;
 
     for (uint32_t i = 0; i < m_gRegs.size(); i++) {
       if (!m_gRegs[i].varId)
@@ -6338,13 +6352,16 @@ namespace dxvk {
     }
 
     if (hasTgsm) {
+      uint32_t sem = spv::MemorySemanticsWorkgroupMemoryMask
+                   | spv::MemorySemanticsAcquireReleaseMask;
+      if (m_moduleInfo.options.useVulkanMemoryModel) {
+        sem |= spv::MemorySemanticsMakeAvailableMask
+            |  spv::MemorySemanticsMakeVisibleMask;
+      }
       m_module.opControlBarrier(
         m_module.constu32(spv::ScopeWorkgroup),
         m_module.constu32(spv::ScopeWorkgroup),
-        m_module.constu32(spv::MemorySemanticsWorkgroupMemoryMask
-                        | spv::MemorySemanticsAcquireReleaseMask
-                        | spv::MemorySemanticsMakeAvailableMask
-                        | spv::MemorySemanticsMakeVisibleMask));
+        m_module.constu32(sem));
     }
   }
 

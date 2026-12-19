@@ -17,7 +17,14 @@ using namespace LSFG::Core;
 
 Image::Image(const Core::Device& device, VkExtent2D extent, VkFormat format,
         VkImageUsageFlags usage, VkImageAspectFlags aspectFlags)
-        : extent(extent), format(format), aspectFlags(aspectFlags) {
+        : extent(extent),
+          format((format == VK_FORMAT_R8_UNORM &&
+                  (usage & VK_IMAGE_USAGE_STORAGE_BIT) != 0 &&
+                  !device.supportsR8StorageImage())
+                 ? VK_FORMAT_R8G8B8A8_UNORM
+                 : format),
+          aspectFlags(aspectFlags) {
+    format = this->format;
     // create image
     const VkImageCreateInfo desc{
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,

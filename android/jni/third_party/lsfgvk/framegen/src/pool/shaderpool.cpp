@@ -42,7 +42,7 @@ Core::Pipeline ShaderPool::getPipeline(
     auto shader = this->getShader(device, name, {});
 
     // create the pipeline
-    Core::Pipeline pipeline(device, shader);
+    Core::Pipeline pipeline(device, shader, name);
     pipelines[name] = pipeline;
     return pipeline;
 }

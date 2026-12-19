@@ -69,6 +69,12 @@ namespace dxvk {
 
     /// Minimum storage buffer alignment
     VkDeviceSize minSsboAlignment = 0;
+
+    /// Target SPIR-V version (0 = default 1.6; e.g. 0x00010300 for Vulkan 1.1)
+    uint32_t spirvVersion = 0;
+
+    /// Use OpCapability VulkanMemoryModel + MemoryModelVulkan (false = Logical GLSL450)
+    bool useVulkanMemoryModel = true;
   };
   
 }

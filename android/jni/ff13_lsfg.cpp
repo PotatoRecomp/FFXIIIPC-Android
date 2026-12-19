@@ -31,6 +31,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -48,10 +49,40 @@
 #include <lsfg_3_1.hpp>
 #include <lsfg_3_1p.hpp>
 
-#define LSFG_LOGI(...) __android_log_print(ANDROID_LOG_INFO, "FF13Lsfg", __VA_ARGS__)
-#define LSFG_LOGW(...) __android_log_print(ANDROID_LOG_WARN, "FF13Lsfg", __VA_ARGS__)
-
 namespace {
+
+std::mutex g_lsfg_file_log_mtx;
+
+void lsfg_log_emit(int prio, bool mirror_file, const char *fmt, ...) {
+    char buf[768];
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    __android_log_print(prio, "FF13Lsfg", "%s", buf);
+    if (!mirror_file) return;
+    const char *log_dir = std::getenv("FF13_LOG_DIR");
+    if (!log_dir || !*log_dir) return;
+    std::lock_guard<std::mutex> lk(g_lsfg_file_log_mtx);
+    std::string path = std::string(log_dir) + "/lsfg.log";
+    static bool s_lsfg_log_truncated = false;
+    FILE *f = std::fopen(path.c_str(), s_lsfg_log_truncated ? "a" : "w");
+    if (!f) return;
+    s_lsfg_log_truncated = true;
+    struct timespec ts{};
+    clock_gettime(CLOCK_REALTIME, &ts);
+    struct tm tmv{};
+    localtime_r(&ts.tv_sec, &tmv);
+    std::fprintf(f, "[%04d-%02d-%02d %02d:%02d:%02d.%03d] [lsfg%s] %s\n",
+                 tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday,
+                 tmv.tm_hour, tmv.tm_min, tmv.tm_sec, (int)(ts.tv_nsec / 1000000L),
+                 (prio == ANDROID_LOG_WARN) ? " WARN" : "", buf);
+    std::fclose(f);
+}
+
+#define LSFG_LOGI(...) lsfg_log_emit(ANDROID_LOG_INFO, true,  __VA_ARGS__)
+#define LSFG_LOGW(...) lsfg_log_emit(ANDROID_LOG_WARN, true,  __VA_ARGS__)
+#define LSFG_LOGP(...) lsfg_log_emit(ANDROID_LOG_INFO, false, __VA_ARGS__)
 
 constexpr uint32_t kSpirvMagic = 0x07230203u;
 constexpr size_t   kMaxGen     = 3;
@@ -202,6 +233,9 @@ struct ChainState {
     bool        gpuOk = false;
     std::string gpuWhy;
     uint64_t    deviceUuid = 0;
+    uint32_t    spirvVersion = 0x00010600u;
+    bool        useVmm = true;
+    bool        r8StorageOk = true;
 
     std::string failedKey;
     std::string activeKey;
@@ -529,6 +563,7 @@ bool probe_gpu_locked(VkInstance inst, VkPhysicalDevice pd, PFN_vkGetInstancePro
 
     auto getProps   = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(gipa(inst, "vkGetPhysicalDeviceProperties"));
     auto getFeats1  = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures>(gipa(inst, "vkGetPhysicalDeviceFeatures"));
+    auto getFmtProps = reinterpret_cast<PFN_vkGetPhysicalDeviceFormatProperties>(gipa(inst, "vkGetPhysicalDeviceFormatProperties"));
     auto enumExts   = reinterpret_cast<PFN_vkEnumerateDeviceExtensionProperties>(gipa(inst, "vkEnumerateDeviceExtensionProperties"));
     auto getFeats2  = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(gipa(inst, "vkGetPhysicalDeviceFeatures2"));
     if (!getFeats2) {
@@ -565,7 +600,8 @@ bool probe_gpu_locked(VkInstance inst, VkPhysicalDevice pd, PFN_vkGetInstancePro
     feats2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
 
     const uint32_t instApi = ff13_vk_select_api_version(reinterpret_cast<void *>(gipa));
-    const bool api12 = (instApi >= VK_API_VERSION_1_2) && (props.apiVersion >= VK_API_VERSION_1_2);
+    const uint32_t effApi  = (instApi > 0 && instApi < props.apiVersion) ? instApi : props.apiVersion;
+    const bool api12 = (effApi >= VK_API_VERSION_1_2);
     void **tail = &feats2.pNext;
     if (api12) {
         *tail = &vk12;
@@ -580,26 +616,59 @@ bool probe_gpu_locked(VkInstance inst, VkPhysicalDevice pd, PFN_vkGetInstancePro
         getFeats1(pd, &feats2.features);
     }
 
-    if (feats2.features.shaderStorageImageExtendedFormats != VK_TRUE) {
-        S.gpuWhy = why = "Driver lacks shaderStorageImageExtendedFormats";
-        return false;
-    }
-    bool hasTimeline = api12 ? (vk12.timelineSemaphore == VK_TRUE) : (tlExt.timelineSemaphore == VK_TRUE);
-    bool hasVmm      = api12 ? (vk12.vulkanMemoryModel == VK_TRUE) : (vmmExt.vulkanMemoryModel == VK_TRUE);
-    if (!hasTimeline || !hasVmm) {
-        S.gpuWhy = why = "Driver lacks Vulkan timelineSemaphore/vulkanMemoryModel";
+    if (feats2.features.shaderStorageImageWriteWithoutFormat != VK_TRUE) {
+        S.gpuWhy = why = "Driver lacks shaderStorageImageWriteWithoutFormat";
         return false;
     }
 
-    S.deviceUuid = (static_cast<uint64_t>(props.vendorID) << 32) | props.deviceID;
-    S.gpuOk = true;
-    LSFG_LOGI("GPU ready for LSFG: %s (Vulkan %u.%u.%u, instApi=%u.%u, uuid=0x%016llx)",
+    bool rgba8Storage = true;
+    bool rgba16fStorage = true;
+    bool r8Storage = (feats2.features.shaderStorageImageExtendedFormats == VK_TRUE);
+    if (getFmtProps) {
+        VkFormatProperties fp{};
+        getFmtProps(pd, VK_FORMAT_R8G8B8A8_UNORM, &fp);
+        rgba8Storage = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0;
+        fp = {};
+        getFmtProps(pd, VK_FORMAT_R16G16B16A16_SFLOAT, &fp);
+        rgba16fStorage = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0;
+        fp = {};
+        getFmtProps(pd, VK_FORMAT_R8_UNORM, &fp);
+        r8Storage = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0;
+    }
+    if (!rgba8Storage || !rgba16fStorage) {
+        S.gpuWhy = why = "Driver lacks RGBA8/RGBA16F storage image support";
+        return false;
+    }
+
+    bool hasTimeline = api12 ? (vk12.timelineSemaphore == VK_TRUE) : (tlExt.timelineSemaphore == VK_TRUE);
+    bool hasVmm      = api12 ? (vk12.vulkanMemoryModel == VK_TRUE) : (vmmExt.vulkanMemoryModel == VK_TRUE);
+
+    if (effApi >= VK_API_VERSION_1_3) {
+        S.spirvVersion = 0x00010600u; /* SPIR-V 1.6 */
+    } else if (effApi >= VK_API_VERSION_1_2) {
+        S.spirvVersion = 0x00010500u; /* SPIR-V 1.5 */
+    } else {
+        S.spirvVersion = 0x00010300u; /* SPIR-V 1.3 (Vulkan 1.1 compliant) */
+    }
+    /* Only emit VulkanMemoryModel when both Vulkan >= 1.2 and feature are supported;
+     * otherwise emit Logical GLSL450 SPIR-V 1.3 (works on Mali Vulkan 1.1 & drivers without VMM). */
+    S.useVmm      = hasVmm && (effApi >= VK_API_VERSION_1_2);
+    S.r8StorageOk = r8Storage;
+    S.deviceUuid  = (static_cast<uint64_t>(props.vendorID) << 32) | props.deviceID;
+    S.gpuOk       = true;
+    LSFG_LOGI("GPU ready for LSFG: %s (Vulkan %u.%u.%u, effApi=%u.%u, spv=%u.%u, vmm=%d, timeline=%d, r8Storage=%d, extFmt=%d, uuid=0x%016llx)",
               props.deviceName,
               VK_API_VERSION_MAJOR(props.apiVersion),
               VK_API_VERSION_MINOR(props.apiVersion),
               VK_API_VERSION_PATCH(props.apiVersion),
-              VK_API_VERSION_MAJOR(instApi),
-              VK_API_VERSION_MINOR(instApi),
+              VK_API_VERSION_MAJOR(effApi),
+              VK_API_VERSION_MINOR(effApi),
+              (S.spirvVersion >> 16) & 0xFFu,
+              (S.spirvVersion >> 8) & 0xFFu,
+              (int)S.useVmm,
+              (int)hasTimeline,
+              (int)S.r8StorageOk,
+              (int)(feats2.features.shaderStorageImageExtendedFormats == VK_TRUE),
               (unsigned long long)S.deviceUuid);
     return true;
 }
@@ -804,14 +873,11 @@ bool init_chain_locked(const FF13LsfgPresentArgs *args, int mult, int flow, int 
         return false;
     }
 
-    std::filesystem::path cacheDir;
+    std::filesystem::path cacheRoot;
     {
         std::lock_guard<std::mutex> lk(g_cfg_mtx);
         if (!g_cache_root.empty()) {
-            cacheDir = std::filesystem::path(g_cache_root) / dllKey;
-            std::error_code ec;
-            std::filesystem::create_directories(cacheDir, ec);
-            if (ec) cacheDir.clear();
+            cacheRoot = std::filesystem::path(g_cache_root);
         }
     }
 
@@ -983,29 +1049,43 @@ bool init_chain_locked(const FF13LsfgPresentArgs *args, int mult, int flow, int 
 
     bool extracted = false;
     size_t hits = 0, translated = 0;
-    auto shaderLoader = [&](const std::string &name) -> std::vector<uint8_t> {
-        std::filesystem::path cf;
-        if (!cacheDir.empty()) {
-            cf = cacheDir / sanitize_shader_name(name);
-            std::vector<uint8_t> cached;
-            if (read_spv_file(cf, cached)) {
-                ++hits;
-                return cached;
-            }
-        }
-        if (!extracted) {
-            Extract::extractShaders(dllPath);
-            extracted = true;
-        }
-        auto dxbc = Extract::getShader(name);
-        auto spv  = Extract::translateShader(std::move(dxbc));
-        if (spv.size() < 20) throw std::runtime_error("Empty SPIR-V for " + name);
-        write_spv_file(cf, spv);
-        ++translated;
-        return spv;
-    };
 
-    try {
+    auto tryInitBackend = [&](uint32_t spvVer, bool useVmm) {
+        std::filesystem::path cacheDir;
+        if (!cacheRoot.empty()) {
+            char tag[32];
+            std::snprintf(tag, sizeof(tag), "_spv%u%u_%s",
+                          (spvVer >> 16) & 0xFFu,
+                          (spvVer >> 8) & 0xFFu,
+                          useVmm ? "vmm" : "glsl");
+            cacheDir = cacheRoot / (dllKey + tag);
+            std::error_code ec;
+            std::filesystem::create_directories(cacheDir, ec);
+            if (ec) cacheDir.clear();
+        }
+
+        auto shaderLoader = [&](const std::string &name) -> std::vector<uint8_t> {
+            std::filesystem::path cf;
+            if (!cacheDir.empty()) {
+                cf = cacheDir / sanitize_shader_name(name);
+                std::vector<uint8_t> cached;
+                if (read_spv_file(cf, cached)) {
+                    ++hits;
+                    return cached;
+                }
+            }
+            if (!extracted) {
+                Extract::extractShaders(dllPath);
+                extracted = true;
+            }
+            auto dxbc = Extract::getShader(name);
+            auto spv  = Extract::translateShader(std::move(dxbc), spvVer, useVmm);
+            if (spv.size() < 20) throw std::runtime_error("Empty SPIR-V for " + name);
+            write_spv_file(cf, spv);
+            ++translated;
+            return spv;
+        };
+
         float flowInvScale = 100.0f / (float)std::clamp(flow, 25, 100);
         VkExtent2D ext{ lsfgW, lsfgH };
         if (perf) {
@@ -1015,12 +1095,52 @@ bool init_chain_locked(const FF13LsfgPresentArgs *args, int mult, int flow, int 
             LSFG_3_1::initialize(S.deviceUuid, false, flowInvScale, (uint64_t)genCount, shaderLoader);
             S.ctxId = LSFG_3_1::createContextFromAHB(S.inputs[0].ahb, S.inputs[1].ahb, outAhbs, ext, VK_FORMAT_R8G8B8A8_UNORM);
         }
+    };
+
+    try {
+        tryInitBackend(S.spirvVersion, S.useVmm);
         if (extracted) Extract::clearShaders();
     } catch (const std::exception &e) {
-        if (extracted) Extract::clearShaders();
-        why = std::string("LSFG init failed: ") + e.what();
-        teardown_locked();
-        return false;
+        /* If SPIR-V 1.5/1.6 + VulkanMemoryModel failed pipeline creation on a mobile driver
+         * (e.g. Mali / PanVK returning VK_ERROR_INITIALIZATION_FAILED), retry once with
+         * Vulkan 1.1-compliant SPIR-V 1.3 + Logical GLSL450 before giving up. */
+        if (S.useVmm || S.spirvVersion > 0x00010300u) {
+            LSFG_LOGW("LSFG init failed with spv=%u.%u vmm=%d (%s) — retrying with SPIR-V 1.3 GLSL450",
+                      (S.spirvVersion >> 16) & 0xFFu,
+                      (S.spirvVersion >> 8) & 0xFFu,
+                      (int)S.useVmm, e.what());
+            try {
+                if (perf) LSFG_3_1P::finalize();
+                else      LSFG_3_1::finalize();
+            } catch (...) {}
+            S.ctxId = -1;
+            hits = 0;
+            translated = 0;
+            try {
+                S.spirvVersion = 0x00010300u;
+                S.useVmm = false;
+                tryInitBackend(S.spirvVersion, S.useVmm);
+                if (extracted) Extract::clearShaders();
+            } catch (const std::exception &e2) {
+                try {
+                    if (perf) LSFG_3_1P::finalize();
+                    else      LSFG_3_1::finalize();
+                } catch (...) {}
+                if (extracted) Extract::clearShaders();
+                why = std::string("LSFG init failed: ") + e2.what();
+                teardown_locked();
+                return false;
+            }
+        } else {
+            try {
+                if (perf) LSFG_3_1P::finalize();
+                else      LSFG_3_1::finalize();
+            } catch (...) {}
+            if (extracted) Extract::clearShaders();
+            why = std::string("LSFG init failed: ") + e.what();
+            teardown_locked();
+            return false;
+        }
     }
 
     S.active        = true;
@@ -1036,8 +1156,13 @@ bool init_chain_locked(const FF13LsfgPresentArgs *args, int mult, int flow, int 
     S.frameNo       = 0;
     S.slotCursor    = 0;
     start_worker_locked();
-    LSFG_LOGI("LSFG %s active [async-worker] (lsfg=%ux%u, native=%ux%u%s -> swap=%ux%u, %dx, flow=%d%%, spv_cache_hits=%zu, translated=%zu)",
-              perf ? "3.1P" : "3.1", lsfgW, lsfgH, natW, natH,
+    LSFG_LOGI("LSFG %s active [async-worker, spv=%u.%u %s r8Storage=%d] (lsfg=%ux%u, native=%ux%u%s -> swap=%ux%u, %dx, flow=%d%%, spv_cache_hits=%zu, translated=%zu)",
+              perf ? "3.1P" : "3.1",
+              (S.spirvVersion >> 16) & 0xFFu,
+              (S.spirvVersion >> 8) & 0xFFu,
+              S.useVmm ? "VMM" : "GLSL450",
+              (int)S.r8StorageOk,
+              lsfgW, lsfgH, natW, natH,
               wantNativeCopy ? " [crisp-native-copy]" : "",
               args->width, args->height, mult, flow, hits, translated);
     set_status(std::string("Active (") + std::to_string(mult) + "x " + (perf ? "3.1P" : "3.1") + ")");
@@ -1844,7 +1969,7 @@ int ff13_lsfg_present(const FF13LsfgPresentArgs *args) {
 
     if (S.perfSamples >= 120) {
         double n = (double)S.perfSamples;
-        LSFG_LOGI("async perf (120f): wait_worker=%.2fms dxvk_present=%.2fms | worker_fence=%.2fms lsfg_gpu=%.2fms | pace=%.1fms mode=%s out=%.1ffps",
+        LSFG_LOGP("async perf (120f): wait_worker=%.2fms dxvk_present=%.2fms | worker_fence=%.2fms lsfg_gpu=%.2fms | pace=%.1fms mode=%s out=%.1ffps",
                   S.perfWaitWorkerSumMs / n,
                   S.perfPresentSumMs / n,
                   S.perfWorkerFenceSumMs / n,

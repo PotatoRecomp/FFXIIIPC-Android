@@ -11,7 +11,8 @@
 
 using namespace LSFG::Core;
 
-Pipeline::Pipeline(const Core::Device& device, const ShaderModule& shader) {
+Pipeline::Pipeline(const Core::Device& device, const ShaderModule& shader,
+                   const std::string& debugName) {
     // create pipeline layout
     VkDescriptorSetLayout shaderLayout = shader.getLayout();
     const VkPipelineLayoutCreateInfo layoutDesc{
@@ -22,7 +23,9 @@ Pipeline::Pipeline(const Core::Device& device, const ShaderModule& shader) {
     VkPipelineLayout layoutHandle{};
     auto res = vkCreatePipelineLayout(device.handle(), &layoutDesc, nullptr, &layoutHandle);
     if (res != VK_SUCCESS || !layoutHandle)
-        throw LSFG::vulkan_error(res, "Failed to create pipeline layout");
+        throw LSFG::vulkan_error(res, debugName.empty()
+            ? "Failed to create pipeline layout"
+            : ("Failed to create pipeline layout [" + debugName + "]"));
 
     // create pipeline
     const VkPipelineShaderStageCreateInfo shaderStageInfo{
@@ -40,7 +43,9 @@ Pipeline::Pipeline(const Core::Device& device, const ShaderModule& shader) {
     res = vkCreateComputePipelines(device.handle(),
         VK_NULL_HANDLE, 1, &pipelineDesc, nullptr, &pipelineHandle);
     if (res != VK_SUCCESS || !pipelineHandle)
-        throw LSFG::vulkan_error(res, "Failed to create compute pipeline");
+        throw LSFG::vulkan_error(res, debugName.empty()
+            ? "Failed to create compute pipeline"
+            : ("Failed to create compute pipeline [" + debugName + "]"));
 
     // store layout and pipeline in shared ptr
     this->layout = std::shared_ptr<VkPipelineLayout>(

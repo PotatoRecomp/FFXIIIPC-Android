@@ -20,11 +20,15 @@ struct BindingOffsets {
   uint32_t setOffset{};
 };
 
-std::vector<uint8_t> Extract::translateShader(std::vector<uint8_t> bytecode) {
+std::vector<uint8_t> Extract::translateShader(std::vector<uint8_t> bytecode,
+                                              uint32_t spirvVersion,
+                                              bool useVulkanMemoryModel) {
     // compile the shader
     dxvk::DxbcReader reader(reinterpret_cast<const char*>(bytecode.data()), bytecode.size());
     dxvk::DxbcModule module(reader);
-    const dxvk::DxbcModuleInfo info{};
+    dxvk::DxbcModuleInfo info{};
+    info.options.spirvVersion = spirvVersion;
+    info.options.useVulkanMemoryModel = useVulkanMemoryModel;
     auto code = module.compile(info, "CS");
 
     // find all bindings

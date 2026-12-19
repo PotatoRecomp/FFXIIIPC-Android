@@ -187,12 +187,7 @@ Device::Device(const Instance& instance, uint64_t deviceUUID) {
     // timeline semaphores at all, framegen still can't run.
     const bool hasTimelineSemExt = hasExtension(availableExtensions,
         VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME);
-    if (!api12) {
-        if (!hasTimelineSemExt) {
-            throw LSFG::vulkan_error(VK_ERROR_EXTENSION_NOT_PRESENT,
-                "VK_KHR_timeline_semaphore not available on this device "
-                "(apiVersion < 1.2 and the extension is absent)");
-        }
+    if (!api12 && hasTimelineSemExt) {
         enabledExtensions.push_back(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME);
     }
     // vulkanMemoryModel: core-promoted in 1.2 but optional. On 1.1 it lives in
@@ -244,7 +239,11 @@ Device::Device(const Instance& instance, uint64_t deviceUUID) {
     VkPhysicalDeviceVulkan13Features vk13Probe{
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
     };
-    void* probeNext = &fp16Probe;
+    void* probeNext = nullptr;
+    if (api12 || hasFloat16ExtName) {
+        fp16Probe.pNext = probeNext;
+        probeNext = &fp16Probe;
+    }
     if (hasRobustness2Ext) {
         rob2Probe.pNext = probeNext;
         probeNext = &rob2Probe;
@@ -267,8 +266,13 @@ Device::Device(const Instance& instance, uint64_t deviceUUID) {
     if (hasRobustness2) {
         enabledExtensions.push_back(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
     }
-    const bool hasFloat16 = fp16Probe.shaderFloat16 == VK_TRUE;
+    const bool hasFloat16 = (api12 || hasFloat16ExtName) && (fp16Probe.shaderFloat16 == VK_TRUE);
     const VkPhysicalDeviceFeatures& probedCore = featsProbe.features;
+
+    VkFormatProperties r8FmtProps{};
+    vkGetPhysicalDeviceFormatProperties(*physicalDevice, VK_FORMAT_R8_UNORM, &r8FmtProps);
+    const bool hasR8Storage =
+        (r8FmtProps.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0;
     // Promoted-core probe results. On api<1.2 these stay false and we fall
     // through to the extension-based path below (which has its own probes).
     const bool hasVulkanMemoryModelCore = api12 && vk12Probe.vulkanMemoryModel == VK_TRUE;
@@ -303,11 +307,12 @@ Device::Device(const Instance& instance, uint64_t deviceUUID) {
     LSFG_FRAMEGEN_LOGI(
         "Device features probe: storageImageExtendedFormats=%d, "
         "storageImageReadWithoutFormat=%d, storageImageWriteWithoutFormat=%d, "
-        "shaderInt16=%d, shaderFloat16=%d, robustness2=%d, "
+        "r8Storage=%d, shaderInt16=%d, shaderFloat16=%d, robustness2=%d, "
         "vulkanMemoryModel(core)=%d, timelineSemaphore(core)=%d, sync2(core)=%d",
         (int)probedCore.shaderStorageImageExtendedFormats,
         (int)probedCore.shaderStorageImageReadWithoutFormat,
         (int)probedCore.shaderStorageImageWriteWithoutFormat,
+        (int)hasR8Storage,
         (int)probedCore.shaderInt16,
         (int)hasFloat16,
         (int)hasRobustness2,
@@ -420,15 +425,18 @@ Device::Device(const Instance& instance, uint64_t deviceUUID) {
             next = &sync2Feat;
         }
 
-        // Timeline semaphores: core in 1.2. On 1.1 it's an extension we've
-        // already added to enabledExtensions. Either way it's safe to chain
-        // this struct — the sType is the same as the core 1.2 alias.
-        timelineSemFeat = VkPhysicalDeviceTimelineSemaphoreFeaturesKHR{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES_KHR,
-            .pNext = next,
-            .timelineSemaphore = VK_TRUE,
-        };
-        next = &timelineSemFeat;
+        // Timeline semaphores are optional on Android AHB (Context only uses
+        // binary semaphores + fences when inSem == -1). Only chain the feature
+        // struct when actually supported so Vulkan 1.1 stock drivers work.
+        const bool timelineOk = api12 ? hasTimelineSemCore : hasTimelineSemExt;
+        if (timelineOk) {
+            timelineSemFeat = VkPhysicalDeviceTimelineSemaphoreFeaturesKHR{
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES_KHR,
+                .pNext = next,
+                .timelineSemaphore = VK_TRUE,
+            };
+            next = &timelineSemFeat;
+        }
 
         // vulkanMemoryModel: core in 1.2 (optional even there). On 1.1 it
         // requires VK_KHR_vulkan_memory_model. Required only by the DXBC path
@@ -540,6 +548,7 @@ Device::Device(const Instance& instance, uint64_t deviceUUID) {
     this->computeFamilyIdx = *computeFamilyIdx;
     this->physicalDevice = *physicalDevice;
     this->nullDescriptorSupported = hasRobustness2;
+    this->r8StorageSupported = hasR8Storage;
     this->device = std::shared_ptr<VkDevice>(
         new VkDevice(deviceHandle),
         [](VkDevice* device) {

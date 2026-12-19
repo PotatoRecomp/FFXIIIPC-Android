@@ -7,6 +7,7 @@
 #include <vulkan/vulkan_core.h>
 
 #include <memory>
+#include <string>
 
 namespace LSFG::Core {
 
@@ -24,10 +25,12 @@ namespace LSFG::Core {
         ///
         /// @param device Vulkan device
         /// @param shader Shader module to use for the pipeline.
+        /// @param debugName Optional shader name for error diagnostics.
         ///
         /// @throws LSFG::vulkan_error if object creation fails.
         ///
-        Pipeline(const Core::Device& device, const ShaderModule& shader);
+        Pipeline(const Core::Device& device, const ShaderModule& shader,
+                 const std::string& debugName = "");
 
         ///
         /// Bind the pipeline to a command buffer.

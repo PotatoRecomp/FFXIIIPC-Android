@@ -38,6 +38,8 @@ namespace LSFG::Core {
         [[nodiscard]] VkQueue getComputeQueue() const { return this->computeQueue; }
         /// Whether the device supports null image descriptors.
         [[nodiscard]] bool supportsNullDescriptor() const { return this->nullDescriptorSupported; }
+        /// Whether VK_FORMAT_R8_UNORM supports VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT.
+        [[nodiscard]] bool supportsR8StorageImage() const { return this->r8StorageSupported; }
         /// Valid sampled image used for optional bindings when nullDescriptor is absent.
         [[nodiscard]] const Image& getFallbackDescriptorImage() const;
 
@@ -55,6 +57,7 @@ namespace LSFG::Core {
 
         VkQueue computeQueue{};
         bool nullDescriptorSupported{false};
+        bool r8StorageSupported{true};
         std::shared_ptr<Image> fallbackDescriptorImage;
     };
 
