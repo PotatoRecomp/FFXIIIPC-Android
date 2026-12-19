@@ -105,6 +105,8 @@ struct D3d9StateCache {
     DWORD                        rs_val[256];
     uint8_t                      ss_valid[21][16];
     DWORD                        ss_val[21][16];
+    uint8_t                      ss_lod_applied[16];
+    int                          last_applied_lod;
     uint8_t                      tex_valid[21];
     IDirect3DBaseTexture9       *tex_ptr[21];
     uint8_t                      rt_valid[4];
@@ -935,13 +937,14 @@ static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uin
             static int s_prewarm_ms = -1;
             if (s_prewarm_ms < 0) {
                 const char *e = getenv("FF13_SHADER_PREWARM_MS");
-                s_prewarm_ms = (e && e[0]) ? atoi(e) : 2000;
+                s_prewarm_ms = (e && e[0]) ? atoi(e) : 400;
                 if (s_prewarm_ms < 0) s_prewarm_ms = 0;
                 if (s_prewarm_ms > 10000) s_prewarm_ms = 10000;
             }
+            uint64_t now_prewarm_us = d3d_now_us();
             if (s_prewarm_ms > 0 && ff13_dxvk_has_gpl() == 0 &&
-                (s_last_prewarm_us == 0u || present_us - s_last_prewarm_us >= 10000000ULL)) {
-                s_last_prewarm_us = present_us;
+                (s_last_prewarm_us == 0u || now_prewarm_us - s_last_prewarm_us >= 10000000ULL)) {
+                s_last_prewarm_us = now_prewarm_us;
                 ff13_dxvk_wait_shader_prewarm((uint32_t)s_prewarm_ms);
             }
         }
@@ -1490,12 +1493,18 @@ void B_IDirect3DDevice9_SetSamplerState(CPU *c) {
     if (tf > 0) {
         if (type == D3DSAMP_MAXANISOTROPY) {
             value = 1u;
-        } else if (type == D3DSAMP_MAGFILTER || type == D3DSAMP_MINFILTER) {
+        } else if (type == D3DSAMP_MAGFILTER) {
             if (value == D3DTEXF_ANISOTROPIC) value = D3DTEXF_LINEAR;
-        } else if (type == D3DSAMP_MIPFILTER) {
+        } else if (type == D3DSAMP_MINFILTER) {
             if (tf >= 2) {
-                value = D3DTEXF_NONE;
-            } else if (value > D3DTEXF_POINT) {
+                value = D3DTEXF_POINT;
+            } else if (value == D3DTEXF_ANISOTROPIC) {
+                value = D3DTEXF_LINEAR;
+            }
+        } else if (type == D3DSAMP_MIPFILTER) {
+            /* Keep D3DTEXF_POINT (never D3DTEXF_NONE!) so mipmapping stays active and
+             * low-res / MIPMAPLODBIAS actually sample smaller mips instead of forcing Mip 0. */
+            if (value > D3DTEXF_POINT) {
                 value = D3DTEXF_POINT;
             }
         }
@@ -1542,6 +1551,32 @@ void B_IDirect3DDevice9_SetTexture(CPU *c) {
     if (SUCCEEDED(hr) && s_idx >= 0) {
         g_d3d_cache.tex_valid[s_idx] = 1u;
         g_d3d_cache.tex_ptr[s_idx]   = tex;
+        /* Ensure D3DSAMP_MIPMAPLODBIAS is applied on active 3D stages even when Crystal Tools
+         * never calls SetSamplerState(stage, D3DSAMP_MIPMAPLODBIAS) explicitly. */
+        if (tex && stage < 16u) {
+            int lod = g_rt_gfx.mip_lod_bias;
+            if (lod != g_d3d_cache.last_applied_lod) {
+                memset(g_d3d_cache.ss_lod_applied, 0, sizeof(g_d3d_cache.ss_lod_applied));
+                g_d3d_cache.last_applied_lod = lod;
+            }
+            if (!g_d3d_cache.ss_lod_applied[stage]) {
+                g_d3d_cache.ss_lod_applied[stage] = 1u;
+                float bias = (float)lod;
+                DWORD bits = 0u;
+                memcpy(&bits, &bias, sizeof(bits));
+                if ((lod > 0) ||
+                    (g_d3d_cache.ss_valid[stage][D3DSAMP_MIPMAPLODBIAS] &&
+                     g_d3d_cache.ss_val[stage][D3DSAMP_MIPMAPLODBIAS] != bits)) {
+                    if (!g_d3d_cache.ss_valid[stage][D3DSAMP_MIPMAPLODBIAS] ||
+                        g_d3d_cache.ss_val[stage][D3DSAMP_MIPMAPLODBIAS] != bits) {
+                        if (SUCCEEDED(dev->SetSamplerState(stage, D3DSAMP_MIPMAPLODBIAS, bits))) {
+                            g_d3d_cache.ss_valid[stage][D3DSAMP_MIPMAPLODBIAS] = 1u;
+                            g_d3d_cache.ss_val[stage][D3DSAMP_MIPMAPLODBIAS]   = bits;
+                        }
+                    }
+                }
+            }
+        }
     }
     RET((uint32_t)hr, 3);
 }
