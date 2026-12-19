@@ -93,6 +93,7 @@ set(FF13_RUNTIME_SOURCES
     runtime/graphics/d3d9_bridge.cpp
     runtime/graphics/d3d9_bridge_gen.cpp
     runtime/graphics/d3dx9.cpp
+    runtime/graphics/ff13_shader_scanner.cpp
     runtime/input/dinput8.c
 )
 

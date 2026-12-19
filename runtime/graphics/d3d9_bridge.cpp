@@ -80,6 +80,7 @@ static int      g_perf_stats_on   = 0;
 #ifdef __ANDROID__
 extern "C" void ff13_dxvk_get_shader_compile_status(uint32_t *pending, uint32_t *compiled);
 extern "C" void ff13_dxvk_wait_shader_prewarm(uint32_t max_ms);
+extern "C" int  ff13_dxvk_has_gpl(void);
 #endif
 
 static uint32_t g_frame_draws     = 0;
@@ -758,25 +759,34 @@ static void enforce_fps_cap(void) {
 
 static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uint64_t present_us) {
 #ifdef __ANDROID__
-    /* Upfront zone-load shader pre-warming (one-shot after shader creation burst completes):
-     * Never stall T1 while FF13 is still registering shaders across loading frames. Once a
-     * zone burst (>= 32 shaders) goes quiet for a frame, wait at most once (default 2000 ms,
-     * override via FF13_SHADER_PREWARM_MS, 0 disables) so LITTLE-core workers finish draining. */
+    /* Upfront zone-load shader pre-warming (non-GPL Hybrid Fallback only):
+     * Wait for 6 consecutive quiet frames + 10s cooldown so asynchronous archive streaming
+     * during zone load never triggers back-to-back 2s stalls on the main thread. When
+     * Vulkan GPL fast-linking is active, skip blocking Present() altogether. */
     static uint32_t s_burst_accum = 0;
+    static uint32_t s_quiet_frames = 0;
+    static uint64_t s_last_prewarm_us = 0;
     uint32_t newly_created = g_shaders_created_burst.exchange(0u, std::memory_order_relaxed);
     if (newly_created > 0u) {
         s_burst_accum += newly_created;
+        s_quiet_frames = 0u;
     } else if (s_burst_accum >= 32u) {
-        s_burst_accum = 0u;
-        static int s_prewarm_ms = -1;
-        if (s_prewarm_ms < 0) {
-            const char *e = getenv("FF13_SHADER_PREWARM_MS");
-            s_prewarm_ms = (e && e[0]) ? atoi(e) : 2000;
-            if (s_prewarm_ms < 0) s_prewarm_ms = 0;
-            if (s_prewarm_ms > 10000) s_prewarm_ms = 10000;
-        }
-        if (s_prewarm_ms > 0) {
-            ff13_dxvk_wait_shader_prewarm((uint32_t)s_prewarm_ms);
+        s_quiet_frames++;
+        if (s_quiet_frames >= 6u) {
+            s_burst_accum = 0u;
+            s_quiet_frames = 0u;
+            static int s_prewarm_ms = -1;
+            if (s_prewarm_ms < 0) {
+                const char *e = getenv("FF13_SHADER_PREWARM_MS");
+                s_prewarm_ms = (e && e[0]) ? atoi(e) : 2000;
+                if (s_prewarm_ms < 0) s_prewarm_ms = 0;
+                if (s_prewarm_ms > 10000) s_prewarm_ms = 10000;
+            }
+            if (s_prewarm_ms > 0 && ff13_dxvk_has_gpl() == 0 &&
+                (s_last_prewarm_us == 0u || present_us - s_last_prewarm_us >= 10000000ULL)) {
+                s_last_prewarm_us = present_us;
+                ff13_dxvk_wait_shader_prewarm((uint32_t)s_prewarm_ms);
+            }
         }
     }
 #endif
