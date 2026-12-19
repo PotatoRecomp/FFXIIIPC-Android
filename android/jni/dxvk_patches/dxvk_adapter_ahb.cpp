@@ -12,8 +12,9 @@
 namespace dxvk {
 
 #ifdef __ANDROID__
-  bool g_dxvkHasLoadStoreOpNone = false;
-  bool g_dxvkIsProprietaryMali  = false;
+  bool g_dxvkHasLoadStoreOpNone    = false;
+  bool g_dxvkIsProprietaryMali     = false;
+  bool g_dxvkHasShaderClipDistance = true;
 #endif
   bool g_dxvkHasGpl             = false;
   bool g_dxvkHasGplFastLink     = false;
@@ -363,6 +364,28 @@ namespace dxvk {
       enabledFeatures.extRobustness2.robustImageAccess2  = VK_FALSE;
       enabledFeatures.extRobustness2.nullDescriptor      = VK_FALSE;
       Logger::info("Mali Stock Vulkan quirk: disabled VK_EXT_robustness2 & VK_EXT_extended_dynamic_state");
+    }
+
+    // Do not enable VK_EXT_transform_feedback if the transformFeedback feature is unsupported/disabled.
+    if (!enabledFeatures.extTransformFeedback.transformFeedback) {
+      devExtensions.extTransformFeedback.setMode(DxvkExtMode::Disabled);
+    }
+
+    // ARM Mali-G57 (Unisoc T6xx / MediaTek Helio G99 / Dimensity G57) reports shaderClipDistance=0.
+    // Upstream DXVK 1.9.2b unconditionally emits OpCapability ClipDistance + BuiltIn ClipDistance
+    // in every vertex shader (VUID-VkShaderModuleCreateInfo-pCode-08740), causing a deterministic
+    // SIGSEGV (NULL+0x50) inside libGLES_mali.so!cmpbe_v2_compile_multiple_shaders on Frame #2.
+    const char* envNoClip = std::getenv("FF13_FORCE_NO_CLIP_DISTANCE");
+    const bool forceNoClip = (envNoClip && envNoClip[0] == '1');
+    const bool hwClipDist  = (m_deviceFeatures.core.features.shaderClipDistance == VK_TRUE);
+    g_dxvkHasShaderClipDistance = hwClipDist && !forceNoClip;
+    if (!g_dxvkHasShaderClipDistance) {
+      enabledFeatures.core.features.shaderClipDistance = VK_FALSE;
+      Logger::info(str::format("DXSO ClipDistance: DISABLED (hw=", hwClipDist ? 1 : 0,
+        " force=", forceNoClip ? 1 : 0, ") — omitting OpCapability/BuiltInClipDistance"));
+      __android_log_print(ANDROID_LOG_INFO, "FF13Vk",
+        "DXSO ClipDistance DISABLED (hw=%d force=%d) — safe for Mali-G57",
+        hwClipDist ? 1 : 0, forceNoClip ? 1 : 0);
     }
 #endif
 

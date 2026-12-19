@@ -81,8 +81,10 @@ target_link_libraries(ff13_gpu_lsfg PRIVATE adrenotools lsfg-vk-framegen aurora_
 #   - wsi_presenter_sdl2_custom.cpp: create VkSurfaceKHR directly via DXVK's active vki
 get_target_property(DXVK_D3D9_SRCS dxvk_d3d9 SOURCES)
 list(REMOVE_ITEM DXVK_D3D9_SRCS
+    "src/d3d9/d3d9_fixed_function.cpp"
     "src/d3d9/d3d9_format.cpp"
     "src/d3d9/d3d9_options.cpp"
+    "src/dxso/dxso_compiler.cpp"
     "src/dxvk/dxvk_device.cpp"
     "src/dxvk/dxvk_adapter.cpp"
     "src/dxvk/dxvk_format.cpp"
@@ -98,8 +100,10 @@ list(REMOVE_ITEM DXVK_D3D9_SRCS
     "src/wsi/sdl2/wsi_presenter_sdl2.cpp"
 )
 list(APPEND DXVK_D3D9_SRCS
+    "${FF13_ROOT}/android/jni/dxvk_patches/d3d9_fixed_function_mali.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/d3d9_format_etc2.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/d3d9_options_custom.cpp"
+    "${FF13_ROOT}/android/jni/dxvk_patches/dxso_compiler_mali.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_device_cached.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_adapter_ahb.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_format_etc2.cpp"

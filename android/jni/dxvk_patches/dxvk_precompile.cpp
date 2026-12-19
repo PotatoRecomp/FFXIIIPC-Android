@@ -57,6 +57,12 @@ extern "C" void            ff13_dxvk_flush_pipeline_cache(void);
 extern "C" void            ff13_dxvk_force_flush_pipeline_cache(void);
 extern "C" void            ff13_dxvk_get_shader_compile_status(uint32_t *pending, uint32_t *compiled);
 
+#ifdef __ANDROID__
+namespace dxvk {
+  extern bool g_dxvkHasShaderClipDistance;
+}
+#endif
+
 typedef void (*FF13PrecompileProgressFn)(
     uint32_t    stage,       /* 0=probing, 1=scanning, 2=compiling, 3=saving, 4=done */
     uint32_t    current,
@@ -233,14 +239,19 @@ bool compileStandaloneGplShader(
       vsCb.access = VK_ACCESS_UNIFORM_READ_BIT;
       slotMap.defineSlot(VK_SHADER_STAGE_VERTEX_BIT, vsCb);
 
-      dxvk::DxvkResourceSlot vsClip{};
-      vsClip.slot   = dxvk::computeResourceSlotId(dxvk::DxsoProgramType::VertexShader,
-                                                  dxvk::DxsoBindingType::ConstantBuffer,
-                                                  dxvk::DxsoConstantBuffers::VSClipPlanes);
-      vsClip.type   = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-      vsClip.view   = VK_IMAGE_VIEW_TYPE_MAX_ENUM;
-      vsClip.access = VK_ACCESS_UNIFORM_READ_BIT;
-      slotMap.defineSlot(VK_SHADER_STAGE_VERTEX_BIT, vsClip);
+#ifdef __ANDROID__
+      if (dxvk::g_dxvkHasShaderClipDistance)
+#endif
+      {
+        dxvk::DxvkResourceSlot vsClip{};
+        vsClip.slot   = dxvk::computeResourceSlotId(dxvk::DxsoProgramType::VertexShader,
+                                                    dxvk::DxsoBindingType::ConstantBuffer,
+                                                    dxvk::DxsoConstantBuffers::VSClipPlanes);
+        vsClip.type   = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        vsClip.view   = VK_IMAGE_VIEW_TYPE_MAX_ENUM;
+        vsClip.access = VK_ACCESS_UNIFORM_READ_BIT;
+        slotMap.defineSlot(VK_SHADER_STAGE_VERTEX_BIT, vsClip);
+      }
     }
 
     shader->defineResourceSlots(slotMap);
