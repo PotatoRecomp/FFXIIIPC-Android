@@ -391,6 +391,14 @@ namespace dxvk {
         { VK_COMPONENT_SWIZZLE_G,   VK_COMPONENT_SWIZZLE_R,
           VK_COMPONENT_SWIZZLE_ONE, VK_COMPONENT_SWIZZLE_ONE }};
 
+      // Mobile 32-bit packed HDR float RT (50% bandwidth vs 64-bit A16B16G16R16F).
+      case static_cast<D3D9Format>(MAKEFOURCC('R', '1', '1', 'F')): return {
+        VK_FORMAT_B10G11R11_UFLOAT_PACK32,
+        VK_FORMAT_UNDEFINED,
+        VK_IMAGE_ASPECT_COLOR_BIT,
+        { VK_COMPONENT_SWIZZLE_R,   VK_COMPONENT_SWIZZLE_G,
+          VK_COMPONENT_SWIZZLE_B,   VK_COMPONENT_SWIZZLE_ONE }};
+
       case D3D9Format::INST: return {}; // Driver hack, handled elsewhere
 
       case D3D9Format::DF24: return {

@@ -67,6 +67,7 @@ static void ensure_dik_map_init(void) {
 #ifdef __ANDROID__
 extern const char *ff13_gpu_driver_get_name(void);
 extern void  ff13_lsfg_set_config(int multiplier, int flow_scale, int perf_mode, const char *dll_path);
+extern void  ff13_lsfg_set_max_height(int max_height);
 extern void  ff13_lsfg_set_bypass_fmv(int enabled);
 extern int   ff13_lsfg_validate_dll(const char *dll_path, char *err_buf, size_t err_sz);
 extern void  ff13_lsfg_get_status(char *buf, size_t buf_sz);
@@ -187,6 +188,12 @@ Java_com_shiinobu_ff13_FF13Activity_nativeSetLsfgBypassFmv(JNIEnv *env, jclass c
 }
 
 JNIEXPORT void JNICALL
+Java_com_shiinobu_ff13_FF13Activity_nativeSetLsfgMaxHeight(JNIEnv *env, jclass cls, jint max_height) {
+    (void)env; (void)cls;
+    ff13_lsfg_set_max_height((int)max_height);
+}
+
+JNIEXPORT void JNICALL
 Java_com_shiinobu_ff13_FF13Activity_nativeSetFsrConfig(JNIEnv *env, jclass cls, jint mode, jint sharpness_pct) {
     (void)env; (void)cls;
     ff13_fsr_set_config((int)mode, (int)sharpness_pct);
@@ -244,12 +251,12 @@ Java_com_shiinobu_ff13_FF13Activity_nativeGetShaderCompilePending(JNIEnv *env, j
 JNIEXPORT void JNICALL
 Java_com_shiinobu_ff13_FF13Activity_nativeSetGfxOpts(
         JNIEnv *env, jclass cls,
-        jboolean shadows, jboolean bloom, jboolean dof, jboolean blur,
+        jint shadows, jboolean bloom, jboolean dof, jboolean blur,
         jboolean vol_light, jboolean postfx, jint lighting_mode,
         jboolean particles, jboolean fog, jint tex_filter, jint mip_lod_bias) {
     (void)env; (void)cls;
     rt_gfx_set_opts(
-        shadows ? 1 : 0, bloom ? 1 : 0, dof ? 1 : 0, blur ? 1 : 0,
+        (int)shadows, bloom ? 1 : 0, dof ? 1 : 0, blur ? 1 : 0,
         vol_light ? 1 : 0, postfx ? 1 : 0, (int)lighting_mode,
         particles ? 1 : 0, fog ? 1 : 0, (int)tex_filter, (int)mip_lod_bias);
 }

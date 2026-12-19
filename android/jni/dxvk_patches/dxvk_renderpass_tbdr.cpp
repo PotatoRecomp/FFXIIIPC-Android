@@ -1,11 +1,15 @@
-/* Out-of-tree patched DxvkRenderPass for ff13-recomp Android ARM64 TBDR GPUs (M7.1).
+/* Out-of-tree patched DxvkRenderPass for ff13-recomp Android ARM64 TBDR GPUs (M7.1 + M7.11).
  *
- * Optimizes Vulkan render pass attachment load/store operations for tile-based GPUs
- * (Adreno GMEM / Mali TBDR) without modifying read-only refs/Skyrim_Android:
+ * Optimizes Vulkan render pass attachment load/store operations and subpass barriers
+ * for tile-based GPUs (Adreno GMEM / Mali TBDR) without modifying read-only refs/Skyrim_Android:
  *   1. Uses VK_ATTACHMENT_STORE_OP_NONE on read-only depth/stencil passes when
  *      VK_EXT_load_store_op_none / VK_KHR_load_store_op_none is supported (Turnip).
- *   2. Uses DONT_CARE for stencil load/store when the depth format has no stencil aspect.
- *   3. Fixes upstream DXVK 1.9.2b loadAspects overwrite bug (|= instead of =).
+ *   2. Uses DONT_CARE for stencil load/store when the depth format has no stencil aspect,
+ *      and converts stale stencil LOAD -> DONT_CARE when depth is cleared on the same pass
+ *      (eliminates Adreno/Mali GMEM unresolve on D24S8 shadow/main passes).
+ *   3. Omits unnecessary 0->0 color-feedback self-dependencies and narrows outgoing
+ *      subpass barriers on depth-only passes (shadow maps).
+ *   4. Fixes upstream DXVK 1.9.2b loadAspects overwrite bug (|= instead of =).
  *
  * Toggleable via FF13_DXVK_TBDR=0/1 (default 1).
  */
@@ -122,9 +126,11 @@ namespace dxvk {
 
     VkAttachmentReference                                  depthRef;
     std::array<VkAttachmentReference, MaxNumRenderTargets> colorRef;
+    uint32_t                                               colorCount = 0;
 
     for (uint32_t i = 0; i < MaxNumRenderTargets; i++) {
       if (m_format.color[i].format != VK_FORMAT_UNDEFINED) {
+        colorCount++;
         VkAttachmentDescription desc;
         desc.flags            = 0;
         desc.format           = m_format.color[i].format;
@@ -152,6 +158,17 @@ namespace dxvk {
       const bool readOnlyDepth =
         (m_format.depth.layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
 
+      VkAttachmentLoadOp effStencilLoad = ops.depthOps.loadOpS;
+      if (tbdr) {
+        if (!hasStencil) {
+          effStencilLoad = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        } else if (ops.depthOps.loadOpD == VK_ATTACHMENT_LOAD_OP_CLEAR &&
+                   effStencilLoad == VK_ATTACHMENT_LOAD_OP_LOAD) {
+          // Depth cleared without clearing stencil on D24S8: avoid GMEM unresolve of stale stencil.
+          effStencilLoad = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        }
+      }
+
       VkAttachmentDescription desc;
       desc.flags          = 0;
       desc.format         = m_format.depth.format;
@@ -160,15 +177,17 @@ namespace dxvk {
       desc.storeOp        = (canStoreNone && readOnlyDepth)
                               ? kStoreOpNone
                               : VK_ATTACHMENT_STORE_OP_STORE;
-      desc.stencilLoadOp  = (tbdr && !hasStencil)
-                              ? VK_ATTACHMENT_LOAD_OP_DONT_CARE
-                              : ops.depthOps.loadOpS;
+      desc.stencilLoadOp  = effStencilLoad;
       desc.stencilStoreOp = (tbdr && !hasStencil)
                               ? VK_ATTACHMENT_STORE_OP_DONT_CARE
                               : ((canStoreNone && readOnlyDepth)
                                   ? kStoreOpNone
                                   : VK_ATTACHMENT_STORE_OP_STORE);
-      desc.initialLayout  = ops.depthOps.loadLayout;
+      desc.initialLayout  = (tbdr &&
+                             ops.depthOps.loadOpD == VK_ATTACHMENT_LOAD_OP_CLEAR &&
+                             effStencilLoad != VK_ATTACHMENT_LOAD_OP_LOAD)
+                              ? VK_IMAGE_LAYOUT_UNDEFINED
+                              : ops.depthOps.loadLayout;
       desc.finalLayout    = ops.depthOps.storeLayout;
 
       if (canStoreNone && readOnlyDepth) {
@@ -253,10 +272,11 @@ namespace dxvk {
         0, renderAccess };
     }
 
-    if (ops.barrier.srcStages & (
+    if ((!tbdr || colorCount > 0) &&
+        (ops.barrier.srcStages & (
           VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
           VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT |
-          VK_PIPELINE_STAGE_ALL_COMMANDS_BIT)) {
+          VK_PIPELINE_STAGE_ALL_COMMANDS_BIT))) {
       subpassDeps[subpassDepCount++] = { 0, 0,
         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
@@ -266,10 +286,23 @@ namespace dxvk {
     }
 
     if (ops.barrier.srcStages && ops.barrier.dstStages) {
+      VkPipelineStageFlags srcStages = ops.barrier.srcStages;
+      VkPipelineStageFlags dstStages = ops.barrier.dstStages;
+      if (tbdr && colorCount == 0 && m_format.depth.format != VK_FORMAT_UNDEFINED) {
+        // Depth-only pass (shadow map): narrow outgoing stages so TBDR avoids full-pipeline stalls.
+        srcStages = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
+                  | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        if (dstStages == VK_PIPELINE_STAGE_ALL_COMMANDS_BIT) {
+          dstStages = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                    | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
+                    | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT
+                    | VK_PIPELINE_STAGE_TRANSFER_BIT;
+        }
+      }
       subpassDeps[subpassDepCount++] = {
         0, VK_SUBPASS_EXTERNAL,
-        ops.barrier.srcStages,
-        ops.barrier.dstStages,
+        srcStages,
+        dstStages,
         ops.barrier.srcAccess,
         ops.barrier.dstAccess, 0 };
     }

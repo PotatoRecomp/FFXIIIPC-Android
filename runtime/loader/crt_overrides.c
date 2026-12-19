@@ -190,12 +190,32 @@ void f_4586C0(CPU *c) {
     RET(out_va, 2);
 }
 
-/* ---- Verified MSVC 9.0 static CRT qsort (0x01011D90) with native fast-path for 0x00EC4440 ---- */
+/* ---- Verified MSVC 9.0 static CRT qsort (0x01011D90) with O(N) presorted check + 0x00EC4440 fast-path ---- */
+static inline uint32_t qsort_u32_key(const uint8_t *p) {
+    uint32_t v;
+    memcpy(&v, p, 4);
+    return v;
+}
+
 static int cmp_u32_key_ec4440(const void *a, const void *b) {
     uint32_t va, vb;
     memcpy(&va, a, 4);
     memcpy(&vb, b, 4);
     return (va < vb) ? -1 : (va > vb ? 1 : 0);
+}
+
+/* Presorted O(N) early-exit + libc Bentley-McIlroy 3-way qsort (handles duplicate draw keys in O(N)). */
+static void qsort_u32_ec4440_fast(uint8_t *base, size_t num, size_t w) {
+    if (num < 2u) return;
+    uint32_t prev = qsort_u32_key(base);
+    int sorted = 1;
+    for (size_t i = 1u; i < num; ++i) {
+        uint32_t cur = qsort_u32_key(base + i * w);
+        if (cur < prev) { sorted = 0; break; }
+        prev = cur;
+    }
+    if (sorted) return;
+    qsort(base, num, w, cmp_u32_key_ec4440);
 }
 
 static _Thread_local CPU     *t_qsort_cpu  = NULL;
@@ -216,7 +236,7 @@ void f_1011D90(CPU *c) {
     uint32_t comp  = ARG(3);
     if (base && num >= 2u && width > 0u && comp) {
         if (comp == 0x00EC4440u) {
-            qsort(MEM + base, (size_t)num, (size_t)width, cmp_u32_key_ec4440);
+            qsort_u32_ec4440_fast(MEM + base, (size_t)num, (size_t)width);
         } else {
             CPU *prev_c = t_qsort_cpu;
             uint32_t prev_comp = t_qsort_comp;
@@ -600,7 +620,7 @@ static int gfx_env_int(const char *name, int def_val, int lo, int hi) {
 
 void rt_gfx_init_from_env(void) {
     rt_gfx_set_opts(
-        gfx_env_int("FF13_GFX_SHADOWS",   1, 0, 1),
+        gfx_env_int("FF13_GFX_SHADOWS",   1, 0, 2),
         gfx_env_int("FF13_GFX_BLOOM",     1, 0, 1),
         gfx_env_int("FF13_GFX_DOF",       1, 0, 1),
         gfx_env_int("FF13_GFX_BLUR",      1, 0, 1),
@@ -617,7 +637,7 @@ void rt_gfx_init_from_env(void) {
 void rt_gfx_set_opts(int shadows, int bloom, int dof, int blur, int vol_light,
                      int postfx, int lighting_mode, int particles, int fog,
                      int tex_filter, int mip_lod_bias) {
-    g_rt_gfx.shadows          = shadows ? 1 : 0;
+    g_rt_gfx.shadows          = (shadows < 0) ? 0 : (shadows > 2 ? 2 : shadows);
     g_rt_gfx.bloom            = bloom ? 1 : 0;
     g_rt_gfx.dof              = dof ? 1 : 0;
     g_rt_gfx.blur             = blur ? 1 : 0;
@@ -683,15 +703,34 @@ void rt_wrap_CC37A0(CPU *c, void (*orig)(CPU *)) {
 
 /* 0x00ECC280: DrawManager::DrawShadow (thiscall, ret 0).
  * Uses Square Enix's own [this + 0x870] shadow-enable gate so clean epilogue state always runs.
+ * Mode 0=Off (clears [this+0x874] so main pass skips shadow sampling),
+ * Mode 1=Full (every frame),
+ * Mode 2=Half-Rate (re-renders shadow maps on even frames; skips render on odd frames while
+ *                   preserving [this+0x874]=1 so the previous shadow map renders flicker-free).
  */
 void rt_wrap_ECC280(CPU *c, void (*orig)(CPU *)) {
-    if (g_rt_gfx.shadows) {
+    int mode = g_rt_gfx.shadows;
+    if (mode == 1) {
         orig(c);
         return;
     }
     uint32_t self_va = c->r[1];
     if (!rt_mem_is_valid_ptr(self_va + 0x870u, 8u)) {
         orig(c);
+        return;
+    }
+    if (mode == 2) {
+        static uint32_t s_shadow_tick = 0u;
+        uint32_t tick = s_shadow_tick++;
+        /* Always render if shadow map was not yet populated ([this+0x874] == 0) or on even ticks. */
+        if ((tick & 1u) == 0u || M8(self_va + 0x874u) == 0u) {
+            orig(c);
+            return;
+        }
+        uint8_t orig_en = M8(self_va + 0x870u);
+        M8(self_va + 0x870u) = 0;
+        orig(c);
+        M8(self_va + 0x870u) = orig_en;
         return;
     }
     uint8_t orig_en = M8(self_va + 0x870u);
@@ -1904,4 +1943,337 @@ void rt_wrap_822690(CPU *c, void (*orig)(CPU *)) {
         RETC(c->r[0] & 0xFFFFFF00u);
     }
     orig(c);
+}
+
+/* =========================================================================
+ * M7.11 720p simpleperf Culling Cluster Overrides (bit-exact NEON/C)
+ *   - 0x0075E920: AABB_GetCenter      (thiscall ret 4 -> eax=out)
+ *   - 0x00F13F50: Frustum_TestAABB    (cdecl ret 0 -> eax=0|1)
+ *   - 0x00F04630: Octree_FindFirstLeaf(thiscall ret 4 -> eax=idx|0xFFFFFFFF)
+ *   - 0x00F0EE60: Octree_CullNode     (thiscall ret 8)
+ *   - 0x00F0F340: Octree_CullList     (thiscall ret 12)
+ * ========================================================================= */
+extern void f_F14110(CPU *c);
+extern void f_100EA7C(CPU *c);
+
+static inline void aabb_transform_mat4_raw(const uint8_t *aabb_p, const uint8_t *mat_p,
+                                           float out_min[4], float out_max[4]) {
+#if defined(__aarch64__) || defined(_M_ARM64)
+    float32x4_t bmin = vld1q_f32((const float *)aabb_p);
+    float32x4_t bmax = vld1q_f32((const float *)(aabb_p + 16u));
+    float32x4_t r0   = vld1q_f32((const float *)(mat_p +  0u));
+    float32x4_t r1   = vld1q_f32((const float *)(mat_p + 16u));
+    float32x4_t r2   = vld1q_f32((const float *)(mat_p + 32u));
+    float32x4_t r3   = vld1q_f32((const float *)(mat_p + 48u));
+
+    float32x4_t diff = vsubq_f32(bmax, bmin);
+    float32x4_t dx   = vmulq_laneq_f32(r0, diff, 0);
+    float32x4_t dy   = vmulq_laneq_f32(r1, diff, 1);
+    float32x4_t dz   = vmulq_laneq_f32(r2, diff, 2);
+
+    float32x4_t p0 = vaddq_f32(
+        vaddq_f32(
+            vaddq_f32(vmulq_laneq_f32(r0, bmin, 0), vmulq_laneq_f32(r1, bmin, 1)),
+            vmulq_laneq_f32(r2, bmin, 2)),
+        r3);
+
+    float32x4_t p_x   = vaddq_f32(p0, dx);
+    float32x4_t p_y   = vaddq_f32(p0, dy);
+    float32x4_t p_z   = vaddq_f32(p0, dz);
+    float32x4_t p_xy  = vaddq_f32(p_x, dy);
+    float32x4_t p_xz  = vaddq_f32(p_x, dz);
+    float32x4_t p_yz  = vaddq_f32(p_y, dz);
+    float32x4_t p_xyz = vaddq_f32(p_xy, dz);
+
+    float32x4_t rmin = p0;
+    float32x4_t rmax = p0;
+    const float32x4_t corners[7] = { p_x, p_y, p_z, p_xy, p_xz, p_yz, p_xyz };
+    for (int i = 0; i < 7; ++i) {
+        rmin = vbslq_f32(vcltq_f32(rmin, corners[i]), rmin, corners[i]);
+        rmax = vbslq_f32(vcgtq_f32(rmax, corners[i]), rmax, corners[i]);
+    }
+    vst1q_f32(out_min, rmin);
+    vst1q_f32(out_max, rmax);
+#else
+    float bmin[4], bmax[4], r0[4], r1[4], r2[4], r3[4];
+    memcpy(bmin, aabb_p, 16);
+    memcpy(bmax, aabb_p + 16u, 16);
+    memcpy(r0, mat_p +  0u, 16);
+    memcpy(r1, mat_p + 16u, 16);
+    memcpy(r2, mat_p + 32u, 16);
+    memcpy(r3, mat_p + 48u, 16);
+
+    float diff[4], dx[4], dy[4], dz[4], p0[4];
+    for (int k = 0; k < 4; ++k) diff[k] = bmax[k] - bmin[k];
+    for (int k = 0; k < 4; ++k) {
+        dx[k] = r0[k] * diff[0];
+        dy[k] = r1[k] * diff[1];
+        dz[k] = r2[k] * diff[2];
+        p0[k] = (((r0[k] * bmin[0]) + (r1[k] * bmin[1])) + (r2[k] * bmin[2])) + r3[k];
+    }
+    for (int k = 0; k < 4; ++k) {
+        float c0 = p0[k];
+        float cs[7] = {
+            c0 + dx[k], c0 + dy[k], c0 + dz[k],
+            (c0 + dx[k]) + dy[k], (c0 + dx[k]) + dz[k],
+            (c0 + dy[k]) + dz[k], ((c0 + dx[k]) + dy[k]) + dz[k]
+        };
+        float mn = c0, mx = c0;
+        for (int i = 0; i < 7; ++i) {
+            if (cs[i] < mn) mn = cs[i];
+            if (cs[i] > mx) mx = cs[i];
+        }
+        out_min[k] = mn;
+        out_max[k] = mx;
+    }
+#endif
+}
+
+static inline uint32_t frustum_test_aabb_raw(const uint8_t *frustum_p,
+                                             const float center[4], const float half[4]) {
+#if defined(__aarch64__) || defined(_M_ARM64)
+    const float *m0 = (const float *)(frustum_p + 0x00u);
+    const float *m1 = (const float *)(frustum_p + 0x40u);
+    const float *m2 = (const float *)(frustum_p + 0x80u);
+    const float *m3 = (const float *)(frustum_p + 0xC0u);
+    float32x4_t vc = vld1q_f32(center);
+    float32x4_t vh = vld1q_f32(half);
+
+    float32x4_t a = vaddq_f32(
+        vaddq_f32(vaddq_f32(vmulq_laneq_f32(vld1q_f32(m0 + 0), vc, 0),
+                            vmulq_laneq_f32(vld1q_f32(m0 + 4), vc, 1)),
+                  vmulq_laneq_f32(vld1q_f32(m0 + 8), vc, 2)),
+        vld1q_f32(m0 + 12));
+    float32x4_t b = vaddq_f32(
+        vaddq_f32(vaddq_f32(vmulq_laneq_f32(vld1q_f32(m1 + 0), vc, 0),
+                            vmulq_laneq_f32(vld1q_f32(m1 + 4), vc, 1)),
+                  vmulq_laneq_f32(vld1q_f32(m1 + 8), vc, 2)),
+        vld1q_f32(m1 + 12));
+    float32x4_t cc = vaddq_f32(
+        vaddq_f32(vmulq_laneq_f32(vld1q_f32(m2 + 0), vh, 0),
+                  vmulq_laneq_f32(vld1q_f32(m2 + 4), vh, 1)),
+        vmulq_laneq_f32(vld1q_f32(m2 + 8), vh, 2));
+    float32x4_t d = vaddq_f32(
+        vaddq_f32(vmulq_laneq_f32(vld1q_f32(m3 + 0), vh, 0),
+                  vmulq_laneq_f32(vld1q_f32(m3 + 4), vh, 1)),
+        vmulq_laneq_f32(vld1q_f32(m3 + 8), vh, 2));
+
+    float32x4_t t0 = vaddq_f32(a, cc);
+    float32x4_t t1 = vaddq_f32(b, d);
+    /* Exact x86 minps(t0, t1): t0 < t1 ? t0 : t1 */
+    float32x4_t mn = vbslq_f32(vcltq_f32(t0, t1), t0, t1);
+    uint32x4_t bits = vshrq_n_u32(vreinterpretq_u32_f32(mn), 31);
+    return (vaddvq_u32(bits) == 0u) ? 1u : 0u;
+#else
+    float m0[16], m1[16], m2[12], m3[12];
+    memcpy(m0, frustum_p + 0x00u, 64);
+    memcpy(m1, frustum_p + 0x40u, 64);
+    memcpy(m2, frustum_p + 0x80u, 48);
+    memcpy(m3, frustum_p + 0xC0u, 48);
+    uint32_t neg_mask = 0u;
+    for (int k = 0; k < 4; ++k) {
+        float a  = (((m0[0 + k] * center[0]) + (m0[4 + k] * center[1])) + (m0[8 + k] * center[2])) + m0[12 + k];
+        float b  = (((m1[0 + k] * center[0]) + (m1[4 + k] * center[1])) + (m1[8 + k] * center[2])) + m1[12 + k];
+        float cc = ((m2[0 + k] * half[0]) + (m2[4 + k] * half[1])) + (m2[8 + k] * half[2]);
+        float d  = ((m3[0 + k] * half[0]) + (m3[4 + k] * half[1])) + (m3[8 + k] * half[2]);
+        float t0 = a + cc;
+        float t1 = b + d;
+        float mn = (t0 < t1) ? t0 : t1;
+        uint32_t u;
+        memcpy(&u, &mn, 4);
+        neg_mask |= (u >> 31);
+    }
+    return (neg_mask == 0u) ? 1u : 0u;
+#endif
+}
+
+void f_75E920(CPU *c) {
+    uint32_t self_va = c->r[1];
+    uint32_t out_va  = ARG(0);
+#if defined(__aarch64__) || defined(_M_ARM64)
+    float32x4_t bmin = vld1q_f32((const float *)(MEM + self_va));
+    float32x4_t bmax = vld1q_f32((const float *)(MEM + self_va + 16u));
+    float32x4_t mid  = vmulq_n_f32(vaddq_f32(bmin, bmax), 0.5f);
+    vst1q_f32((float *)(MEM + out_va), mid);
+#else
+    float bmin[4], bmax[4], mid[4];
+    memcpy(bmin, MEM + self_va, 16);
+    memcpy(bmax, MEM + self_va + 16u, 16);
+    for (int k = 0; k < 4; ++k) mid[k] = (bmin[k] + bmax[k]) * 0.5f;
+    memcpy(MEM + out_va, mid, 16);
+#endif
+    RET(out_va, 1);
+}
+
+void f_F13F50(CPU *c) {
+    uint32_t frustum_va = ARG(0);
+    uint32_t center_va  = ARG(1);
+    uint32_t half_va    = ARG(2);
+    float center[4], half[4];
+    memcpy(center, MEM + center_va, 16);
+    memcpy(half, MEM + half_va, 16);
+    uint32_t res = frustum_test_aabb_raw(MEM + frustum_va, center, half);
+    RETC(res);
+}
+
+static inline uint32_t octree_find_first_leaf_raw(uint32_t tree_va, uint32_t leaf_id) {
+    uint32_t entries = M32(tree_va + 0x108u);
+    uint32_t count   = M32(tree_va + 0x118u);
+    const uint8_t *p = MEM + entries + 4u;
+    uint32_t i = 0u;
+    do {
+        uint32_t cur;
+        memcpy(&cur, p, 4);
+        if (cur == leaf_id) return i;
+        i++;
+        p += 12u;
+    } while (i < count);
+    return 0xFFFFFFFFu;
+}
+
+void f_F04630(CPU *c) {
+    uint32_t tree_va = c->r[1];
+    uint32_t leaf_id = ARG(0);
+    RET(octree_find_first_leaf_raw(tree_va, leaf_id), 1);
+}
+
+static void octree_cull_object_inline(CPU *c, uint32_t self_va, uint32_t ctx_va,
+                                      uint32_t obj_va, uint32_t mask) {
+    uint32_t obj_flags = M32(obj_va + 0xA0u);
+    if ((obj_flags & mask) != mask) return;
+
+    float wmin[4], wmax[4], center[4], half[4];
+    aabb_transform_mat4_raw(MEM + obj_va + 0x70u, MEM + obj_va + 0x30u, wmin, wmax);
+#if defined(__aarch64__) || defined(_M_ARM64)
+    float32x4_t vmin = vld1q_f32(wmin);
+    float32x4_t vmax = vld1q_f32(wmax);
+    float32x4_t vcen = vmulq_n_f32(vaddq_f32(vmin, vmax), 0.5f);
+    float32x4_t vhlf = vsubq_f32(vmax, vcen);
+    vst1q_f32(center, vcen);
+    vst1q_f32(half, vhlf);
+#else
+    for (int k = 0; k < 4; ++k) {
+        center[k] = (wmin[k] + wmax[k]) * 0.5f;
+        half[k]   = wmax[k] - center[k];
+    }
+#endif
+    if (!frustum_test_aabb_raw(MEM + ctx_va + 0x40u, center, half)) return;
+
+    uint8_t occluded = 0u;
+    if (M8(ctx_va + 0x184u) != 0u) {
+        /* Delegate exact occlusion check to f_F14110 (cdecl 4 args). */
+        uint32_t saved_esp = c->r[4];
+        uint32_t aabb_va = (saved_esp - 32u) & ~15u;
+        memcpy(MEM + aabb_va, wmin, 16);
+        memcpy(MEM + aabb_va + 16u, wmax, 16);
+        c->r[4] = aabb_va;
+        uint32_t f_args[4] = { aabb_va, M32(self_va + 0x2Cu), M32(ctx_va + 0x160u), ctx_va + 0x140u };
+        c->r[4] -= 16u;
+        M32(c->r[4] + 0u)  = f_args[0];
+        M32(c->r[4] + 4u)  = f_args[1];
+        M32(c->r[4] + 8u)  = f_args[2];
+        M32(c->r[4] + 12u) = f_args[3];
+        c->r[4] -= 4u;
+        M32(c->r[4]) = 0x00F0F215u;
+        f_F14110(c);
+        occluded = (uint8_t)c->r[0];
+        c->r[4] = saved_esp;
+    }
+
+    if (M32(ctx_va + 0x160u) == 0u || occluded == 0u) {
+        uint32_t cnt = M32(ctx_va + 0x168u);
+        uint32_t cap = M32(ctx_va + 0x16Cu);
+        if (cnt < cap) {
+            uint32_t arr = M32(ctx_va + 0x164u);
+            M32(arr + cnt * 4u) = obj_va;
+            M32(ctx_va + 0x168u) = cnt + 1u;
+        } else {
+            uint32_t saved_esp = c->r[4];
+            uint32_t buf_va = (saved_esp - 0x410u) & ~15u;
+            c->r[4] = buf_va;
+            c->r[4] -= 16u;
+            M32(c->r[4] + 0u)  = buf_va;
+            M32(c->r[4] + 4u)  = 0x400u;
+            M32(c->r[4] + 8u)  = 0x3FFu;
+            M32(c->r[4] + 12u) = 0x0263373Cu;
+            c->r[4] -= 4u;
+            M32(c->r[4]) = 0x00F0F2D4u;
+            f_100EA7C(c);
+            c->r[4] += 16u;
+            uint32_t log_fn = M32(0x026E4F20u);
+            if (log_fn) {
+                uint32_t largs[2] = { buf_va, 2u };
+                rt_invoke(c, log_fn, 2, largs);
+            }
+            c->r[4] = saved_esp;
+        }
+    }
+    if (occluded == 1u) {
+        M32(self_va + 0x44u) = M32(self_va + 0x44u) + 1u;
+    }
+}
+
+static void octree_cull_node_rec(CPU *c, uint32_t self_va, uint32_t ctx_va,
+                                 uint32_t node_va, uint32_t mask) {
+    if ((M32(node_va + 0x70u) & mask) != mask) return;
+
+    float center[4], half[4];
+#if defined(__aarch64__) || defined(_M_ARM64)
+    float32x4_t bmin = vld1q_f32((const float *)(MEM + node_va));
+    float32x4_t bmax = vld1q_f32((const float *)(MEM + node_va + 16u));
+    vst1q_f32(half,   vmulq_n_f32(vsubq_f32(bmax, bmin), 0.5f));
+    vst1q_f32(center, vmulq_n_f32(vaddq_f32(bmin, bmax), 0.5f));
+#else
+    float bmin[4], bmax[4];
+    memcpy(bmin, MEM + node_va, 16);
+    memcpy(bmax, MEM + node_va + 16u, 16);
+    for (int k = 0; k < 4; ++k) {
+        half[k]   = (bmax[k] - bmin[k]) * 0.5f;
+        center[k] = (bmin[k] + bmax[k]) * 0.5f;
+    }
+#endif
+    if (!frustum_test_aabb_raw(MEM + ctx_va + 0x40u, center, half)) return;
+
+    for (uint32_t i = 0u; i < 8u; ++i) {
+        uint32_t child = M32(node_va + 0x28u + i * 4u);
+        if (child != 0u) {
+            octree_cull_node_rec(c, self_va, ctx_va, child, mask);
+        } else {
+            uint32_t leaf_id = M32(node_va + 0x48u + i * 4u);
+            if (leaf_id == 0xFFFFFFFFu) continue;
+            uint32_t tree_va = M32(node_va + 0x20u);
+            int32_t idx = (int32_t)octree_find_first_leaf_raw(tree_va, leaf_id);
+            int32_t count = (int32_t)M32(tree_va + 0x118u);
+            uint32_t entries = M32(tree_va + 0x108u);
+            while (idx >= 0 && idx < count) {
+                uint32_t ent = entries + (uint32_t)idx * 12u;
+                if (M32(ent + 4u) != leaf_id) break;
+                uint32_t obj_va = M32(ent);
+                octree_cull_object_inline(c, self_va, ctx_va, obj_va, mask);
+                idx++;
+            }
+        }
+    }
+}
+
+void f_F0EE60(CPU *c) {
+    uint32_t self_va = c->r[1];
+    uint32_t node_va = ARG(0);
+    uint32_t mask    = ARG(1);
+    uint32_t ctx_va  = M32(self_va + 0x28u);
+    octree_cull_node_rec(c, self_va, ctx_va, node_va, mask);
+    RET(0u, 2);
+}
+
+void f_F0F340(CPU *c) {
+    uint32_t self_va = c->r[1];
+    uint32_t list_va = ARG(0);
+    uint32_t count   = ARG(1);
+    uint32_t mask    = ARG(2);
+    uint32_t ctx_va  = M32(self_va + 0x28u);
+    for (uint32_t i = 0u; i < count; ++i) {
+        uint32_t obj_va = M32(list_va + i * 4u);
+        octree_cull_object_inline(c, self_va, ctx_va, obj_va, mask);
+    }
+    RET(0u, 3);
 }

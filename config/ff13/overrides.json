@@ -153,6 +153,26 @@
     "0x00C1BC10": {
       "symbol": "SgwWrapper_Init",
       "reason": "Verified Square Enix Steam wrapper loader (thiscall: ecx=this, ret 0 -> eax=this): opens sgw.dll on disk via fopen/CreateFileA to MD5-verify it before calling white_steam_init() and storing obj at [0x028339C8]; offline HLE override in runtime/middleware/sgw.c eliminates on-disk sgw.dll dependency for CLEAN installs."
+    },
+    "0x0075E920": {
+      "symbol": "AABB_GetCenter",
+      "reason": "Measured in M7.11 720p simpleperf inside Octree_CullNode (0x00F0EE60): MSVC /Od (min+max)*0.5f with 0x80 stack frame + 8 stack memcpy + /GS cookie (thiscall: ecx=aabb, [esp+4]=out, ret 4); bit-exact NEON/C override."
+    },
+    "0x00F13F50": {
+      "symbol": "Frustum_TestAABB",
+      "reason": "Measured in M7.11 720p simpleperf inside Octree_CullNode (0x00F0EE60): MSVC /Od 6-plane frustum vs center/half-extents AABB test with 0x140 stack frame + 17 stack memcpy + 4 nested matrix calls (cdecl: frustum, center, half, ret 0); bit-exact NEON/C override."
+    },
+    "0x00F04630": {
+      "symbol": "Octree_FindFirstLeaf",
+      "reason": "Measured in M7.11 720p simpleperf inside Octree_CullNode (0x00F0EE60): linear scan over stride-12 octree leaf entry array [this+0x108] up to [this+0x118] (thiscall: ecx=tree, [esp+4]=leaf_id, ret 4); tight register C override."
+    },
+    "0x00F0EE60": {
+      "symbol": "Octree_CullNode",
+      "reason": "Measured #1 lifted game hotspot in M7.11 720p simpleperf (1.80% T1 + 1.56% worker 22073 + stack __memcpy): recursive octree frustum+occlusion traversal with 0x590 stack frame + 25+ stack memcpy + x87 fpush/fpop (thiscall: ecx=self, [esp+4]=node, [esp+8]=mask, ret 8); bit-exact NEON/C override."
+    },
+    "0x00F0F340": {
+      "symbol": "Octree_CullList",
+      "reason": "Paired dynamic-object frustum+occlusion culling loop alongside Octree_CullNode (0x00F0EE60) with 0x4A0 stack frame + stack memcpy (thiscall: ecx=self, [esp+4]=list, [esp+8]=count, [esp+12]=mask, ret 12); bit-exact NEON/C override."
     }
   },
   "wrap_overrides": {

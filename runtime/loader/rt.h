@@ -285,7 +285,7 @@ void rt_xaudio2_set_perf_mode(int mode); /* 0=normal 48kHz, 1=low-CPU, 2=silent 
 
 /* ---- Engine-level live graphics / raw-performance toggles (crt_overrides.c & d3d9_bridge.cpp) ---- */
 typedef struct {
-    int shadows;          /* 1=On, 0=Off (DrawShadow + DrawProjectionShadow) */
+    int shadows;          /* 0=Off, 1=Full, 2=Half-Rate every 2nd frame (DrawShadow + DrawProjectionShadow) */
     int bloom;            /* 1=On, 0=Off (PostEffectImpl +0x25 Glare/Bloom) */
     int dof;              /* 1=On, 0=Off (PostEffectImpl +0x26 Depth of Field) */
     int blur;             /* 1=On, 0=Off (PostEffectImpl +0x28/+0x2A..+0x2D + RadialBlur) */

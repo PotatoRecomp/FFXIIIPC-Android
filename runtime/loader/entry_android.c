@@ -147,7 +147,7 @@ int SDL_main(int argc, char *argv[]) {
             }
         }
     } else {
-        int max_lat   = env_int("FF13_DXVK_MAX_LATENCY", 2, 1, 4);
+        int max_lat   = env_int("FF13_DXVK_MAX_LATENCY", 3, 1, 4);
         int vsync     = env_int("FF13_DXVK_VSYNC", 0, 0, 1);
         int comp_thr  = env_int("FF13_DXVK_COMPILER_THREADS", 4, 1, 8);
         int lenient   = env_int("FF13_DXVK_LENIENT_CLEAR", 1, 0, 1);
