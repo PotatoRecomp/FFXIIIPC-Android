@@ -80,6 +80,8 @@ set(FF13_RUNTIME_SOURCES
     runtime/loader/dispatch.c
     runtime/loader/loader.c
     runtime/loader/crt_overrides.c
+    runtime/loader/xrc_crt_zlib_overrides.c
+    runtime/loader/xrc_bvh_simd_overrides.c
     runtime/loader/main.c
     runtime/win32/kernel32.c
     runtime/win32/user32.c

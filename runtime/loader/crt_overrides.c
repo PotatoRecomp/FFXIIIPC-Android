@@ -701,12 +701,19 @@ void rt_wrap_CC37A0(CPU *c, void (*orig)(CPU *)) {
     orig(c);
 }
 
+static volatile int g_camera_cut_shadow_refresh = 0;
+
+void rt_gfx_notify_camera_cut(void) {
+    __atomic_store_n(&g_camera_cut_shadow_refresh, 2, __ATOMIC_RELEASE);
+}
+
 /* 0x00ECC280: DrawManager::DrawShadow (thiscall, ret 0).
  * Uses Square Enix's own [this + 0x870] shadow-enable gate so clean epilogue state always runs.
  * Mode 0=Off (clears [this+0x874] so main pass skips shadow sampling),
  * Mode 1=Full (every frame),
  * Mode 2=Half-Rate (re-renders shadow maps on even frames; skips render on odd frames while
- *                   preserving [this+0x874]=1 so the previous shadow map renders flicker-free).
+ *                   preserving [this+0x874]=1 so the previous shadow map renders flicker-free;
+ *                   forces immediate refresh after a cutscene camera hard cut).
  */
 void rt_wrap_ECC280(CPU *c, void (*orig)(CPU *)) {
     int mode = g_rt_gfx.shadows;
@@ -722,6 +729,12 @@ void rt_wrap_ECC280(CPU *c, void (*orig)(CPU *)) {
     if (mode == 2) {
         static uint32_t s_shadow_tick = 0u;
         uint32_t tick = s_shadow_tick++;
+        int cut_refresh = __atomic_load_n(&g_camera_cut_shadow_refresh, __ATOMIC_ACQUIRE);
+        if (cut_refresh > 0) {
+            __atomic_store_n(&g_camera_cut_shadow_refresh, cut_refresh - 1, __ATOMIC_RELEASE);
+            orig(c);
+            return;
+        }
         /* Always render if shadow map was not yet populated ([this+0x874] == 0) or on even ticks. */
         if ((tick & 1u) == 0u || M8(self_va + 0x874u) == 0u) {
             orig(c);

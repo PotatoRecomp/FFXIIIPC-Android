@@ -173,6 +173,322 @@
     "0x00F0F340": {
       "symbol": "Octree_CullList",
       "reason": "Paired dynamic-object frustum+occlusion culling loop alongside Octree_CullNode (0x00F0EE60) with 0x4A0 stack frame + stack memcpy (thiscall: ecx=self, [esp+4]=list, [esp+8]=count, [esp+12]=mask, ret 12); bit-exact NEON/C override."
+    },
+    "0x0100EED4": {
+      "symbol": "__libm_sse2_sin",
+      "reason": "CRT SSE2 sin (ps4star/XRC Public Domain ovr_crt_math.c)"
+    },
+    "0x0100F5A2": {
+      "symbol": "__libm_sse2_cos",
+      "reason": "CRT SSE2 cos (ps4star/XRC Public Domain ovr_crt_math.c)"
+    },
+    "0x0100F08C": {
+      "symbol": "__libm_sse2_atan2",
+      "reason": "CRT SSE2 atan2 (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x0100F75A": {
+      "symbol": "__CIatan2",
+      "reason": "CRT x87 __CIatan2 (ps4star/XRC Public Domain ovr_crt_math.c)"
+    },
+    "0x0100F770": {
+      "symbol": "cos",
+      "reason": "CRT cos (ps4star/XRC Public Domain ovr_crt_math.c)"
+    },
+    "0x0100F7B0": {
+      "symbol": "__CIcos",
+      "reason": "CRT x87 __CIcos (ps4star/XRC Public Domain ovr_crt_math.c)"
+    },
+    "0x0100F8A0": {
+      "symbol": "sin",
+      "reason": "CRT sin (ps4star/XRC Public Domain ovr_crt_math.c)"
+    },
+    "0x0100F8E0": {
+      "symbol": "__CIsin",
+      "reason": "CRT x87 __CIsin (ps4star/XRC Public Domain ovr_crt_math.c)"
+    },
+    "0x0100FD40": {
+      "symbol": "_ftol2_sse",
+      "reason": "CRT _ftol2_sse (ps4star/XRC Public Domain ovr_crt_math.c)"
+    },
+    "0x0100FD76": {
+      "symbol": "_ftol2",
+      "reason": "CRT _ftol2 (ps4star/XRC Public Domain ovr_crt_math.c)"
+    },
+    "0x010108A0": {
+      "symbol": "__CIsqrt",
+      "reason": "CRT x87 __CIsqrt (ps4star/XRC Public Domain ovr_crt_math.c)"
+    },
+    "0x01010960": {
+      "symbol": "floor",
+      "reason": "CRT floor (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x01011050": {
+      "symbol": "ceil",
+      "reason": "CRT ceil (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x01012F2A": {
+      "symbol": "__CIfmod",
+      "reason": "CRT x87 __CIfmod (ps4star/XRC Public Domain ovr_crt_math.c)"
+    },
+    "0x01013B90": {
+      "symbol": "__CIacos",
+      "reason": "CRT x87 __CIacos (ps4star/XRC Public Domain ovr_crt_math.c)"
+    },
+    "0x01013DF0": {
+      "symbol": "__CIpow",
+      "reason": "CRT x87 __CIpow (ps4star/XRC Public Domain ovr_crt_math.c)"
+    },
+    "0x010153B0": {
+      "symbol": "__CIlog",
+      "reason": "CRT x87 __CIlog (ps4star/XRC Public Domain ovr_crt_math.c)"
+    },
+    "0x010154FC": {
+      "symbol": "__CIexp",
+      "reason": "CRT x87 __CIexp (ps4star/XRC Public Domain ovr_crt_math.c)"
+    },
+    "0x01015590": {
+      "symbol": "__CIatan",
+      "reason": "CRT x87 __CIatan (ps4star/XRC Public Domain ovr_crt_math.c)"
+    },
+    "0x0101F110": {
+      "symbol": "tan",
+      "reason": "CRT tan (ps4star/XRC Public Domain ovr_crt_math.c)"
+    },
+    "0x0101F150": {
+      "symbol": "__CItan",
+      "reason": "CRT x87 __CItan (ps4star/XRC Public Domain ovr_crt_math.c)"
+    },
+    "0x01026FAC": {
+      "symbol": "__set_statfp_raise",
+      "reason": "CRT __set_statfp_raise no-op (ps4star/XRC Public Domain ovr_crt_math.c)"
+    },
+    "0x0101A95D": {
+      "symbol": "__VEC_memzero",
+      "reason": "CRT SSE2 zero-fill fast-path (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00D785D0": {
+      "symbol": "BVH_Build",
+      "reason": "Collision broadphase BVH build step (ps4star/XRC Public Domain ovr_bvh.c)"
+    },
+    "0x00457750": {
+      "symbol": "Mat4_Mul_2",
+      "reason": "Matrix44::Mul second copy (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x0074DBF0": {
+      "symbol": "Mat4_Transform_2",
+      "reason": "Matrix44::Transform second copy (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x005B9D70": {
+      "symbol": "Vec4_Mul",
+      "reason": "Vec4::Mul (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x0045A960": {
+      "symbol": "Vec4_Sub",
+      "reason": "Vec4::Sub (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00462F80": {
+      "symbol": "Mat4_Assign",
+      "reason": "Matrix44::operator= (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00C4D840": {
+      "symbol": "Mat4_Transposed",
+      "reason": "Matrix44::Transposed (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00462CD0": {
+      "symbol": "Mat4_FromRows",
+      "reason": "Matrix44 from 4 rows (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00EA2BC0": {
+      "symbol": "Bone_UpdateWorld",
+      "reason": "Skeleton Bone::UpdateWorld world & skinning matrices (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00E64D50": {
+      "symbol": "Bone_LocalMatrix",
+      "reason": "Skeleton Bone::LocalMatrix (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00AD5550": {
+      "symbol": "Mat4_InverseAffine",
+      "reason": "Matrix44::InverseAffine (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00514A60": {
+      "symbol": "Quat_Dot4",
+      "reason": "Quat::Dot4 (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00514B20": {
+      "symbol": "Quat_Acos",
+      "reason": "Quat::Acos (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00514FE0": {
+      "symbol": "Quat_Sin",
+      "reason": "Quat::Sin (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x005168E0": {
+      "symbol": "Quat_Slerp",
+      "reason": "Quat::Slerp (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00EAC130": {
+      "symbol": "Render_SetStream",
+      "reason": "Render::SetStream table entry (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00F49840": {
+      "symbol": "VertexLayout_Bind",
+      "reason": "VertexLayout::Bind streams into table (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00AD4EF0": {
+      "symbol": "Vec4_SetW_Xmm",
+      "reason": "Vec4::SetW XMM register args (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00AD5090": {
+      "symbol": "Vec4_Cross_Xmm",
+      "reason": "Vec4::Cross XMM register args (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00AD4F50": {
+      "symbol": "Vec4_Dot3_Xmm",
+      "reason": "Vec4::Dot3 XMM register args (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00AD51C0": {
+      "symbol": "Vec4_Rcp_Xmm",
+      "reason": "Vec4::Rcp XMM register args (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00EAC800": {
+      "symbol": "Render_BindStreams",
+      "reason": "Render::BindStreams 16 vertex streams per draw (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00C43BF0": {
+      "symbol": "AABB_Extended_Unaligned",
+      "reason": "Aabb::Extended unaligned (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00F14110": {
+      "symbol": "Shapes_Overlap",
+      "reason": "Shapes::Overlap box against occluder list (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00EC2890": {
+      "symbol": "D3DProxy_SetVSConstF",
+      "reason": "D3D9 proxy SetVertexShaderConstantF (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00EC25F0": {
+      "symbol": "D3DProxy_SetSamplerState",
+      "reason": "D3D9 proxy SetSamplerState (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00EC2950": {
+      "symbol": "D3DProxy_SetStreamSourceFreq",
+      "reason": "D3D9 proxy SetStreamSourceFreq (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00EC29B0": {
+      "symbol": "D3DProxy_SetPSConstF",
+      "reason": "D3D9 proxy SetPixelShaderConstantF (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00EC2910": {
+      "symbol": "D3DProxy_SetVSConstB",
+      "reason": "D3D9 proxy SetVertexShaderConstantB (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00EC2810": {
+      "symbol": "D3DProxy_SetVertexDecl",
+      "reason": "D3D9 proxy SetVertexDeclaration (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00EC2870": {
+      "symbol": "D3DProxy_SetVS",
+      "reason": "D3D9 proxy SetVertexShader (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00EC2990": {
+      "symbol": "D3DProxy_SetPS",
+      "reason": "D3D9 proxy SetPixelShader (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00EC2830": {
+      "symbol": "D3DProxy_SetFVF",
+      "reason": "D3D9 proxy SetFVF (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00EC24D0": {
+      "symbol": "D3DProxy_SetRenderState",
+      "reason": "D3D9 proxy SetRenderState (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00EC3370": {
+      "symbol": "D3DProxy_SetStreamSource",
+      "reason": "D3D9 proxy SetStreamSource (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00EC3230": {
+      "symbol": "D3DProxy_SetTexture",
+      "reason": "D3D9 proxy SetTexture (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00710F50": {
+      "symbol": "Vec4_Sub_m128",
+      "reason": "Vec4::Sub(m128) (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00CAE180": {
+      "symbol": "Vec4_Max",
+      "reason": "Vec4::Max (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00727690": {
+      "symbol": "Vec4_Ctor4",
+      "reason": "Vec4::Vec4(x,y,z,w) (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00C28DB0": {
+      "symbol": "Mat4_FromM128Rows",
+      "reason": "Matrix44 from 4 m128 rows (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00DB4DD0": {
+      "symbol": "Mat4_Abs",
+      "reason": "Matrix44::Abs (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00EABA90": {
+      "symbol": "Render_SetVSConstF_N",
+      "reason": "Render SetVertexShaderConstantF(reg, data, n) (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00EABAB0": {
+      "symbol": "Render_SetVSConstF_4",
+      "reason": "Render SetVertexShaderConstantF(reg, data, 4) (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00EABA70": {
+      "symbol": "Render_SetVSConstF_1",
+      "reason": "Render SetVertexShaderConstantF(reg, data, 1) (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00EABC60": {
+      "symbol": "Render_SetTexture",
+      "reason": "Render SetTexture(stage, tex) (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00EACF50": {
+      "symbol": "Render_SetIndices",
+      "reason": "Render SetIndices (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00EAF1B0": {
+      "symbol": "Render_EndScene",
+      "reason": "Render EndScene (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00C27CF0": {
+      "symbol": "Render_SetPSConstF_Idx",
+      "reason": "SetPixelShaderConstantF(i, reg) wrapper (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00EAC520": {
+      "symbol": "Render_SetSamplerAddress",
+      "reason": "Render sampler address modes (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00EAC590": {
+      "symbol": "Render_SetSamplerFilters",
+      "reason": "Render sampler filters + LOD bias (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00EAC780": {
+      "symbol": "Render_SetRenderStates3",
+      "reason": "Render render states 3 from tables (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00EAC720": {
+      "symbol": "Render_SetRenderStatesTbl",
+      "reason": "Render render states table + 0x39/0x3a (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00EA26B0": {
+      "symbol": "Bone_MatrixMoves",
+      "reason": "Bone matrix moves 00ea6f30 loop (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00EA3B50": {
+      "symbol": "Skeleton_BoneUpdateLoop",
+      "reason": "Skeleton bone update loop (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00F08F70": {
+      "symbol": "Scene_ChildListLoop",
+      "reason": "Scene child list vtbl[2] loop (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x008D86D0": {
+      "symbol": "Scene_NodeUpdateLoop",
+      "reason": "Scene node update + children vtbl[1] loop (ps4star/XRC Public Domain ovr_simd.c)"
     }
   },
   "wrap_overrides": {
@@ -227,6 +543,46 @@
     "0x00822690": {
       "symbol": "DInput_ContinuousRescan",
       "reason": "Verified Crystal Tools 1-second periodic DirectInput EnumDevices controller rescan (thiscall ret 0 -> al=0): returns 0 when FF13_UNLOCK_PACER=1 to eliminate synchronous 1000ms controller enumeration hitches."
+    },
+    "0x00C70810": {
+      "symbol": "zlib_inflateInit2",
+      "reason": "Native Android libz inflateInit2_ (ps4star/XRC Public Domain ovr_zlib.c)"
+    },
+    "0x00C709A0": {
+      "symbol": "zlib_inflate",
+      "reason": "Native Android libz inflate (ps4star/XRC Public Domain ovr_zlib.c)"
+    },
+    "0x00C707A0": {
+      "symbol": "zlib_inflateEnd",
+      "reason": "Native Android libz inflateEnd (ps4star/XRC Public Domain ovr_zlib.c)"
+    },
+    "0x00C6E360": {
+      "symbol": "zlib_deflateInit2",
+      "reason": "Native Android libz deflateInit2_ (ps4star/XRC Public Domain ovr_zlib.c)"
+    },
+    "0x00C6EA00": {
+      "symbol": "zlib_deflate",
+      "reason": "Native Android libz deflate (ps4star/XRC Public Domain ovr_zlib.c)"
+    },
+    "0x00C6EEB0": {
+      "symbol": "zlib_deflateEnd",
+      "reason": "Native Android libz deflateEnd (ps4star/XRC Public Domain ovr_zlib.c)"
+    },
+    "0x00EAC1C0": {
+      "symbol": "Render_SetVertexShader",
+      "reason": "Render SetVertexShader with p==0 fallback (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00EAC1F0": {
+      "symbol": "Render_SetPixelShader",
+      "reason": "Render SetPixelShader with p==0 fallback (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00F32F40": {
+      "symbol": "Render_SetVSConstF_Tab",
+      "reason": "SetVertexShaderConstantF(tab, reg, data) with reg>=0x200 fallback (ps4star/XRC Public Domain ovr_simd.c)"
+    },
+    "0x00F061E0": {
+      "symbol": "AabbTreeScene_BuildVisibleList",
+      "reason": "Near-camera octree culling guard (ps4star/XRC Public Domain ovr_game.c m_tree_visible, default 80.0 world units via FF13_NEAR_DIST): prevents characters/objects from blinking/vanishing during cutscenes and multi-tick mobile frames, and notifies Half-Rate Shadows on camera hard cuts."
     }
   }
 }
