@@ -6,7 +6,49 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 
 ---
 
-## [Unreleased] — M7 Track 10 (Zero-Record Built-In SM3.0 Shader Pre-Compilation via `VK_EXT_graphics_pipeline_library` + Hybrid Non-GPL Fallback)
+## [Unreleased] — Beta 4 (M7 Track 10 + Track 11 + ARM Mali-G57 `shaderClipDistance=0` Crash Fix)
+
+> **Scope note:** Bundles all M7 Track 10 (Zero-Record GPL + Hybrid Shader Pre-Compilation) and Track 11 (`720p` Stable & Low-End Mobile GPU Optimization) changes plus the critical ARM Mali-G57 (`shaderClipDistance=0`, Unisoc `ums9230` & MediaTek `mt6789` / Android 16 `r49p1`) compiler crash fix into **Beta 4 (`versionCode 4`, `ff13-beta4-android-arm64.apk`)**.
+
+### Fixed
+- **ARM Mali-G57 `SIGSEGV (NULL+0x50)` in `libGLES_mali.so!cmpbe_v2_compile_multiple_shaders` on Frame #2 ([dxvk_adapter_ahb.cpp](android/jni/dxvk_patches/dxvk_adapter_ahb.cpp), [dxso_compiler_mali.cpp](android/jni/dxvk_patches/dxso_compiler_mali.cpp), [d3d9_fixed_function_mali.cpp](android/jni/dxvk_patches/d3d9_fixed_function_mali.cpp), [dxvk_precompile.cpp](android/jni/dxvk_patches/dxvk_precompile.cpp), [CMakeLists.txt](android/jni/CMakeLists.txt)):**
+  - Diagnosed via Track 9's ARM64 FP backtrace on `TECNO KN3` (`ums9230_KN3`, Unisoc Mali-G57 Driver `49.1.0`, Vulkan `1.3.278`, Android 16 API 36 — identical to `Infinix X6885` Helio G99 Mali-G57 Android 16): Mali-G57 reports `VkPhysicalDeviceFeatures::shaderClipDistance = 0`, yet upstream DXVK 1.9.2b unconditionally emitted `OpCapability ClipDistance` + `BuiltIn ClipDistance` + 6 `OpStore` writes in every vertex shader (`VUID-VkShaderModuleCreateInfo-pCode-08740`), crashing `cmpbe_v2_compile_multiple_shaders+0x9e8` at `NULL + 0x50` on the first draw call of Frame #2.
+  - Added out-of-tree `g_dxvkHasShaderClipDistance` gating (plus `FF13_FORCE_NO_CLIP_DISTANCE=1` test override) across `DxsoCompiler::emitVsInit/emitVsClipping`, `D3D9FFShaderCompiler::setupVS/emitVsClipping`, and `:precompile`'s `VSClipPlanes` descriptor slot while preserving `DecorationInvariant` on `oPos`, and disabled unused `VK_EXT_transform_feedback` when `transformFeedback == 0`.
+
+### Added
+- **Decoupled LSFG Compute Resolution with Crisp Full-Res Native Frames ([ff13_lsfg.h](android/jni/ff13_lsfg.h), [ff13_lsfg.cpp](android/jni/ff13_lsfg.cpp), [platform_sdl.c](runtime/platform/platform_sdl.c), [AppSettings.java](android/app/src/main/java/com/shiinobu/ff13/AppSettings.java), [FF13Activity.java](android/app/src/main/java/com/shiinobu/ff13/FF13Activity.java), [LauncherActivity.java](android/app/src/main/java/com/shiinobu/ff13/LauncherActivity.java), [SettingsDialog.java](android/app/src/main/java/com/shiinobu/ff13/SettingsDialog.java)):**
+  - Added `ff13_lsfg_set_max_height()` / `FF13_LSFG_MAX_H` (`432p / 480p / 540p / Native`, default `480p` -> `848×480` 8-aligned) via JNI #26 `nativeSetLsfgMaxHeight(jint)` and lowered default mobile Flow Scale from `75%` to `35%` (`25% / 35% / 50% / 75% / 100%`).
+  - Allocated 2 device-local UBWC-compressed `LocalNativeImage` buffers (`S.nativeCopies[2]`) at full native game resolution (`1280×720` or `1024×576`) whenever LSFG compute height is capped below native, copying full-res native frames alongside the downscaled AHB blit and presenting full-res native frames directly (`crisp-native-copy`) so real frames retain 100% native sharpness while LSFG optical-flow compute shrinks ~3×.
+- **`576p FSR Q` (`1024×576`, 80% of 720p) & Live Half-Rate Shadows ([user32.c](runtime/win32/user32.c), [rt.h](runtime/loader/rt.h), [crt_overrides.c](runtime/loader/crt_overrides.c), [platform_sdl.c](runtime/platform/platform_sdl.c), [AppSettings.java](android/app/src/main/java/com/shiinobu/ff13/AppSettings.java), [LauncherActivity.java](android/app/src/main/java/com/shiinobu/ff13/LauncherActivity.java), [SettingsDialog.java](android/app/src/main/java/com/shiinobu/ff13/SettingsDialog.java)):**
+  - Registered `{ 1024u, 576u, 60u }` (`576p FSR Q`, `-36%` pixel shading vs 720p) in `user32.c` and Launcher/Quick Menu resolution presets.
+  - Upgraded `g_rt_gfx.shadows` to 3 modes (`0=Off`, `1=Full`, `2=Half-Rate`): on odd frames in Half-Rate mode, `rt_wrap_ECC280` skips `DrawShadow` (`[this+0x870]=0`) while keeping `[this+0x874]=1` so the previous shadow map stays bound with zero flicker and cuts shadow draws by 50%.
+- **Custom FourCC `R11G11B10F` & Opt-In RT Audit ([d3d9_format_etc2.cpp](android/jni/dxvk_patches/d3d9_format_etc2.cpp), [d3d9_bridge.h](runtime/graphics/d3d9_bridge.h), [d3d9_bridge.cpp](runtime/graphics/d3d9_bridge.cpp)):**
+  - Added `FF13_RT_AUDIT=1` live RenderTarget/DepthStencil census and opt-in `FF13_FAST_HDR_RT=1` (`A16B16G16R16F -> VK_FORMAT_B10G11R11_UFLOAT_PACK32`). Ground-truth Windows RT audit confirmed FF13 allocates zero 64-bit `A16B16G16R16F` RTs (all color RTs are 32-bit `A8R8G8B8` RGBM/Log HDR, float RTs are 32-bit `R32F`, depth surfaces are `D24S8`/`D24X8`).
+- **Bit-Exact NEON/C Culling Cluster Overrides ([crt_overrides.c](runtime/loader/crt_overrides.c), [overrides.json](config/ff13/overrides.json)):**
+  - Added `host_overrides` for top `720p` `simpleperf` culling hotspots `f_75E920` (`AABB_GetCenter`), `f_F13F50` (`Frustum_TestAABB`, `10,000/10,000` vectors verified bit-exact), `f_F04630` (`Octree_FindFirstLeaf`), `f_F0EE60` (`Octree_CullNode`), and `f_F0F340` (`Octree_CullList`), plus an `O(N)` presorted fast-check before libc 3-way `qsort` in `f_1011D90`.
+
+### Changed
+- **Mobile `mediump` AMD FSR 1.0 & `<=720p` EASU Intermediate ([fsr_easu.frag](android/jni/shaders/fsr_easu.frag), [fsr_rcas.frag](android/jni/shaders/fsr_rcas.frag), [ff13_fsr_spv.h](android/jni/ff13_fsr_spv.h), [ff13_fsr.cpp](android/jni/ff13_fsr.cpp)):**
+  - Switched color/luma/weight math in `fsr_easu.frag` and `fsr_rcas.frag` to `precision mediump float;` (2× `fp16` ALU throughput and wave occupancy on Adreno/Mali) while keeping UV/texel coordinates `highp`.
+  - Capped the `EASU+RCAS` intermediate render target `midImg` to `<= 1280×720` when `srcH < 720 && swapH > 720` (`-56%` EASU pixels & RAM bandwidth on `1920×1080` screens; `RCAS` sharpens and hardware-upscales directly to the swapchain in one pass), slashing `FSR EASU+RCAS` overhead on Adreno 618 from `+15–16 ms/frame` down to `<1 ms`.
+- **TBDR `D24S8` Fast Depth Clear, Zero-Stall Dynamic VB/IB, Expanded `D3d9StateCache` & `maxFrameLatency=3` ([dxvk_renderpass_tbdr.cpp](android/jni/dxvk_patches/dxvk_renderpass_tbdr.cpp), [d3d9_bridge.cpp](runtime/graphics/d3d9_bridge.cpp), [d3d9_bridge_gen.cpp](runtime/graphics/d3d9_bridge_gen.cpp), [entry_android.c](runtime/loader/entry_android.c), [AppSettings.java](android/app/src/main/java/com/shiinobu/ff13/AppSettings.java), [LauncherActivity.java](android/app/src/main/java/com/shiinobu/ff13/LauncherActivity.java)):**
+  - Full-surface `Clear(D3DCLEAR_ZBUFFER)` on `D24S8`/`INTZ` auto-clears stencil (`0`) on DXVK TBDR, paired with `dxvk_renderpass_tbdr.cpp` converting stale stencil `LOAD -> DONT_CARE` (`initialLayout=UNDEFINED`) and omitting redundant `0->0` feedback self-dependencies on depth-only shadow passes.
+  - Promoted `D3DPOOL_DEFAULT` (non-SWVP) VBs/IBs to `D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY` on DXVK-Native and injected `D3DLOCK_DISCARD` on full-surface dynamic `LockRect(flags==0)`, eliminating `D3D9DeviceEx::WaitForResource` GPU drain stalls.
+  - Added inline `com_host_fast()`, 64-bit pair constant compare (`d3d9_vec4_eq`), and state dedup for `SetRenderTarget(1..3)`, `SetDepthStencilSurface`, `SetViewport`, `SetScissorRect`, `SetFVF`, and `SetVertexShaderConstantB`; raised default `d3d9.maxFrameLatency` from `2` to `3`; kept `Performance` preset pill single-line in `LauncherActivity`.
+
+### Verified (Windows x64, Isolated Checks & Live Redmi `2209116AG` A/B)
+- **Live Redmi `2209116AG` (`Save Data 01` Hanging Edge 3D bridge, Default Visuals all effects ON, `Shadow=1024`, `MSAA=0`, Turnip Vulkan `1.3.363` GPL):**
+  - **`720p` Native (`LSFG Off`):** `24.0–24.2 FPS` (`41.48 ms`, `dedup/f` `26,330 -> 27,368`, `SetVertexShaderConstantF` `-49%`, `__memcpy` `-39%`, `com_host` / `RecursiveSpinlock` / `WaitForResource` / `f_F0EE60` / `f_F0F640` / `f_457E50` eliminated from top 20 `simpleperf` hotspots).
+  - **`720p` + Half-Rate Shadows (`LSFG Off`):** **`25.2–25.3 FPS`** (`39.63 ms`, `-2.07 ms/f`, `draws/f` `291 -> 264`, zero shadow flicker).
+  - **`720p` + `LSFG 2x` (`480p` / `35%`, `crisp-native-copy`):** Native **`14.0 -> 19.5–19.6 FPS` (`+39%`)**, `lsfg_gpu` **`66.13 -> 46.21 ms` (`-30%`)**, output **`27.4 -> 38.0–39.3 fps` (`+41%`)**, full-res `720p` native sharpness verified.
+  - **`720p` + `LSFG 2x` (`432p` / `25%`, `crisp-native-copy`):** Native **`14.0 -> 19.9–20.1 FPS` (`+43%`)**, `lsfg_gpu` **`66.13 -> 44.94 ms` (`-32%`)**, output **`27.4 -> 39.7 fps` (`+45%`)**.
+  - **`576p FSR Q` (`1024×576`) + `FSR Off` (`LSFG Off`, Default Visuals):** **`30.5–31.6 FPS`** (`31.64–32.19 ms`, `slow(>51)=0`, **`+29%`** vs `720p`).
+  - **`576p FSR Q` + `FSR EASU+RCAS` (`mediump` + `720p midImg`, `LSFG Off`):** **`30.3–30.8 FPS`** (`32.43–33.00 ms`, `pres=0.19–1.51 ms`, `slow(>51)=0`, up from `19.0 FPS` / `52.59 ms` pre-fix!).
+  - **`576p FSR Q` + `FSR EASU+RCAS` + `LSFG 2x` (`480p` / `35%`):** Native **`23.1–23.5 FPS`** (`43.16 ms`, `worker_fence` `17.32 -> 0.99 ms` `-94%`, `lsfg_gpu=36.70 ms`), output **`45.4–47.0 fps`** (`+90%` vs pre-fix `24.7 fps`, `+72%` vs Baseline #2 `720p` LSFG `27.4 fps`).
+
+---
+
+## [M7 — Track 10] — 2026-12-19 (Zero-Record Built-In SM3.0 Shader Pre-Compilation via `VK_EXT_graphics_pipeline_library` + Hybrid Non-GPL Fallback)
 
 > **Scope note:** Implements Track 10 end-to-end across the portable `White_Data/` SM3.0 shader scanner, out-of-tree DXVK `VK_EXT_graphics_pipeline_library` (GPL) 4-library fast-linking & standalone pre-compiler, and the isolated `:precompile` Android Launcher UI. Verified live on Redmi `2209116AG` across both Turnip Vulkan 1.3 (GPL) and System Stock Vulkan 1.1 (Hybrid Fallback).
 
