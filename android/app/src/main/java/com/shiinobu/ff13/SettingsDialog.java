@@ -240,7 +240,7 @@ public final class SettingsDialog {
                    : "Lower resolution or disable MSAA for maximum mobile GPU performance.");
 
         label(act, card, "Internal Resolution (restart)");
-        addChipGrid(act, card, new String[] { "240p", "360p", "480p", "540p", "720p", "1080p" },
+        addChipGrid(act, card, new String[] { "240p", "360p", "480p", "540p", "576p FSR Q", "720p", "1080p" },
             s.resPresetIndex(), 3, idx -> {
                 s.setResolution(AppSettings.RES_PRESETS[idx][0], AppSettings.RES_PRESETS[idx][1]);
                 if (cb != null) cb.onSettingsChanged();
@@ -326,8 +326,13 @@ public final class SettingsDialog {
         addSwitch(act, card, "PostFX Master (Glare / DOF / Blur)", null, s.gfxPostFx(), v -> {
             s.setGfxPostFx(v); if (cb != null) cb.onSettingsChanged();
         });
-        addSwitch(act, card, "Shadows (Shadow Map & Projection)", null, s.gfxShadows(), v -> {
-            s.setGfxShadows(v); if (cb != null) cb.onSettingsChanged();
+        label(act, card, "Shadows (live - Half-Rate cuts shadow GPU cost 50%)");
+        int[] shModes = new int[] { 1, 2, 0 };
+        int shIdx = s.gfxShadowsMode() == 1 ? 0 : (s.gfxShadowsMode() == 2 ? 1 : 2);
+        addChipRow(act, card, new String[] { "Full", "Half-Rate", "Off" }, shIdx, idx -> {
+            s.setGfxShadowsMode(shModes[idx]);
+            if (cb != null) cb.onSettingsChanged();
+            refresh.run();
         });
         addSwitch(act, card, "Bloom / Glare", null, s.gfxBloom(), v -> {
             s.setGfxBloom(v); if (cb != null) cb.onSettingsChanged();
@@ -507,11 +512,22 @@ public final class SettingsDialog {
         LinearLayout subWrap = new LinearLayout(act);
         subWrap.setOrientation(LinearLayout.VERTICAL);
         label(act, subWrap, "Optical Flow Scale (live)");
-        int[] flowVals = new int[] { 50, 75, 100 };
-        int flowIdx = s.lsfgFlowScale() <= 60 ? 0 : (s.lsfgFlowScale() <= 85 ? 1 : 2);
-        addChipRow(act, subWrap, new String[] { "50%", "75%", "100%" }, flowIdx, idx -> {
+        int[] flowVals = new int[] { 25, 35, 50, 75, 100 };
+        int curFlow = s.lsfgFlowScale();
+        int flowIdx = curFlow <= 30 ? 0 : (curFlow <= 42 ? 1 : (curFlow <= 62 ? 2 : (curFlow <= 85 ? 3 : 4)));
+        addChipRow(act, subWrap, new String[] { "25%", "35%", "50%", "75%", "100%" }, flowIdx, idx -> {
             if (!lsfgActive) return;
             s.setLsfgFlowScale(flowVals[idx]);
+            if (cb != null) cb.onSettingsChanged();
+            refresh.run();
+        });
+        label(act, subWrap, "LSFG Compute Resolution (live - keeps native crisp)");
+        int[] maxHVals = new int[] { 432, 480, 540, 0 };
+        int curMaxH = s.lsfgMaxHeight();
+        int maxHIdx = (curMaxH == 0) ? 3 : (curMaxH <= 448 ? 0 : (curMaxH <= 500 ? 1 : 2));
+        addChipRow(act, subWrap, new String[] { "432p", "480p", "540p", "Native" }, maxHIdx, idx -> {
+            if (!lsfgActive) return;
+            s.setLsfgMaxHeight(maxHVals[idx]);
             if (cb != null) cb.onSettingsChanged();
             refresh.run();
         });

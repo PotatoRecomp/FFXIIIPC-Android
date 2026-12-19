@@ -687,16 +687,27 @@ bool record_upscale_to_swap(
     float sharp = std::clamp(g_fsr_sharpness.load(std::memory_order_relaxed), 0, 100) / 100.0f;
     bool needEasu = (mode >= 2) && (srcW < F.swapW || srcH < F.swapH);
 
+    /* On mobile TBDR GPUs (Adreno 618 / Mali), running 12-tap EASU at full 1920x1080 into an
+     * intermediate RT and then RCAS at 1920x1080 costs ~15 ms/frame. Cap EASU intermediate
+     * height to 720p (when srcH < 720 && swapH > 720) so EASU shades -56% fewer pixels/bandwidth
+     * and RCAS sharpens + hardware-upscales 720p -> swapchain directly in 1 pass. */
+    uint32_t midW = F.swapW, midH = F.swapH;
+    if (srcH < 720u && F.swapH > 720u) {
+        midH = 720u;
+        midW = std::max(64u, (uint32_t)(((uint64_t)F.swapW * midH + F.swapH / 2u) / F.swapH));
+        midW = (midW + 1u) & ~1u;
+    }
+
     if (needEasu && sharp > 0.01f) {
-        if (F.midImg.image == VK_NULL_HANDLE || F.midImg.w != F.swapW || F.midImg.h != F.swapH) {
-            if (!create_work_image(args, F.midImg, F.swapW, F.swapH, F.format, F.rpMid)) return false;
+        if (F.midImg.image == VK_NULL_HANDLE || F.midImg.w != midW || F.midImg.h != midH) {
+            if (!create_work_image(args, F.midImg, midW, midH, F.format, F.rpMid)) return false;
         }
         VkDescriptorSet ds1 = bind_view_locked(srcView);
-        draw_pass_locked(cmd, F.rpMid, F.midImg.fb, F.pipeEasuMid, ds1, srcW, srcH, F.swapW, F.swapH, 0.0f);
+        draw_pass_locked(cmd, F.rpMid, F.midImg.fb, F.pipeEasuMid, ds1, srcW, srcH, midW, midH, 0.0f);
 
         VkDescriptorSet ds2 = bind_view_locked(F.midImg.view);
         draw_pass_locked(cmd, F.rpPresent, F.swapFbs[swapIdx], F.pipeRcasPresent, ds2,
-                         F.swapW, F.swapH, F.swapW, F.swapH, sharp);
+                         midW, midH, F.swapW, F.swapH, sharp);
     } else if (needEasu) {
         VkDescriptorSet ds1 = bind_view_locked(srcView);
         draw_pass_locked(cmd, F.rpPresent, F.swapFbs[swapIdx], F.pipeEasuPresent, ds1,
@@ -807,15 +818,22 @@ int present_standalone(const FF13LsfgPresentArgs *args) {
     float sharp = std::clamp(g_fsr_sharpness.load(std::memory_order_relaxed), 0, 100) / 100.0f;
     bool needEasu = (mode >= 2) && (srcW < F.swapW || srcH < F.swapH);
 
+    uint32_t midW = F.swapW, midH = F.swapH;
+    if (srcH < 720u && F.swapH > 720u) {
+        midH = 720u;
+        midW = std::max(64u, (uint32_t)(((uint64_t)F.swapW * midH + F.swapH / 2u) / F.swapH));
+        midW = (midW + 1u) & ~1u;
+    }
+
     if (needEasu && sharp > 0.01f) {
-        if (F.midImg.image == VK_NULL_HANDLE || F.midImg.w != F.swapW || F.midImg.h != F.swapH) {
-            if (!create_work_image(args, F.midImg, F.swapW, F.swapH, F.format, F.rpMid)) return 0;
+        if (F.midImg.image == VK_NULL_HANDLE || F.midImg.w != midW || F.midImg.h != midH) {
+            if (!create_work_image(args, F.midImg, midW, midH, F.format, F.rpMid)) return 0;
         }
         VkDescriptorSet ds1 = bind_view_locked(F.standaloneSrc.view);
-        draw_pass_locked(sl.cmd, F.rpMid, F.midImg.fb, F.pipeEasuMid, ds1, srcW, srcH, F.swapW, F.swapH, 0.0f);
+        draw_pass_locked(sl.cmd, F.rpMid, F.midImg.fb, F.pipeEasuMid, ds1, srcW, srcH, midW, midH, 0.0f);
         VkDescriptorSet ds2 = bind_view_locked(F.midImg.view);
         draw_pass_locked(sl.cmd, F.rpPresent, F.swapFbs[args->curImageIndex], F.pipeRcasPresent, ds2,
-                         F.swapW, F.swapH, F.swapW, F.swapH, sharp);
+                         midW, midH, F.swapW, F.swapH, sharp);
     } else if (needEasu) {
         VkDescriptorSet ds1 = bind_view_locked(F.standaloneSrc.view);
         draw_pass_locked(sl.cmd, F.rpPresent, F.swapFbs[args->curImageIndex], F.pipeEasuPresent, ds1,

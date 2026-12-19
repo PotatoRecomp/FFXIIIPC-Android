@@ -1,17 +1,20 @@
 #version 450
+precision mediump float;
+precision mediump int;
 
 /* AMD FidelityFX FSR 1.0 EASU (Edge-Adaptive Spatial Upsampling) fragment shader.
  * 12-tap directional Lanczos2 filter with local gradient anisotropy and 2x2 anti-ringing.
+ * Uses mediump (fp16) ALU on Adreno/Mali for 2x throughput while keeping UV math highp.
  */
 layout(set = 0, binding = 0) uniform sampler2D uSrc;
 
 layout(push_constant) uniform PushConsts {
-    vec4 con0; /* xy = srcSize, zw = 1.0 / srcSize */
-    vec4 con1; /* x = sharpness (unused in EASU), yzw = reserved */
+    highp vec4 con0; /* xy = srcSize, zw = 1.0 / srcSize */
+    highp vec4 con1; /* x = sharpness (unused in EASU), yzw = reserved */
 } pc;
 
-layout(location = 0) in vec2 vUV;
-layout(location = 0) out vec4 oColor;
+layout(location = 0) in highp vec2 vUV;
+layout(location = 0) out mediump vec4 oColor;
 
 float luma(vec3 c) {
     return 0.5 * c.g + 0.25 * (c.r + c.b);
@@ -63,12 +66,12 @@ void easuTap(inout vec3 aC, inout float aW, vec2 off, vec2 dir, vec2 len, float 
 }
 
 void main() {
-    vec2 srcSize = pc.con0.xy;
-    vec2 invSrc  = pc.con0.zw;
+    highp vec2 srcSize = pc.con0.xy;
+    highp vec2 invSrc  = pc.con0.zw;
 
-    vec2 pp = vUV * srcSize - vec2(0.5);
-    vec2 fp = floor(pp);
-    pp -= fp;
+    highp vec2 ppH = vUV * srcSize - vec2(0.5);
+    highp vec2 fp  = floor(ppH);
+    vec2 pp        = vec2(ppH - fp);
 
     /* Sample 12-tap cross around (fp + 0.5):
      *      b  c
@@ -76,7 +79,7 @@ void main() {
      *   i  j  k  l
      *      n  o
      */
-    vec2 base = (fp + vec2(0.5)) * invSrc;
+    highp vec2 base = (fp + vec2(0.5)) * invSrc;
     vec3 b = texture(uSrc, base + vec2( 0.0, -1.0) * invSrc).rgb;
     vec3 c = texture(uSrc, base + vec2( 1.0, -1.0) * invSrc).rgb;
     vec3 e = texture(uSrc, base + vec2(-1.0,  0.0) * invSrc).rgb;

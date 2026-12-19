@@ -1,24 +1,27 @@
 #version 450
+precision mediump float;
+precision mediump int;
 
 /* AMD FidelityFX FSR 1.0 RCAS (Robust Contrast-Adaptive Sharpening) fragment shader.
  * 5-tap cross filter with per-pixel anti-ringing lobe clamp.
+ * Uses mediump (fp16) ALU on Adreno/Mali for 2x throughput while keeping UV math highp.
  */
 layout(set = 0, binding = 0) uniform sampler2D uSrc;
 
 layout(push_constant) uniform PushConsts {
-    vec4 con0; /* xy = srcSize, zw = 1.0 / srcSize */
-    vec4 con1; /* x = sharpness in [0.0..1.0], yzw = reserved */
+    highp vec4 con0; /* xy = srcSize, zw = 1.0 / srcSize */
+    highp vec4 con1; /* x = sharpness in [0.0..1.0], yzw = reserved */
 } pc;
 
-layout(location = 0) in vec2 vUV;
-layout(location = 0) out vec4 oColor;
+layout(location = 0) in highp vec2 vUV;
+layout(location = 0) out mediump vec4 oColor;
 
 float luma(vec3 c) {
     return 0.5 * c.g + 0.25 * (c.r + c.b);
 }
 
 void main() {
-    vec2 inv = pc.con0.zw;
+    highp vec2 inv = pc.con0.zw;
     vec3 b = texture(uSrc, vUV + vec2( 0.0, -inv.y)).rgb;
     vec3 d = texture(uSrc, vUV + vec2(-inv.x,  0.0)).rgb;
     vec3 e = texture(uSrc, vUV).rgb;

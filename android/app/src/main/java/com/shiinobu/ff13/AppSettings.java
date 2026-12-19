@@ -51,6 +51,7 @@ public final class AppSettings {
         { 640,  360 },
         { 854,  480 },
         { 960,  540 },
+        { 1024, 576 },
         { 1280, 720 },
         { 1920, 1080 },
     };
@@ -59,6 +60,7 @@ public final class AppSettings {
         "640x360 (360p - Ultra Fast)",
         "854x480 (480p - Fast)",
         "960x540 (540p - Balanced)",
+        "1024x576 (720p FSR Quality - -36% GPU)",
         "1280x720 (720p - Native HD)",
         "1920x1080 (1080p - High)",
     };
@@ -373,7 +375,7 @@ public final class AppSettings {
         for (int i = 0; i < RES_PRESETS.length; i++) {
             if (RES_PRESETS[i][0] == w && RES_PRESETS[i][1] == h) return i;
         }
-        return 4; // 720p
+        return 5; // 720p
     }
 
     // ---- Graphics & Raw Performance Effects ----
@@ -393,8 +395,19 @@ public final class AppSettings {
         return 1;
     }
 
-    public boolean gfxShadows()         { return prefs.getBoolean("gfx_shadows", true); }
-    public void setGfxShadows(boolean v){ prefs.edit().putBoolean("gfx_shadows", v).commit(); }
+    // 0=Off, 1=Full (every frame), 2=Half-Rate (every 2nd frame, flicker-free)
+    public int gfxShadowsMode() {
+        if (prefs.contains("gfx_shadows_mode")) {
+            return Math.max(0, Math.min(2, prefs.getInt("gfx_shadows_mode", 1)));
+        }
+        return prefs.getBoolean("gfx_shadows", true) ? 1 : 0;
+    }
+    public void setGfxShadowsMode(int m) {
+        int c = Math.max(0, Math.min(2, m));
+        prefs.edit().putInt("gfx_shadows_mode", c).putBoolean("gfx_shadows", c != 0).commit();
+    }
+    public boolean gfxShadows()         { return gfxShadowsMode() != 0; }
+    public void setGfxShadows(boolean v){ setGfxShadowsMode(v ? 1 : 0); }
 
     public boolean gfxBloom()           { return prefs.getBoolean("gfx_bloom", true); }
     public void setGfxBloom(boolean v)  { prefs.edit().putBoolean("gfx_bloom", v).commit(); }
@@ -435,6 +448,7 @@ public final class AppSettings {
         if (preset == 0) {
             e.putInt("gfx_msaa", 0)
              .putInt("gfx_shadow_res", 1024)
+             .putInt("gfx_shadows_mode", 1)
              .putBoolean("gfx_shadows", true)
              .putBoolean("gfx_bloom", true)
              .putBoolean("gfx_dof", true)
@@ -450,6 +464,7 @@ public final class AppSettings {
         } else if (preset == 1) {
             e.putInt("gfx_msaa", 0)
              .putInt("gfx_shadow_res", 256)
+             .putInt("gfx_shadows_mode", 2)
              .putBoolean("gfx_shadows", true)
              .putBoolean("gfx_bloom", false)
              .putBoolean("gfx_dof", false)
@@ -467,6 +482,7 @@ public final class AppSettings {
         } else {
             e.putInt("gfx_msaa", 0)
              .putInt("gfx_shadow_res", 256)
+             .putInt("gfx_shadows_mode", 0)
              .putBoolean("gfx_shadows", false)
              .putBoolean("gfx_bloom", false)
              .putBoolean("gfx_dof", false)
@@ -520,7 +536,7 @@ public final class AppSettings {
     public void setFsrSharpness(int pct) { prefs.edit().putInt("fsr_sharpness", Math.max(0, Math.min(100, pct))).commit(); }
 
     // ---- DXVK Tweaks ----
-    public int dxvkMaxLatency() { return prefs.getInt("dxvk_max_latency", 2); }
+    public int dxvkMaxLatency() { return prefs.getInt("dxvk_max_latency", 3); }
     public void setDxvkMaxLatency(int v) { prefs.edit().putInt("dxvk_max_latency", Math.max(1, Math.min(4, v))).commit(); }
 
     public boolean dxvkVsync() { return prefs.getBoolean("dxvk_vsync", false); }
@@ -620,8 +636,14 @@ public final class AppSettings {
     public int lsfgMultiplier() { return prefs.getInt("lsfg_multiplier", 1); } // 1=Off, 2, 3, 4
     public void setLsfgMultiplier(int m) { prefs.edit().putInt("lsfg_multiplier", Math.max(1, Math.min(4, m))).commit(); }
 
-    public int lsfgFlowScale() { return prefs.getInt("lsfg_flow_scale", 75); } // 25..100
+    public int lsfgFlowScale() { return prefs.getInt("lsfg_flow_scale", 35); } // 25..100
     public void setLsfgFlowScale(int f) { prefs.edit().putInt("lsfg_flow_scale", Math.max(25, Math.min(100, f))).commit(); }
+
+    public int lsfgMaxHeight() { return prefs.getInt("lsfg_max_height", 480); } // 0=Native, 432/480/540
+    public void setLsfgMaxHeight(int h) {
+        int c = (h <= 0) ? 0 : Math.max(240, Math.min(720, h));
+        prefs.edit().putInt("lsfg_max_height", c).commit();
+    }
 
     public boolean lsfgPerfMode() { return prefs.getBoolean("lsfg_perf_mode", true); }
     public void setLsfgPerfMode(boolean v) { prefs.edit().putBoolean("lsfg_perf_mode", v).commit(); }
@@ -698,7 +720,7 @@ public final class AppSettings {
             Os.setenv("FF13_HEIGHT", String.valueOf(resHeight()), true);
             Os.setenv("FF13_MSAA", String.valueOf(msaaSamples()), true);
             Os.setenv("FF13_SHADOW_RES", String.valueOf(shadowRes()), true);
-            Os.setenv("FF13_GFX_SHADOWS", gfxShadows() ? "1" : "0", true);
+            Os.setenv("FF13_GFX_SHADOWS", String.valueOf(gfxShadowsMode()), true);
             Os.setenv("FF13_GFX_BLOOM", gfxBloom() ? "1" : "0", true);
             Os.setenv("FF13_GFX_DOF", gfxDof() ? "1" : "0", true);
             Os.setenv("FF13_GFX_BLUR", gfxBlur() ? "1" : "0", true);
@@ -756,6 +778,7 @@ public final class AppSettings {
             String dll = resolveLsfgDll(ctx);
             Os.setenv("FF13_LSFG_MULT", String.valueOf(lsfgMultiplier()), true);
             Os.setenv("FF13_LSFG_FLOW", String.valueOf(lsfgFlowScale()), true);
+            Os.setenv("FF13_LSFG_MAX_H", String.valueOf(lsfgMaxHeight()), true);
             Os.setenv("FF13_LSFG_PERF", lsfgPerfMode() ? "1" : "0", true);
             Os.setenv("FF13_LSFG_BYPASS_FMV", lsfgBypassFmv() ? "1" : "0", true);
             Os.setenv("FF13_LSFG_DLL", dll, true);

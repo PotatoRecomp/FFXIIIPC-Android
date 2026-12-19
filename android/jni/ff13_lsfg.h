@@ -9,6 +9,7 @@ extern "C" {
 
 __attribute__((visibility("default"))) void  ff13_lsfg_init_from_env(const char *cache_dir);
 __attribute__((visibility("default"))) void  ff13_lsfg_set_config(int multiplier, int flow_scale, int perf_mode, const char *dll_path);
+__attribute__((visibility("default"))) void  ff13_lsfg_set_max_height(int max_height);
 __attribute__((visibility("default"))) void  ff13_lsfg_set_bypass_fmv(int enabled);
 __attribute__((visibility("default"))) void  ff13_lsfg_set_fmv_active(int active);
 __attribute__((visibility("default"))) int   ff13_lsfg_validate_dll(const char *dll_path, char *err_buf, size_t err_sz);

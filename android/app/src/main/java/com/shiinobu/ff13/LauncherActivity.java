@@ -412,7 +412,7 @@ public class LauncherActivity extends Activity {
             "Resolution, MSAA, and shadow map size apply on launch. Lowering resolution or disabling MSAA gives huge TBDR gains.");
 
         sectionLabel(card, "Internal Resolution");
-        String[] resShort = new String[] { "240p", "360p", "480p", "540p", "720p", "1080p" };
+        String[] resShort = new String[] { "240p", "360p", "480p", "540p", "576p FSR Q", "720p", "1080p" };
         addChipGrid(card, resShort, settings.resPresetIndex(), 3, idx -> {
             settings.setResolution(AppSettings.RES_PRESETS[idx][0], AppSettings.RES_PRESETS[idx][1]);
             buildPage();
@@ -451,10 +451,13 @@ public class LauncherActivity extends Activity {
         LinearLayout presetRow = new LinearLayout(this);
         presetRow.setOrientation(LinearLayout.HORIZONTAL);
         TextView pDef = pillButton("Default", false);
+        pDef.setTextSize(12.5f); pDef.setSingleLine(true); pDef.setPadding(dp(8), dp(10), dp(8), dp(10));
         pDef.setOnClickListener(v -> { settings.applyGfxPreset(0); buildPage(); });
         TextView pPerf = pillButton("Performance", false);
+        pPerf.setTextSize(12.5f); pPerf.setSingleLine(true); pPerf.setPadding(dp(8), dp(10), dp(8), dp(10));
         pPerf.setOnClickListener(v -> { settings.applyGfxPreset(1); buildPage(); });
         TextView pUltra = pillButton("Ultra Raw", false);
+        pUltra.setTextSize(12.5f); pUltra.setSingleLine(true); pUltra.setPadding(dp(8), dp(10), dp(8), dp(10));
         pUltra.setOnClickListener(v -> { settings.applyGfxPreset(2); buildPage(); });
         presetRow.addView(pDef, weight1(0));
         presetRow.addView(pPerf, weight1(dp(6)));
@@ -462,7 +465,13 @@ public class LauncherActivity extends Activity {
         card.addView(presetRow, matchWrap());
 
         addSwitchRow(card, "PostFX Master (Glare / DOF / Blur)", null, settings.gfxPostFx(), v -> settings.setGfxPostFx(v));
-        addSwitchRow(card, "Shadows (Shadow Map & Projection)", null, settings.gfxShadows(), v -> settings.setGfxShadows(v));
+        sectionLabel(card, "Shadows (Half-Rate cuts shadow GPU cost 50%)");
+        int[] shModes = new int[] { 1, 2, 0 };
+        int shIdx = settings.gfxShadowsMode() == 1 ? 0 : (settings.gfxShadowsMode() == 2 ? 1 : 2);
+        addChipRow(card, new String[] { "Full", "Half-Rate", "Off" }, shIdx, idx -> {
+            settings.setGfxShadowsMode(shModes[idx]);
+            buildPage();
+        });
         addSwitchRow(card, "Bloom / Glare", null, settings.gfxBloom(), v -> settings.setGfxBloom(v));
         addSwitchRow(card, "Depth of Field (DOF)", null, settings.gfxDof(), v -> settings.setGfxDof(v));
         addSwitchRow(card, "Blur & Radial Blur", null, settings.gfxBlur(), v -> settings.setGfxBlur(v));
@@ -621,12 +630,22 @@ public class LauncherActivity extends Activity {
         boolean lsfgActive = hasDll && settings.lsfgMultiplier() > 1;
         LinearLayout subWrap = new LinearLayout(this);
         subWrap.setOrientation(LinearLayout.VERTICAL);
-        sectionLabel(subWrap, "Flow Scale");
-        int[] flowVals = new int[] { 50, 75, 100 };
-        int flowIdx = settings.lsfgFlowScale() <= 60 ? 0 : (settings.lsfgFlowScale() <= 85 ? 1 : 2);
-        addChipRow(subWrap, new String[] { "50%", "75%", "100%" }, flowIdx, idx -> {
+        sectionLabel(subWrap, "Flow Scale (25-35% recommended for mobile GPU)");
+        int[] flowVals = new int[] { 25, 35, 50, 75, 100 };
+        int curFlow = settings.lsfgFlowScale();
+        int flowIdx = curFlow <= 30 ? 0 : (curFlow <= 42 ? 1 : (curFlow <= 62 ? 2 : (curFlow <= 85 ? 3 : 4)));
+        addChipRow(subWrap, new String[] { "25%", "35%", "50%", "75%", "100%" }, flowIdx, idx -> {
             if (!lsfgActive) return;
             settings.setLsfgFlowScale(flowVals[idx]);
+            buildPage();
+        });
+        sectionLabel(subWrap, "LSFG Compute Resolution (keeps native frames crisp)");
+        int[] maxHVals = new int[] { 432, 480, 540, 0 };
+        int curMaxH = settings.lsfgMaxHeight();
+        int maxHIdx = (curMaxH == 0) ? 3 : (curMaxH <= 448 ? 0 : (curMaxH <= 500 ? 1 : 2));
+        addChipRow(subWrap, new String[] { "432p", "480p", "540p", "Native" }, maxHIdx, idx -> {
+            if (!lsfgActive) return;
+            settings.setLsfgMaxHeight(maxHVals[idx]);
             buildPage();
         });
         addSwitchRow(subWrap, "Auto-Bypass during Bink2 FMV", null, settings.lsfgBypassFmv(), v -> {

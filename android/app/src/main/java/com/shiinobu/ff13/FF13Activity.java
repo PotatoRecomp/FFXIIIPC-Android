@@ -30,6 +30,7 @@ public class FF13Activity extends SDLActivity {
     public static native int     nativeHasPhysicalGamepad();
     public static native String  nativeGetGpuDriverName();
     public static native void    nativeSetLsfgConfig(int mult, int flowScale, boolean perfMode, String dllPath);
+    public static native void    nativeSetLsfgMaxHeight(int maxHeight);
     public static native void    nativeSetLsfgBypassFmv(boolean enabled);
     public static native String  nativeValidateLsfgDll(String dllPath);
     public static native String  nativeGetLsfgStatus();
@@ -41,7 +42,7 @@ public class FF13Activity extends SDLActivity {
     public static native int     nativeIsBinkPlaying();
     public static native int     nativeIsBinkDummy();
     public static native int     nativeGetShaderCompilePending();
-    public static native void    nativeSetGfxOpts(boolean shadows, boolean bloom, boolean dof, boolean blur,
+    public static native void    nativeSetGfxOpts(int shadows, boolean bloom, boolean dof, boolean blur,
                                                   boolean volLight, boolean postfx, int lightingMode,
                                                   boolean particles, boolean fog, int texFilter, int mipLodBias);
     public static native void    nativeSetAudioPerfMode(int mode);
@@ -337,7 +338,7 @@ public class FF13Activity extends SDLActivity {
             nativeSetFpsCap(settings.fpsCap());
             nativeSetFramePacerUnlock(settings.unlockFramePacer());
             nativeSetGfxOpts(
-                settings.gfxShadows(),
+                settings.gfxShadowsMode(),
                 settings.gfxBloom(),
                 settings.gfxDof(),
                 settings.gfxBlur(),
@@ -351,6 +352,7 @@ public class FF13Activity extends SDLActivity {
             );
             nativeSetFsrConfig(settings.fsrMode(), settings.fsrSharpness());
             nativeSetLsfgBypassFmv(settings.lsfgBypassFmv());
+            nativeSetLsfgMaxHeight(settings.lsfgMaxHeight());
             nativeSetLsfgConfig(
                 settings.lsfgMultiplier(),
                 settings.lsfgFlowScale(),
