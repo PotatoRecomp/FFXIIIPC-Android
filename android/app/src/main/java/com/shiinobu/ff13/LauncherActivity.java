@@ -84,6 +84,7 @@ public class LauncherActivity extends Activity {
     private EditText pathInput;
     private TextView cleanBadgeView;
     private TextView statusView;
+    private TextView gplStatView;
     private TextView playBtn;
     private LinearLayout betaBannerCard;
     private TextView betaBannerBody;
@@ -175,6 +176,9 @@ public class LauncherActivity extends Activity {
         FF13Log.recordProcessExitReasons(this, settings);
         if (permCard != null) {
             permCard.setVisibility(hasStoragePermission() ? View.GONE : View.VISIBLE);
+        }
+        if (gplStatView != null) {
+            gplStatView.setText("Shader Cache: " + settings.gplPrecompileStatusLabel(this));
         }
         refreshVerify();
     }
@@ -532,6 +536,18 @@ public class LauncherActivity extends Activity {
         drvBtns.addView(switchDrv, weight1(dp(8)));
         card.addView(drvBtns, matchWrap());
 
+        addSwitchRow(card, "Vulkan GPL Fast-Link (Auto Hybrid Fallback)",
+            "Uses VK_EXT_graphics_pipeline_library on Vulkan 1.3 / custom Turnip drivers; falls back to Hybrid Cache on Stock 1.1/1.2.",
+            settings.dxvkGpl(), v -> { settings.setDxvkGpl(v); buildPage(); });
+
+        gplStatView = text("Shader Cache: " + settings.gplPrecompileStatusLabel(this), 11.5f, SUB, false);
+        gplStatView.setPadding(0, dp(4), 0, dp(6));
+        card.addView(gplStatView);
+
+        TextView preFull = pillButton("Pre-compile Shaders (Full)", false);
+        preFull.setOnClickListener(v -> launchPrecompile(false));
+        card.addView(preFull, matchWrap());
+
         addSwitchRow(card, "DXVK Async Pipelines (Flicker-Free)",
             "Compiles blended VFX pipelines off-thread while keeping 3D characters/world synchronous.",
             settings.dxvkAsync(), v -> settings.setDxvkAsync(v));
@@ -549,7 +565,12 @@ public class LauncherActivity extends Activity {
             File d = settings.dxvkCacheDir();
             AppSettings.deleteRecursively(d);
             d.mkdirs();
-            Toast.makeText(this, "DXVK cache cleared.", Toast.LENGTH_SHORT).show();
+            if (getCacheDir() != null) {
+                AppSettings.deleteRecursively(new File(getCacheDir(), "mesa_shader_cache"));
+                AppSettings.deleteRecursively(new File(getCacheDir(), "xdg_cache"));
+            }
+            buildPage();
+            Toast.makeText(this, "DXVK, GPL & Mesa shader caches cleared.", Toast.LENGTH_SHORT).show();
         });
         TextView clrLsfg = pillButton("Clear LSFG Cache", false);
         clrLsfg.setOnClickListener(v -> {
@@ -645,8 +666,12 @@ public class LauncherActivity extends Activity {
     private void openDriverChooser() {
         List<GpuDrivers.Driver> installed = GpuDrivers.installed(this);
         List<String> labels = new ArrayList<>();
-        labels.add("System Stock Vulkan");
-        for (GpuDrivers.Driver d : installed) labels.add(d.label());
+        String sysBadge = GpuDrivers.formatCapsBadge(GpuDrivers.systemCaps(this));
+        labels.add(sysBadge.isEmpty() ? "System Stock Vulkan" : ("System Stock Vulkan\n" + sysBadge));
+        for (GpuDrivers.Driver d : installed) {
+            String badge = GpuDrivers.formatCapsBadge(GpuDrivers.caps(d));
+            labels.add(badge.isEmpty() ? d.label() : (d.label() + "\n" + badge));
+        }
 
         new AlertDialog.Builder(this)
             .setTitle("Select Vulkan GPU Driver")
@@ -1132,12 +1157,39 @@ public class LauncherActivity extends Activity {
         }, "ff13-restart").start();
     }
 
+    private void launchPrecompile(boolean launchAfter) {
+        if (!lastVerifyCanLaunch) {
+            Toast.makeText(this, "Place CLEAN Steam White_Data/ in your workspace folder first.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        String dir = AppSettings.normalizeGameDir(pathInput != null ? pathInput.getText().toString().trim() : settings.gameDir());
+        if (pathInput != null) pathInput.setText(dir);
+        settings.setGameDir(dir);
+        settings.ensureWorkspaceDirs(this);
+        String saveDir = settings.savesDir(this).getAbsolutePath();
+
+        Intent intent = new Intent(this, ShaderPrecompileActivity.class);
+        intent.putExtra(ShaderPrecompileActivity.EXTRA_GAME_DIR, dir);
+        intent.putExtra(ShaderPrecompileActivity.EXTRA_SAVE_DIR, saveDir);
+        intent.putExtra(ShaderPrecompileActivity.EXTRA_LAUNCH_AFTER, launchAfter);
+        intent.putExtra(ShaderPrecompileActivity.EXTRA_MODE, 0);
+        startActivity(intent);
+        if (launchAfter) finish();
+    }
+
     private void launchGame() {
         String dir = AppSettings.normalizeGameDir(pathInput != null ? pathInput.getText().toString().trim() : settings.gameDir());
         if (pathInput != null) pathInput.setText(dir);
         settings.setGameDir(dir);
         settings.ensureWorkspaceDirs(this);
         String saveDir = settings.savesDir(this).getAbsolutePath();
+
+        if (settings.needsFirstTimePrecompile(this)) {
+            FF13Log.logEvent(this, settings, "PRECOMPILE",
+                "Mandatory 1x Full pre-compile for driver " + settings.driverCacheHash(this));
+            launchPrecompile(true);
+            return;
+        }
 
         FF13Log.logEvent(this, settings, "LAUNCH",
             "Launching FF13Activity | " + FF13Log.deviceBanner(this, settings));

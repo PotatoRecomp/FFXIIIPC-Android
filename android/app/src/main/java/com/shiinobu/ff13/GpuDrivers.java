@@ -243,10 +243,18 @@ public final class GpuDrivers {
 
     /** Reads driver capability report written by native ff13_gpu_driver.cpp. */
     public static Map<String, String> caps(Driver driver) {
+        if (driver == null) return new HashMap<>();
+        return readCapsFile(new File(driver.dir, "caps.txt"));
+    }
+
+    public static Map<String, String> systemCaps(Context ctx) {
+        if (ctx == null) return new HashMap<>();
+        return readCapsFile(new File(root(ctx), "system_caps.txt"));
+    }
+
+    private static Map<String, String> readCapsFile(File f) {
         Map<String, String> out = new HashMap<>();
-        if (driver == null) return out;
-        File f = new File(driver.dir, "caps.txt");
-        if (!f.isFile()) return out;
+        if (f == null || !f.isFile()) return out;
         try {
             String text = new String(readAll(new FileInputStream(f)), StandardCharsets.UTF_8);
             for (String line : text.split("\n")) {
@@ -258,12 +266,33 @@ public final class GpuDrivers {
         return out;
     }
 
+    /** Formats a short capability summary badge for Switch Driver / GPU cards. */
+    public static String formatCapsBadge(Map<String, String> caps) {
+        if (caps == null || !"ok".equals(caps.get("probe"))) return "";
+        StringBuilder sb = new StringBuilder("[");
+        String api = caps.get("api");
+        if (api != null && api.length() >= 3) {
+            int dot2 = api.indexOf('.', api.indexOf('.') + 1);
+            sb.append("Vk ").append(dot2 > 0 ? api.substring(0, dot2) : api);
+        }
+        boolean gplFast = "1".equals(caps.get("gpl_fastlink"));
+        sb.append(gplFast ? " \u00B7 GPL" : " \u00B7 Hybrid");
+        if ("1".equals(caps.get("bc"))) sb.append(" \u00B7 BC");
+        else if ("1".equals(caps.get("etc2"))) sb.append(" \u00B7 ETC2");
+        if ("1".equals(caps.get("ahb"))) sb.append(" \u00B7 AHB");
+        sb.append("]");
+        return sb.toString();
+    }
+
     /** Configures FF13_GPU_* environment variables before native libs initialize Vulkan. */
     public static void applyToGame(Context ctx, AppSettings settings) {
         try {
             Os.unsetenv("FF13_GPU_DRIVER");
             Os.unsetenv("FF13_GPU_HOOK_DIR");
             Os.unsetenv("FF13_GPU_DRIVER_MARKER");
+            File sysCaps = new File(root(ctx), "system_caps.txt");
+            if (sysCaps.getParentFile() != null) sysCaps.getParentFile().mkdirs();
+            Os.setenv("FF13_SYS_GPU_CAPS", sysCaps.getAbsolutePath(), true);
         } catch (Exception ignored) {
         }
         Driver driver = find(ctx, settings.gpuDriverId());

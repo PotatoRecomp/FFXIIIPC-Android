@@ -541,6 +541,71 @@ public final class AppSettings {
     public boolean dxvkAsync() { return prefs.getBoolean("dxvk_async", true); }
     public void setDxvkAsync(boolean v) { prefs.edit().putBoolean("dxvk_async", v).commit(); }
 
+    public boolean dxvkGpl() { return prefs.getBoolean("dxvk_gpl", true); }
+    public void setDxvkGpl(boolean v) { prefs.edit().putBoolean("dxvk_gpl", v).commit(); }
+
+    /** Exact 32-bit FNV-1a hex hash matching dxvk_pipecache_custom.cpp (keyed by active driver .so path). */
+    public String driverCacheHash(Context ctx) {
+        String key = "system_stock";
+        if (ctx != null) {
+            GpuDrivers.Driver drv = GpuDrivers.find(ctx, gpuDriverId());
+            if (drv != null && drv.lib().isFile()) {
+                key = drv.lib().getAbsolutePath();
+            }
+        }
+        int h = (int) 2166136261L;
+        byte[] bytes = key.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        for (byte b : bytes) {
+            h ^= (b & 0xFF);
+            h *= 16777619;
+        }
+        return String.format(java.util.Locale.ROOT, "%08x", h);
+    }
+
+    public File gplPrecompileMarkerFile(Context ctx) {
+        return new File(dxvkCacheDir(), "gpl_precompile_" + driverCacheHash(ctx) + ".done");
+    }
+
+    public File gplHybridMarkerFile(Context ctx) {
+        return new File(dxvkCacheDir(), "gpl_precompile_" + driverCacheHash(ctx) + ".hybrid");
+    }
+
+    /** Full 1x shader pre-compile is mandatory once per active GPU driver (no quick/skip bypass). */
+    public boolean needsFirstTimePrecompile(Context ctx) {
+        File done = gplPrecompileMarkerFile(ctx);
+        if (done.isFile() && readFirstLine(done).startsWith("Full")) return false;
+        File hyb = gplHybridMarkerFile(ctx);
+        if (hyb.isFile() && readFirstLine(hyb).startsWith("Full")) return false;
+        return true;
+    }
+
+    public String gplPrecompileStatusLabel(Context ctx) {
+        File done = gplPrecompileMarkerFile(ctx);
+        if (done.isFile()) {
+            String line = readFirstLine(done);
+            if (line.startsWith("Full")) {
+                return "Ready \u00B7 " + line;
+            }
+        }
+        File hyb = gplHybridMarkerFile(ctx);
+        if (hyb.isFile()) {
+            String line = readFirstLine(hyb);
+            if (line.startsWith("Full")) {
+                return "Hybrid Ready \u00B7 " + line;
+            }
+        }
+        return "Required 1\u00D7 Full compile (runs automatically before Play)";
+    }
+
+    private static String readFirstLine(File f) {
+        try (java.io.BufferedReader br = new java.io.BufferedReader(new java.io.FileReader(f))) {
+            String s = br.readLine();
+            return s != null ? s.trim() : "";
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
     public boolean thermalControl() { return prefs.getBoolean("thermal_control", true); }
     public void setThermalControl(boolean v) { prefs.edit().putBoolean("thermal_control", v).commit(); }
 
@@ -655,6 +720,7 @@ public final class AppSettings {
             Os.setenv("FF13_DXVK_FLOAT_EMU", dxvkFloatEmu() ? "1" : "0", true);
             Os.setenv("FF13_DXVK_TBDR", dxvkTbdrOpt() ? "1" : "0", true);
             Os.setenv("FF13_DXVK_ASYNC", dxvkAsync() ? "1" : "0", true);
+            Os.setenv("FF13_DXVK_GPL", dxvkGpl() ? "1" : "0", true);
             Os.setenv("FF13_THERMAL_CTRL", thermalControl() ? "1" : "0", true);
             Os.setenv("FF13_FSR_MODE", String.valueOf(fsrMode()), true);
             Os.setenv("FF13_FSR_SHARPNESS", String.valueOf(fsrSharpness()), true);
@@ -667,13 +733,16 @@ public final class AppSettings {
             String dxvkCachePath = dxvkCacheDir().getAbsolutePath();
             Os.setenv("DXVK_STATE_CACHE_PATH", dxvkCachePath, true);
             Os.setenv("FF13_VK_PIPE_CACHE_DIR", dxvkCachePath, true);
-            // Persistent Mesa/Turnip disk shader cache on fast internal storage (supports flock/mmap)
+            // Persistent per-driver Mesa/Turnip/PanVK disk shader cache on fast internal storage
+            // so switching between multiple custom .zip drivers never evicts or pollutes entries.
             if (ctx != null && ctx.getCacheDir() != null) {
-                File mesaDir = new File(ctx.getCacheDir(), "mesa_shader_cache");
-                File xdgDir  = new File(ctx.getCacheDir(), "xdg_cache");
+                String drvHash = driverCacheHash(ctx);
+                File mesaDir = new File(new File(ctx.getCacheDir(), "mesa_shader_cache"), drvHash);
+                File xdgDir  = new File(new File(ctx.getCacheDir(), "xdg_cache"), drvHash);
                 mesaDir.mkdirs();
                 xdgDir.mkdirs();
                 Os.setenv("MESA_SHADER_CACHE_DISABLE", "false", true);
+                Os.setenv("MESA_GLSL_CACHE_DISABLE", "false", true);
                 Os.setenv("MESA_SHADER_CACHE_MAX_SIZE", "512M", true);
                 Os.setenv("MESA_SHADER_CACHE_DIR", mesaDir.getAbsolutePath(), true);
                 Os.setenv("XDG_CACHE_HOME", xdgDir.getAbsolutePath(), true);

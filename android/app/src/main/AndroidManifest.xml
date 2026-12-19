@@ -40,6 +40,14 @@
         </activity>
 
         <activity
+            android:name="com.shiinobu.ff13.ShaderPrecompileActivity"
+            android:label="@string/app_name"
+            android:process=":precompile"
+            android:screenOrientation="portrait"
+            android:exported="false"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+
+        <activity
             android:name="com.shiinobu.ff13.FF13Activity"
             android:label="@string/app_name"
             android:process=":game"
