@@ -292,6 +292,20 @@ void B_IDirect3D9_GetAdapterMonitor(CPU *c) {
     RET(0x00200001u, 2);
 }
 
+static bool d3d9_msaa_disabled(void) {
+#ifdef __ANDROID__
+    static int s_disabled = -1;
+    if (s_disabled < 0) {
+        const char *e = getenv("FF13_MSAA");
+        int msaa = e ? atoi(e) : 0;
+        s_disabled = (msaa <= 1) ? 1 : 0;
+    }
+    return s_disabled != 0;
+#else
+    return false;
+#endif
+}
+
 void B_IDirect3D9_CheckDeviceFormat(CPU *c) {
     auto *d3d = (IDirect3D9 *)com_host(ARG(0));
     if (!d3d) { RET((uint32_t)D3DERR_INVALIDCALL, 7); }
@@ -301,6 +315,15 @@ void B_IDirect3D9_CheckDeviceFormat(CPU *c) {
     DWORD usage = ARG(4);
     D3DRESOURCETYPE rtype = (D3DRESOURCETYPE)ARG(5);
     D3DFORMAT check_fmt = (D3DFORMAT)ARG(6);
+    // When MSAA is disabled (1x single-sampled RT), advertising ATOC/A2M1 makes DXVK disable
+    // D3D9 alpha-test in favor of Vulkan alphaToCoverageEnable on 1-sample attachments, which
+    // breaks alpha-tested hair/eyelashes on mobile Stock Vulkan drivers.
+    if (d3d9_msaa_disabled() &&
+        (check_fmt == (D3DFORMAT)MAKEFOURCC('A', 'T', 'O', 'C') ||
+         check_fmt == (D3DFORMAT)MAKEFOURCC('A', '2', 'M', '1'))) {
+        LOG("[d3d9] CheckDeviceFormat(ATOC/A2M1) -> D3DERR_NOTAVAILABLE (MSAA=0; using standard alpha-test)");
+        RET((uint32_t)D3DERR_NOTAVAILABLE, 7);
+    }
     HRESULT hr = d3d->CheckDeviceFormat(adapter, dev_type, adapter_fmt, usage, rtype, check_fmt);
     if (FAILED(hr) && is_block_format(check_fmt) &&
         !(usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL)) &&
@@ -419,6 +442,19 @@ void B_IDirect3DDevice9_Reset(CPU *c) {
     RET((uint32_t)hr, 2);
 }
 
+static std::atomic<void *> g_bc_probe_dev{nullptr};
+static std::atomic<int>    g_bc_probe_mode{0}; // 0=unknown, 1=native BC, 2=ETC2/EAC, 3=A8R8G8B8
+
+static int bc_probe_mode_for(IDirect3DDevice9 *d) {
+    return (g_bc_probe_dev.load(std::memory_order_acquire) == d)
+        ? g_bc_probe_mode.load(std::memory_order_relaxed) : 0;
+}
+
+static void bc_probe_remember(IDirect3DDevice9 *d, int mode) {
+    g_bc_probe_mode.store(mode, std::memory_order_relaxed);
+    g_bc_probe_dev.store(d, std::memory_order_release);
+}
+
 void B_IDirect3DDevice9_CreateTexture(CPU *c) {
     auto *d = (IDirect3DDevice9 *)com_host(ARG(0));
     d3d9_note_dev_method(23u, "CreateTexture");
@@ -429,12 +465,18 @@ void B_IDirect3DDevice9_CreateTexture(CPU *c) {
     D3DFORMAT fmt = (D3DFORMAT)ARG(5);
     D3DPOOL pool = (D3DPOOL)ARG(6);
     IDirect3DTexture9 *tex = nullptr;
-    HRESULT hr = d->CreateTexture(w, h, levels, usage, fmt, pool, &tex, nullptr);
-    if (FAILED(hr) && is_block_format(fmt)) {
+    HRESULT hr = D3DERR_INVALIDCALL;
+    if (is_block_format(fmt)) {
+        int mode = bc_probe_mode_for(d);
         D3DFORMAT etc_fmt = allow_etc2_transcode() ? etc2_for_bc(fmt) : D3DFMT_UNKNOWN;
-        if (etc_fmt != D3DFMT_UNKNOWN) {
+        if (mode == 0 || mode == 1) {
+            hr = d->CreateTexture(w, h, levels, usage, fmt, pool, &tex, nullptr);
+            if (SUCCEEDED(hr) && mode == 0) bc_probe_remember(d, 1);
+        }
+        if (FAILED(hr) && mode != 3 && etc_fmt != D3DFMT_UNKNOWN) {
             hr = d->CreateTexture(w, h, levels, usage, etc_fmt, pool, &tex, nullptr);
             if (SUCCEEDED(hr) && tex) {
+                if (mode == 0) bc_probe_remember(d, 2);
                 bc_emul_set(tex, fmt, etc_fmt);
                 static uint32_t s_etc2_count = 0;
                 if (++s_etc2_count <= 8u || (s_etc2_count % 200u) == 0u) {
@@ -446,6 +488,7 @@ void B_IDirect3DDevice9_CreateTexture(CPU *c) {
         if (FAILED(hr)) {
             hr = d->CreateTexture(w, h, levels, usage, D3DFMT_A8R8G8B8, pool, &tex, nullptr);
             if (SUCCEEDED(hr) && tex) {
+                if (mode == 0) bc_probe_remember(d, 3);
                 bc_emul_set(tex, fmt, D3DFMT_A8R8G8B8);
                 static uint32_t s_bc_fallback_count = 0;
                 if (++s_bc_fallback_count <= 8u || (s_bc_fallback_count % 100u) == 0u) {
@@ -454,6 +497,8 @@ void B_IDirect3DDevice9_CreateTexture(CPU *c) {
                 }
             }
         }
+    } else {
+        hr = d->CreateTexture(w, h, levels, usage, fmt, pool, &tex, nullptr);
     }
     M32(out_va) = SUCCEEDED(hr) ? d3d9_wrap(tex, IFACE_IDirect3DTexture9) : 0u;
     RET((uint32_t)hr, 9);
@@ -469,12 +514,18 @@ void B_IDirect3DDevice9_CreateCubeTexture(CPU *c) {
     D3DFORMAT fmt = (D3DFORMAT)ARG(4);
     D3DPOOL pool = (D3DPOOL)ARG(5);
     IDirect3DCubeTexture9 *tex = nullptr;
-    HRESULT hr = d->CreateCubeTexture(edge, levels, usage, fmt, pool, &tex, nullptr);
-    if (FAILED(hr) && is_block_format(fmt)) {
+    HRESULT hr = D3DERR_INVALIDCALL;
+    if (is_block_format(fmt)) {
+        int mode = bc_probe_mode_for(d);
         D3DFORMAT etc_fmt = allow_etc2_transcode() ? etc2_for_bc(fmt) : D3DFMT_UNKNOWN;
-        if (etc_fmt != D3DFMT_UNKNOWN) {
+        if (mode == 0 || mode == 1) {
+            hr = d->CreateCubeTexture(edge, levels, usage, fmt, pool, &tex, nullptr);
+            if (SUCCEEDED(hr) && mode == 0) bc_probe_remember(d, 1);
+        }
+        if (FAILED(hr) && mode != 3 && etc_fmt != D3DFMT_UNKNOWN) {
             hr = d->CreateCubeTexture(edge, levels, usage, etc_fmt, pool, &tex, nullptr);
             if (SUCCEEDED(hr) && tex) {
+                if (mode == 0) bc_probe_remember(d, 2);
                 bc_emul_set(tex, fmt, etc_fmt);
                 LOG("[d3d9] BC->ETC2 hardware transcode: CreateCubeTexture(%u mips=%u fmt=0x%08X -> 0x%08X)",
                     edge, levels, (uint32_t)fmt, (uint32_t)etc_fmt);
@@ -483,11 +534,14 @@ void B_IDirect3DDevice9_CreateCubeTexture(CPU *c) {
         if (FAILED(hr)) {
             hr = d->CreateCubeTexture(edge, levels, usage, D3DFMT_A8R8G8B8, pool, &tex, nullptr);
             if (SUCCEEDED(hr) && tex) {
+                if (mode == 0) bc_probe_remember(d, 3);
                 bc_emul_set(tex, fmt, D3DFMT_A8R8G8B8);
                 LOG("[d3d9] BC software fallback: CreateCubeTexture(%u mips=%u fmt=0x%08X -> A8R8G8B8)",
                     edge, levels, (uint32_t)fmt);
             }
         }
+    } else {
+        hr = d->CreateCubeTexture(edge, levels, usage, fmt, pool, &tex, nullptr);
     }
     M32(out_va) = SUCCEEDED(hr) ? d3d9_wrap(tex, IFACE_IDirect3DCubeTexture9) : 0u;
     RET((uint32_t)hr, 8);
@@ -875,6 +929,9 @@ public:
             } else if (qtype_ == D3DQUERYTYPE_TIMESTAMPDISJOINT && dwSize >= sizeof(BOOL)) {
                 BOOL disjoint = FALSE;
                 memcpy(pData, &disjoint, sizeof(BOOL));
+            } else if (qtype_ == D3DQUERYTYPE_OCCLUSION && dwSize >= sizeof(DWORD)) {
+                DWORD vis = 100000u;
+                memcpy(pData, &vis, sizeof(DWORD));
             } else if (dwSize >= sizeof(BOOL)) {
                 BOOL done = TRUE;
                 memcpy(pData, &done, sizeof(BOOL));
@@ -983,6 +1040,17 @@ void B_IDirect3DDevice9_SetRenderState(CPU *c) {
     if (!dev) { RET((uint32_t)D3DERR_INVALIDCALL, 3); }
     D3DRENDERSTATETYPE state = (D3DRENDERSTATETYPE)ARG(1);
     DWORD value = (DWORD)ARG(2);
+
+    if (d3d9_msaa_disabled() &&
+        ((state == D3DRS_ADAPTIVETESS_Y && value == (DWORD)MAKEFOURCC('A', 'T', 'O', 'C')) ||
+         (state == D3DRS_POINTSIZE && value == (DWORD)MAKEFOURCC('A', '2', 'M', '1')))) {
+        static bool s_logged_atoc = false;
+        if (!s_logged_atoc) {
+            s_logged_atoc = true;
+            LOG("[d3d9] Suppressed ATOC/A2M1 render state while MSAA=0 (preserving D3D9 alpha-test)");
+        }
+        RET((uint32_t)D3D_OK, 3);
+    }
 
     if (dev != g_d3d_cache.dev) d3d9_cache_reset(dev);
     if ((uint32_t)state < 256u) {
@@ -1351,8 +1419,6 @@ static const int kEtc1Mod[8][4] = {
     { 47, 183, -47, -183 },
 };
 
-static const int kEtc2Dist[8] = { 3, 6, 11, 16, 23, 32, 41, 64 };
-
 static const int kEacMod[16][8] = {
     { -3, -6,  -9, -15, 2, 5, 8, 14 },
     { -3, -7, -10, -13, 2, 6, 9, 12 },
@@ -1401,64 +1467,61 @@ static inline void encode_eac_channel(const uint8_t src16[16], uint8_t dst[8], b
         return;
     }
 
-    static const int kCandTbl[3] = { 13, 11, 0 };
     int span = (int)vmax - (int)vmin;
-    int bestErr = 0x7fffffff;
-    uint8_t bestBase = vmin;
-    uint8_t bestB1 = 0u;
-    uint64_t bestBits = 0ull;
+    int tbl = (span >= 120) ? 0 : 11;
+    int negMin = kEacMod[tbl][3];
+    int posMax = kEacMod[tbl][7];
+    int tblSpan = posMax - negMin;
+    int mult = (span + tblSpan - 1) / tblSpan;
+    if (mult < 1) mult = 1;
+    if (mult > 15) mult = 15;
+    int base = etc_clamp8((int)vmin - negMin * mult);
 
-    for (int tc = 0; tc < 3; ++tc) {
-        int tbl = kCandTbl[tc];
-        int negMin = kEacMod[tbl][3];
-        int posMax = kEacMod[tbl][7];
-        int tblSpan = posMax - negMin;
-        int mult = (span + tblSpan - 1) / tblSpan;
-        if (mult < 1) mult = 1;
-        if (mult > 15) mult = 15;
-        int base = etc_clamp8((int)vmin - negMin * mult);
+    int dec[8];
+    for (int m = 0; m < 8; ++m) dec[m] = etc_clamp8(base + kEacMod[tbl][m] * mult);
 
-        int dec[8];
-        for (int m = 0; m < 8; ++m) dec[m] = etc_clamp8(base + kEacMod[tbl][m] * mult);
-
-        uint64_t bits = 0ull;
-        int totErr = 0;
-        for (int x = 0; x < 4; ++x) {
-            for (int y = 0; y < 4; ++y) {
-                int v = src16[y * 4 + x];
-                int bestM = 0, bErr = 9999;
-                for (int m = 0; m < 8; ++m) {
-                    int e = v - dec[m];
-                    if (e < 0) e = -e;
-                    if (e < bErr) { bErr = e; bestM = m; }
-                }
-                totErr += bErr * bErr;
-                int p = x * 4 + y;
-                bits |= (uint64_t)bestM << (45 - 3 * p);
+    uint64_t bits = 0ull;
+    for (int x = 0; x < 4; ++x) {
+        for (int y = 0; y < 4; ++y) {
+            int v = src16[y * 4 + x];
+            int bestM = 0, bErr = 9999;
+            for (int m = 0; m < 8; ++m) {
+                int e = v - dec[m];
+                if (e < 0) e = -e;
+                if (e < bErr) { bErr = e; bestM = m; }
             }
-        }
-        if (totErr < bestErr) {
-            bestErr = totErr;
-            bestBase = (uint8_t)base;
-            bestB1 = (uint8_t)((mult << 4) | tbl);
-            bestBits = bits;
-            if (totErr == 0) break;
+            int p = x * 4 + y;
+            bits |= (uint64_t)bestM << (45 - 3 * p);
         }
     }
 
-    dst[0] = bestBase;
-    dst[1] = bestB1;
+    dst[0] = (uint8_t)base;
+    dst[1] = (uint8_t)((mult << 4) | tbl);
     for (int i = 0; i < 6; ++i) {
-        dst[2 + i] = (uint8_t)((bestBits >> (40 - 8 * i)) & 0xFFu);
+        dst[2 + i] = (uint8_t)((bits >> (40 - 8 * i)) & 0xFFu);
+    }
+}
+
+static inline void clamp_etc2_diff5(int &a, int &b) {
+    int d = b - a;
+    if (d > 3) {
+        int mid = (a + b) >> 1;
+        a = mid - 1;
+        if (a < 0) a = 0;
+        if (a > 28) a = 28;
+        b = a + 3;
+    } else if (d < -4) {
+        int mid = (a + b) >> 1;
+        a = mid + 2;
+        if (a < 4) a = 4;
+        if (a > 31) a = 31;
+        b = a - 4;
     }
 }
 
 static inline void encode_etc2_color(const uint8_t px[16][4], bool punchthrough, bool has_transp,
                                      const uint8_t endpoint0[3], const uint8_t endpoint1[3], uint8_t dst[8]) {
-    uint32_t bestErr = 0xFFFFFFFFu;
-    uint8_t bestBlk[8] = {0};
-
-    // Fast path 1: solid opaque block (c0 == c1)
+    // Fast path: solid opaque block (c0 == c1) in Differential mode (dr=dg=db=0, never overflows).
     if (!has_transp &&
         endpoint0[0] == endpoint1[0] &&
         endpoint0[1] == endpoint1[1] &&
@@ -1480,66 +1543,119 @@ static inline void encode_etc2_color(const uint8_t px[16][4], bool punchthrough,
         return;
     }
 
-    bool anySubblockValid = false;
-    if (!(punchthrough && has_transp)) {
-        for (int flip = 0; flip < 2; ++flip) {
-            int sum[2][3] = {{0}}, lumMin[2] = {9999, 9999}, lumMax[2] = {-9999, -9999};
-            for (int y = 0; y < 4; ++y) {
-                for (int x = 0; x < 4; ++x) {
-                    int sub = flip ? (y >= 2 ? 1 : 0) : (x >= 2 ? 1 : 0);
-                    int r = px[y * 4 + x][0], g = px[y * 4 + x][1], b = px[y * 4 + x][2];
-                    sum[sub][0] += r; sum[sub][1] += g; sum[sub][2] += b;
-                    int l = r + 2 * g + b;
-                    if (l < lumMin[sub]) lumMin[sub] = l;
-                    if (l > lumMax[sub]) lumMax[sub] = l;
-                }
-            }
-            int avg[2][3] = {
-                { (sum[0][0] + 4) >> 3, (sum[0][1] + 4) >> 3, (sum[0][2] + 4) >> 3 },
-                { (sum[1][0] + 4) >> 3, (sum[1][1] + 4) >> 3, (sum[1][2] + 4) >> 3 },
-            };
-            int r5_0 = (avg[0][0] * 31 + 127) / 255, r5_1 = (avg[1][0] * 31 + 127) / 255;
-            int g5_0 = (avg[0][1] * 31 + 127) / 255, g5_1 = (avg[1][1] * 31 + 127) / 255;
-            int b5_0 = (avg[0][2] * 31 + 127) / 255, b5_1 = (avg[1][2] * 31 + 127) / 255;
-            int dr = r5_1 - r5_0, dg = g5_1 - g5_0, db = b5_1 - b5_0;
-            bool canDiff = (dr >= -4 && dr <= 3 && dg >= -4 && dg <= 3 && db >= -4 && db <= 3);
-            if (!canDiff && punchthrough) continue;
-            anySubblockValid = true;
+    const bool transparent_mode = (punchthrough && has_transp);
+    uint32_t bestErr = 0xFFFFFFFFu;
+    uint8_t bestBlk[8] = {0};
 
-            int base[2][3];
-            uint8_t h0, h1, h2;
-            bool useDiff = canDiff;
-            if (useDiff) {
-                base[0][0] = etc_ext5to8(r5_0); base[1][0] = etc_ext5to8(r5_1);
-                base[0][1] = etc_ext5to8(g5_0); base[1][1] = etc_ext5to8(g5_1);
-                base[0][2] = etc_ext5to8(b5_0); base[1][2] = etc_ext5to8(b5_1);
-                h0 = (uint8_t)((r5_0 << 3) | (dr & 7));
-                h1 = (uint8_t)((g5_0 << 3) | (dg & 7));
-                h2 = (uint8_t)((b5_0 << 3) | (db & 7));
-            } else {
-                int r4_0 = (avg[0][0] * 15 + 127) / 255, r4_1 = (avg[1][0] * 15 + 127) / 255;
-                int g4_0 = (avg[0][1] * 15 + 127) / 255, g4_1 = (avg[1][1] * 15 + 127) / 255;
-                int b4_0 = (avg[0][2] * 15 + 127) / 255, b4_1 = (avg[1][2] * 15 + 127) / 255;
-                base[0][0] = etc_ext4to8(r4_0); base[1][0] = etc_ext4to8(r4_1);
-                base[0][1] = etc_ext4to8(g4_0); base[1][1] = etc_ext4to8(g4_1);
-                base[0][2] = etc_ext4to8(b4_0); base[1][2] = etc_ext4to8(b4_1);
-                h0 = (uint8_t)((r4_0 << 4) | r4_1);
-                h1 = (uint8_t)((g4_0 << 4) | g4_1);
-                h2 = (uint8_t)((b4_0 << 4) | b4_1);
-            }
-
-            int cw[2] = {
-                pick_etc1_cw((lumMax[0] - lumMin[0]) >> 3),
-                pick_etc1_cw((lumMax[1] - lumMin[1]) >> 3)
-            };
-
-            uint32_t msbs = 0u, lsbs = 0u, err = 0u;
+    // Pure Khronos DFS 1.3 Differential/Individual + Punchthrough Differential encoding.
+    // Differential deltas are guaranteed to keep (c5_0 + dc) in [0..31], so ETC2 T/H/Planar
+    // overflow modes can never trigger.
+    for (int flip = 0; flip < 2; ++flip) {
+        int sum[2][3] = {{0}}, cnt[2] = {0, 0};
+        for (int y = 0; y < 4; ++y) {
             for (int x = 0; x < 4; ++x) {
-                for (int y = 0; y < 4; ++y) {
-                    int s = y * 4 + x;
-                    int p = x * 4 + y;
-                    int sub = flip ? (y >= 2 ? 1 : 0) : (x >= 2 ? 1 : 0);
-                    int bestIdx = 0;
+                int s = y * 4 + x;
+                if (transparent_mode && px[s][3] < 128u) continue;
+                int sub = flip ? (y >= 2 ? 1 : 0) : (x >= 2 ? 1 : 0);
+                sum[sub][0] += px[s][0];
+                sum[sub][1] += px[s][1];
+                sum[sub][2] += px[s][2];
+                cnt[sub]++;
+            }
+        }
+        if (transparent_mode && cnt[0] == 0 && cnt[1] == 0) {
+            // Fully transparent ETC2_RGB8A1 block: opaque=0, all pixel indices = 2 (msb=1, lsb=0).
+            dst[0] = 0u; dst[1] = 0u; dst[2] = 0u; dst[3] = 0u;
+            dst[4] = 0xFFu; dst[5] = 0xFFu; dst[6] = 0u; dst[7] = 0u;
+            return;
+        }
+        int avg[2][3] = {{0}};
+        for (int sub = 0; sub < 2; ++sub) {
+            int src_sub = (cnt[sub] > 0) ? sub : (1 - sub);
+            int n = cnt[src_sub];
+            avg[sub][0] = (sum[src_sub][0] + (n >> 1)) / n;
+            avg[sub][1] = (sum[src_sub][1] + (n >> 1)) / n;
+            avg[sub][2] = (sum[src_sub][2] + (n >> 1)) / n;
+        }
+
+        int r5_0 = (avg[0][0] * 31 + 127) / 255, r5_1 = (avg[1][0] * 31 + 127) / 255;
+        int g5_0 = (avg[0][1] * 31 + 127) / 255, g5_1 = (avg[1][1] * 31 + 127) / 255;
+        int b5_0 = (avg[0][2] * 31 + 127) / 255, b5_1 = (avg[1][2] * 31 + 127) / 255;
+        int dr = r5_1 - r5_0, dg = g5_1 - g5_0, db = b5_1 - b5_0;
+        bool canDiff = (dr >= -4 && dr <= 3 && dg >= -4 && dg <= 3 && db >= -4 && db <= 3);
+
+        int base[2][3];
+        uint8_t h0, h1, h2;
+        bool useDiff = canDiff || punchthrough;
+        if (useDiff) {
+            if (!canDiff) {
+                clamp_etc2_diff5(r5_0, r5_1);
+                clamp_etc2_diff5(g5_0, g5_1);
+                clamp_etc2_diff5(b5_0, b5_1);
+                dr = r5_1 - r5_0;
+                dg = g5_1 - g5_0;
+                db = b5_1 - b5_0;
+            }
+            base[0][0] = etc_ext5to8(r5_0); base[1][0] = etc_ext5to8(r5_1);
+            base[0][1] = etc_ext5to8(g5_0); base[1][1] = etc_ext5to8(g5_1);
+            base[0][2] = etc_ext5to8(b5_0); base[1][2] = etc_ext5to8(b5_1);
+            h0 = (uint8_t)((r5_0 << 3) | (dr & 7));
+            h1 = (uint8_t)((g5_0 << 3) | (dg & 7));
+            h2 = (uint8_t)((b5_0 << 3) | (db & 7));
+        } else {
+            int r4_0 = (avg[0][0] * 15 + 127) / 255, r4_1 = (avg[1][0] * 15 + 127) / 255;
+            int g4_0 = (avg[0][1] * 15 + 127) / 255, g4_1 = (avg[1][1] * 15 + 127) / 255;
+            int b4_0 = (avg[0][2] * 15 + 127) / 255, b4_1 = (avg[1][2] * 15 + 127) / 255;
+            base[0][0] = etc_ext4to8(r4_0); base[1][0] = etc_ext4to8(r4_1);
+            base[0][1] = etc_ext4to8(g4_0); base[1][1] = etc_ext4to8(g4_1);
+            base[0][2] = etc_ext4to8(b4_0); base[1][2] = etc_ext4to8(b4_1);
+            h0 = (uint8_t)((r4_0 << 4) | r4_1);
+            h1 = (uint8_t)((g4_0 << 4) | g4_1);
+            h2 = (uint8_t)((b4_0 << 4) | b4_1);
+        }
+
+        int maxDev[2] = {0, 0};
+        for (int y = 0; y < 4; ++y) {
+            for (int x = 0; x < 4; ++x) {
+                int s = y * 4 + x;
+                if (transparent_mode && px[s][3] < 128u) continue;
+                int sub = flip ? (y >= 2 ? 1 : 0) : (x >= 2 ? 1 : 0);
+                int dl = ((int)px[s][0] - base[sub][0]) +
+                         2 * ((int)px[s][1] - base[sub][1]) +
+                         ((int)px[s][2] - base[sub][2]);
+                if (dl < 0) dl = -dl;
+                dl >>= 2;
+                if (dl > maxDev[sub]) maxDev[sub] = dl;
+            }
+        }
+        int cw[2] = { pick_etc1_cw(maxDev[0]), pick_etc1_cw(maxDev[1]) };
+
+        uint32_t msbs = 0u, lsbs = 0u, err = 0u;
+        for (int x = 0; x < 4; ++x) {
+            for (int y = 0; y < 4; ++y) {
+                int s = y * 4 + x;
+                int p = x * 4 + y;
+                int sub = flip ? (y >= 2 ? 1 : 0) : (x >= 2 ? 1 : 0);
+                int bestIdx = 0;
+                if (transparent_mode) {
+                    if (px[s][3] < 128u) {
+                        bestIdx = 2; // Khronos Table 18.4: opaque=0, idx=2 (msb=1,lsb=0) -> transparent
+                    } else {
+                        // Khronos Table 18.4: opaque=0 -> idx 0: 0, idx 1: +large, idx 3: -large
+                        static const int kPtIdx[3] = { 0, 1, 3 };
+                        const int ptMod[3] = { 0, kEtc1Mod[cw[sub]][1], kEtc1Mod[cw[sub]][3] };
+                        uint32_t peBest = 0xFFFFFFFFu;
+                        for (int j = 0; j < 3; ++j) {
+                            int m = ptMod[j];
+                            int dr2 = (int)px[s][0] - etc_clamp8(base[sub][0] + m);
+                            int dg2 = (int)px[s][1] - etc_clamp8(base[sub][1] + m);
+                            int db2 = (int)px[s][2] - etc_clamp8(base[sub][2] + m);
+                            uint32_t pe = (uint32_t)(dr2 * dr2 + dg2 * dg2 + db2 * db2);
+                            if (pe < peBest) { peBest = pe; bestIdx = kPtIdx[j]; }
+                        }
+                        err += peBest;
+                    }
+                } else {
                     uint32_t peBest = 0xFFFFFFFFu;
                     for (int k = 0; k < 4; ++k) {
                         int m = kEtc1Mod[cw[sub]][k];
@@ -1550,97 +1666,25 @@ static inline void encode_etc2_color(const uint8_t px[16][4], bool punchthrough,
                         if (pe < peBest) { peBest = pe; bestIdx = k; }
                     }
                     err += peBest;
-                    if (bestIdx & 2) msbs |= (1u << p);
-                    if (bestIdx & 1) lsbs |= (1u << p);
                 }
-            }
-            if (err < bestErr) {
-                bestErr = err;
-                bestBlk[0] = h0;
-                bestBlk[1] = h1;
-                bestBlk[2] = h2;
-                bestBlk[3] = (uint8_t)((cw[0] << 5) | (cw[1] << 2) | ((useDiff ? 1 : 0) << 1) | flip);
-                bestBlk[4] = (uint8_t)(msbs >> 8);
-                bestBlk[5] = (uint8_t)(msbs & 0xFFu);
-                bestBlk[6] = (uint8_t)(lsbs >> 8);
-                bestBlk[7] = (uint8_t)(lsbs & 0xFFu);
-                if (err <= 256u) {
-                    memcpy(dst, bestBlk, 8);
-                    return;
-                }
+                if (bestIdx & 2) msbs |= (1u << p);
+                if (bestIdx & 1) lsbs |= (1u << p);
             }
         }
-    }
-
-    // ETC2 T-mode fallback for punchthrough transparency or high-contrast 2-color BC1 blocks
-    if (!anySubblockValid || (punchthrough && has_transp) || bestErr > 2400u) {
-        bool opq = !(punchthrough && has_transp);
-        int maxDiff = std::max({ std::abs((int)endpoint0[0] - (int)endpoint1[0]),
-                                 std::abs((int)endpoint0[1] - (int)endpoint1[1]),
-                                 std::abs((int)endpoint0[2] - (int)endpoint1[2]) }) / 3;
-        int targetDi = 2;
-        int bestDiDelta = 9999;
-        for (int di = 0; di < 8; ++di) {
-            int dd = std::abs(kEtc2Dist[di] - maxDiff);
-            if (dd < bestDiDelta) { bestDiDelta = dd; targetDi = di; }
-        }
-        for (int swapEnd = 0; swapEnd < 2; ++swapEnd) {
-            const uint8_t *e1 = swapEnd ? endpoint1 : endpoint0;
-            const uint8_t *e2 = swapEnd ? endpoint0 : endpoint1;
-            int r1_4 = ((int)e1[0] * 15 + 127) / 255;
-            int g1_4 = ((int)e1[1] * 15 + 127) / 255;
-            int b1_4 = ((int)e1[2] * 15 + 127) / 255;
-            int r2_4 = ((int)e2[0] * 15 + 127) / 255;
-            int g2_4 = ((int)e2[1] * 15 + 127) / 255;
-            int b2_4 = ((int)e2[2] * 15 + 127) / 255;
-            int c1[3] = { etc_ext4to8(r1_4), etc_ext4to8(g1_4), etc_ext4to8(b1_4) };
-            int c2[3] = { etc_ext4to8(r2_4), etc_ext4to8(g2_4), etc_ext4to8(b2_4) };
-            int d = kEtc2Dist[targetDi];
-            int pal[4][3] = {
-                { c1[0], c1[1], c1[2] },
-                { etc_clamp8(c2[0] + d), etc_clamp8(c2[1] + d), etc_clamp8(c2[2] + d) },
-                { c2[0], c2[1], c2[2] },
-                { etc_clamp8(c2[0] - d), etc_clamp8(c2[1] - d), etc_clamp8(c2[2] - d) },
-            };
-            uint32_t msbs = 0u, lsbs = 0u, err = 0u;
-            for (int x = 0; x < 4; ++x) {
-                for (int y = 0; y < 4; ++y) {
-                    int s = y * 4 + x;
-                    int p = x * 4 + y;
-                    int bestIdx = 0;
-                    if (!opq && px[s][3] < 128) {
-                        bestIdx = 2;
-                    } else {
-                        uint32_t peBest = 0xFFFFFFFFu;
-                        for (int k = 0; k < 4; ++k) {
-                            if (!opq && k == 2) continue;
-                            int dr2 = (int)px[s][0] - pal[k][0];
-                            int dg2 = (int)px[s][1] - pal[k][1];
-                            int db2 = (int)px[s][2] - pal[k][2];
-                            uint32_t pe = (uint32_t)(dr2 * dr2 + dg2 * dg2 + db2 * db2);
-                            if (pe < peBest) { peBest = pe; bestIdx = k; }
-                        }
-                        err += peBest;
-                    }
-                    if (bestIdx & 2) msbs |= (1u << p);
-                    if (bestIdx & 1) lsbs |= (1u << p);
-                }
-            }
-            if (err < bestErr) {
-                bestErr = err;
-                int r1a = (r1_4 >> 2) & 3;
-                int r1b = r1_4 & 3;
-                uint8_t b0 = (r1a + r1b < 4)
-                    ? (uint8_t)((0x0u << 5) | (r1a << 3) | 0x4u | r1b)
-                    : (uint8_t)((0x7u << 5) | (r1a << 3) | 0x0u | r1b);
-                bestBlk[0] = b0;
-                bestBlk[1] = (uint8_t)((g1_4 << 4) | b1_4);
-                bestBlk[2] = (uint8_t)((r2_4 << 4) | g2_4);
-                bestBlk[3] = (uint8_t)((b2_4 << 4) | (((targetDi >> 1) & 3) << 2) | ((opq ? 1 : 0) << 1) | (targetDi & 1));
-                bestBlk[4] = (uint8_t)(msbs >> 8);
-                bestBlk[5] = (uint8_t)(msbs & 0xFFu);
-                bestBlk[6] = (uint8_t)(lsbs >> 8);
-                bestBlk[7] = (uint8_t)(lsbs & 0xFFu);
+        if (err < bestErr) {
+            bestErr = err;
+            bestBlk[0] = h0;
+            bestBlk[1] = h1;
+            bestBlk[2] = h2;
+            uint32_t bit33 = punchthrough ? (transparent_mode ? 0u : 1u) : (useDiff ? 1u : 0u);
+            bestBlk[3] = (uint8_t)((cw[0] << 5) | (cw[1] << 2) | (bit33 << 1) | flip);
+            bestBlk[4] = (uint8_t)(msbs >> 8);
+            bestBlk[5] = (uint8_t)(msbs & 0xFFu);
+            bestBlk[6] = (uint8_t)(lsbs >> 8);
+            bestBlk[7] = (uint8_t)(lsbs & 0xFFu);
+            if (err <= 256u) {
+                memcpy(dst, bestBlk, 8);
+                return;
             }
         }
     }
@@ -1822,6 +1866,12 @@ void B_IDirect3DDevice9_CreateVertexBuffer(CPU *c) {
     DWORD fvf   = ARG(3);
     D3DPOOL pool = (D3DPOOL)ARG(4);
     uint32_t out_va = ARG(5);
+#ifdef DXVK_NATIVE
+    if (pool == D3DPOOL_MANAGED) {
+        pool = D3DPOOL_DEFAULT;
+        usage |= D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY;
+    }
+#endif
     IDirect3DVertexBuffer9 *vb = nullptr;
     HRESULT hr = d->CreateVertexBuffer(length, usage, fvf, pool, &vb, nullptr);
     if (SUCCEEDED(hr) && vb) {
@@ -1841,6 +1891,12 @@ void B_IDirect3DDevice9_CreateIndexBuffer(CPU *c) {
     D3DFORMAT fmt = (D3DFORMAT)ARG(3);
     D3DPOOL pool = (D3DPOOL)ARG(4);
     uint32_t out_va = ARG(5);
+#ifdef DXVK_NATIVE
+    if (pool == D3DPOOL_MANAGED) {
+        pool = D3DPOOL_DEFAULT;
+        usage |= D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY;
+    }
+#endif
     IDirect3DIndexBuffer9 *ib = nullptr;
     HRESULT hr = d->CreateIndexBuffer(length, usage, fmt, pool, &ib, nullptr);
     if (SUCCEEDED(hr) && ib) {
