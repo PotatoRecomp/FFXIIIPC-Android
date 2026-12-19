@@ -90,6 +90,7 @@ public class LauncherActivity extends Activity {
     private LinearLayout driverGuardCard;
     private TextView driverGuardBody;
     private LinearLayout permCard;
+    private ScrollView mainScroll;
     private LinearLayout pageList;
 
     private final ExecutorService verifyExec = Executors.newSingleThreadExecutor();
@@ -99,6 +100,8 @@ public class LauncherActivity extends Activity {
     private volatile boolean privateTrackOpen = false;
     private volatile boolean lastVerifyCanLaunch = false;
     private volatile String lastVerifySummary = "";
+    private volatile int lastVerifyBadgeColor = SUB;
+    private volatile String lastVerifyDetails = "";
     private String driverGuardMsg = null;
 
     // In-memory SHA-256 cache keyed by (path, length, mtime)
@@ -182,35 +185,78 @@ public class LauncherActivity extends Activity {
         super.onDestroy();
     }
 
-    /** Build the full DOAX3S-style scrollable portrait launcher + sticky bottom Play bar. */
+    /** Build or refresh the DOAX3S-style scrollable portrait launcher in-place without resetting scroll position. */
     private void buildPage() {
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(BG);
+        final int savedY = (mainScroll != null) ? mainScroll.getScrollY() : 0;
+        final boolean firstBuild = (mainScroll == null);
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(BG);
-        LinearLayout page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-        scroll.addView(page);
+        if (firstBuild) {
+            LinearLayout root = new LinearLayout(this);
+            root.setOrientation(LinearLayout.VERTICAL);
+            root.setBackgroundColor(BG);
 
-        // 1. Full-width Hero Banner (fades seamlessly into BG at bottom)
-        int bannerRes = getResources().getIdentifier("ff13_banner", "drawable", getPackageName());
-        if (bannerRes != 0) {
-            ImageView header = new ImageView(this);
-            header.setImageResource(bannerRes);
-            header.setAdjustViewBounds(true);
-            header.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            header.setContentDescription("Final Fantasy XIII");
-            page.addView(header, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            mainScroll = new ScrollView(this);
+            mainScroll.setBackgroundColor(BG);
+            LinearLayout page = new LinearLayout(this);
+            page.setOrientation(LinearLayout.VERTICAL);
+            // Prevent top EditText (pathInput) from stealing focus and snapping ScrollView back to top
+            page.setDescendantFocusability(ViewGroup.FOCUS_BEFORE_DESCENDANTS);
+            page.setFocusableInTouchMode(true);
+            mainScroll.addView(page);
+
+            // 1. Full-width Hero Banner (fades seamlessly into BG at bottom)
+            int bannerRes = getResources().getIdentifier("ff13_banner", "drawable", getPackageName());
+            if (bannerRes != 0) {
+                ImageView header = new ImageView(this);
+                header.setImageResource(bannerRes);
+                header.setAdjustViewBounds(true);
+                header.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                header.setContentDescription("Final Fantasy XIII");
+                page.addView(header, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            }
+
+            pageList = new LinearLayout(this);
+            pageList.setOrientation(LinearLayout.VERTICAL);
+            pageList.setPadding(dp(16), dp(4), dp(16), dp(28));
+            page.addView(pageList);
+            root.addView(mainScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+            // 13. Sticky Bottom Bar: Play
+            LinearLayout bottomBar = new LinearLayout(this);
+            bottomBar.setOrientation(LinearLayout.VERTICAL);
+            bottomBar.setPadding(dp(16), dp(10), dp(16), dp(16));
+            bottomBar.setBackgroundColor(BG);
+
+            View sep = new View(this);
+            sep.setBackgroundColor(LINE);
+            LinearLayout.LayoutParams sepLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1);
+            sepLp.bottomMargin = dp(10);
+            bottomBar.addView(sep, sepLp);
+
+            playBtn = pillButton("Play", true);
+            playBtn.setTextSize(16f);
+            playBtn.setPadding(dp(18), dp(13), dp(18), dp(13));
+            playBtn.setGravity(Gravity.CENTER);
+            playBtn.setOnClickListener(v -> {
+                if (lastVerifyCanLaunch && !betaLocked) {
+                    launchGame();
+                } else if (betaLocked) {
+                    Toast.makeText(this, betaLockReason != null ? betaLockReason : "Beta is locked.", Toast.LENGTH_LONG).show();
+                } else if (!hasStoragePermission()) {
+                    Toast.makeText(this, "Grant Storage Permission first.", Toast.LENGTH_SHORT).show();
+                    requestStoragePermission();
+                } else {
+                    Toast.makeText(this, "Place CLEAN Steam White_Data/ in your workspace folder first.", Toast.LENGTH_LONG).show();
+                }
+            });
+            bottomBar.addView(playBtn, matchWrap());
+            root.addView(bottomBar, matchWrap());
+
+            setContentView(root);
+        } else {
+            pageList.removeAllViews();
         }
-
-        pageList = new LinearLayout(this);
-        pageList.setOrientation(LinearLayout.VERTICAL);
-        pageList.setPadding(dp(16), dp(4), dp(16), dp(28));
-        page.addView(pageList);
-        root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         // 2. Centered subtitle
         TextView subtitle = text("Final Fantasy XIII  \u00B7  Android  \u00B7  " + BetaGate.buildTag(), 12.5f, SUB, false);
@@ -290,50 +336,37 @@ public class LauncherActivity extends Activity {
         pkgNote.setPadding(0, dp(12), 0, 0);
         pageList.addView(pkgNote, matchWrap());
 
-        // 13. Sticky Bottom Bar: Play
-        LinearLayout bottomBar = new LinearLayout(this);
-        bottomBar.setOrientation(LinearLayout.VERTICAL);
-        bottomBar.setPadding(dp(16), dp(10), dp(16), dp(16));
-        bottomBar.setBackgroundColor(BG);
-
-        View sep = new View(this);
-        sep.setBackgroundColor(LINE);
-        LinearLayout.LayoutParams sepLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1);
-        sepLp.bottomMargin = dp(10);
-        bottomBar.addView(sep, sepLp);
-
-        playBtn = pillButton("Play", true);
-        playBtn.setTextSize(16f);
-        playBtn.setPadding(dp(18), dp(13), dp(18), dp(13));
-        playBtn.setGravity(Gravity.CENTER);
-        playBtn.setOnClickListener(v -> {
-            if (lastVerifyCanLaunch && !betaLocked) {
-                launchGame();
-            } else if (betaLocked) {
-                Toast.makeText(this, betaLockReason != null ? betaLockReason : "Beta is locked.", Toast.LENGTH_LONG).show();
-            } else if (!hasStoragePermission()) {
-                Toast.makeText(this, "Grant Storage Permission first.", Toast.LENGTH_SHORT).show();
-                requestStoragePermission();
-            } else {
-                Toast.makeText(this, "Place CLEAN Steam White_Data/ in your workspace folder first.", Toast.LENGTH_LONG).show();
-            }
-        });
-        bottomBar.addView(playBtn, matchWrap());
-        root.addView(bottomBar, matchWrap());
-
-        setContentView(root);
         updatePlayButtonState();
+        if (!firstBuild && savedY > 0 && mainScroll != null) {
+            mainScroll.getViewTreeObserver().addOnPreDrawListener(
+                new android.view.ViewTreeObserver.OnPreDrawListener() {
+                    @Override
+                    public boolean onPreDraw() {
+                        if (mainScroll != null) {
+                            mainScroll.getViewTreeObserver().removeOnPreDrawListener(this);
+                            mainScroll.scrollTo(0, savedY);
+                        }
+                        return true;
+                    }
+                });
+            mainScroll.post(() -> {
+                if (mainScroll != null) mainScroll.scrollTo(0, savedY);
+            });
+        }
     }
 
     private void buildGameDataCard(LinearLayout parent) {
         LinearLayout card = makeCard(parent, "Game Data (CLEAN Steam)",
             "Workspace: " + AppSettings.DEFAULT_GAME_DIR + "  (White_Data/, Saves/, Cache/, Config/, Logs/, Mods/, Texture/)");
 
-        cleanBadgeView = text("\u25CB  Checking CLEAN build...", 13.5f, SUB, true);
+        String initBadge = (lastVerifySummary != null && !lastVerifySummary.isEmpty())
+            ? lastVerifySummary : "\u25CB  Checking CLEAN build...";
+        cleanBadgeView = text(initBadge, 13.5f,
+            (lastVerifySummary != null && !lastVerifySummary.isEmpty()) ? lastVerifyBadgeColor : SUB, true);
         cleanBadgeView.setPadding(0, dp(6), 0, dp(4));
         card.addView(cleanBadgeView);
 
-        statusView = text("", 12f, SUB, false);
+        statusView = text(lastVerifyDetails != null ? lastVerifyDetails : "", 12f, SUB, false);
         statusView.setTypeface(Typeface.MONOSPACE);
         statusView.setPadding(0, dp(2), 0, dp(10));
         card.addView(statusView);
@@ -379,35 +412,30 @@ public class LauncherActivity extends Activity {
         addChipGrid(card, resShort, settings.resPresetIndex(), 3, idx -> {
             settings.setResolution(AppSettings.RES_PRESETS[idx][0], AppSettings.RES_PRESETS[idx][1]);
             buildPage();
-            refreshVerify();
         });
 
         sectionLabel(card, "3D MSAA (FF13 default is 4x)");
         addChipRow(card, new String[] { "Off (0x)", "2x MSAA", "4x MSAA" }, settings.msaaIndex(), idx -> {
             settings.setMsaaSamples(AppSettings.MSAA_VALUES[idx]);
             buildPage();
-            refreshVerify();
         });
 
         sectionLabel(card, "Shadow Map Size");
         addChipRow(card, new String[] { "256", "512", "1024" }, settings.shadowResIndex(), idx -> {
             settings.setShadowRes(AppSettings.SHADOW_RES_VALUES[idx]);
             buildPage();
-            refreshVerify();
         });
 
         sectionLabel(card, "Aspect Ratio");
         addChipRow(card, new String[] { "16:9 Fit", "Fill / Stretch" }, settings.aspectMode(), idx -> {
             settings.setAspectMode(idx);
             buildPage();
-            refreshVerify();
         });
 
         sectionLabel(card, "AMD FSR 1.0 Upscaling");
         addChipRow(card, new String[] { "Off", "RCAS", "EASU+RCAS" }, settings.fsrMode(), idx -> {
             settings.setFsrMode(idx);
             buildPage();
-            refreshVerify();
         });
     }
 
@@ -419,11 +447,11 @@ public class LauncherActivity extends Activity {
         LinearLayout presetRow = new LinearLayout(this);
         presetRow.setOrientation(LinearLayout.HORIZONTAL);
         TextView pDef = pillButton("Default", false);
-        pDef.setOnClickListener(v -> { settings.applyGfxPreset(0); buildPage(); refreshVerify(); });
+        pDef.setOnClickListener(v -> { settings.applyGfxPreset(0); buildPage(); });
         TextView pPerf = pillButton("Performance", false);
-        pPerf.setOnClickListener(v -> { settings.applyGfxPreset(1); buildPage(); refreshVerify(); });
+        pPerf.setOnClickListener(v -> { settings.applyGfxPreset(1); buildPage(); });
         TextView pUltra = pillButton("Ultra Raw", false);
-        pUltra.setOnClickListener(v -> { settings.applyGfxPreset(2); buildPage(); refreshVerify(); });
+        pUltra.setOnClickListener(v -> { settings.applyGfxPreset(2); buildPage(); });
         presetRow.addView(pDef, weight1(0));
         presetRow.addView(pPerf, weight1(dp(6)));
         presetRow.addView(pUltra, weight1(dp(6)));
@@ -442,14 +470,12 @@ public class LauncherActivity extends Activity {
         addChipRow(card, new String[] { "Full", "No Point", "Simple" }, settings.gfxLightingMode(), idx -> {
             settings.setGfxLightingMode(idx);
             buildPage();
-            refreshVerify();
         });
 
         sectionLabel(card, "Texture Filtering");
         addChipRow(card, new String[] { "Default", "Bilinear", "Fastest" }, settings.gfxTexFilter(), idx -> {
             settings.setGfxTexFilter(idx);
             buildPage();
-            refreshVerify();
         });
     }
 
@@ -464,14 +490,12 @@ public class LauncherActivity extends Activity {
         addChipRow(card, new String[] { "Unlimited", "30", "40", "60" }, settings.fpsCapIndex(), idx -> {
             settings.setFpsCap(AppSettings.FPS_CAPS[idx]);
             buildPage();
-            refreshVerify();
         });
 
         sectionLabel(card, "Performance Overlay");
         addChipRow(card, new String[] { "Off", "Minimal", "Compact", "Full+Graph" }, settings.hudMode(), idx -> {
             settings.setHudMode(idx);
             buildPage();
-            refreshVerify();
         });
         addSwitchRow(card, "Thermal Backoff Control", "Adaptive worker backoff when device heats up.",
             settings.thermalControl(), v -> settings.setThermalControl(v));
@@ -480,7 +504,6 @@ public class LauncherActivity extends Activity {
         addChipRow(card, new String[] { "Normal", "Low-CPU", "Silent" }, settings.audioPerfMode(), idx -> {
             settings.setAudioPerfMode(idx);
             buildPage();
-            refreshVerify();
         });
     }
 
@@ -569,7 +592,6 @@ public class LauncherActivity extends Activity {
             if (!hasDll) return;
             settings.setLsfgMultiplier(idx + 1);
             buildPage();
-            refreshVerify();
         });
         setSectionEnabled(multWrap, hasDll);
         card.addView(multWrap, matchWrap());
@@ -585,7 +607,6 @@ public class LauncherActivity extends Activity {
             if (!lsfgActive) return;
             settings.setLsfgFlowScale(flowVals[idx]);
             buildPage();
-            refreshVerify();
         });
         addSwitchRow(subWrap, "Auto-Bypass during Bink2 FMV", null, settings.lsfgBypassFmv(), v -> {
             if (lsfgActive) settings.setLsfgBypassFmv(v);
@@ -636,7 +657,6 @@ public class LauncherActivity extends Activity {
                     settings.setGpuDriverId(installed.get(which - 1).id);
                 }
                 buildPage();
-                refreshVerify();
             })
             .setNegativeButton("Cancel", null)
             .show();
@@ -914,6 +934,8 @@ public class LauncherActivity extends Activity {
                 if (statusView != null) statusView.setText(r.details);
                 lastVerifyCanLaunch = r.canLaunch;
                 lastVerifySummary = r.badgeText;
+                lastVerifyBadgeColor = r.badgeColor;
+                lastVerifyDetails = r.details;
                 updatePlayButtonState();
 
                 String logKey = r.rootDir + "|" + r.badgeText + "|" + r.exeShaShort + "|" + r.zoneCount + "|" + r.moviePackCount;

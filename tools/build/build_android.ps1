@@ -209,8 +209,11 @@ javac -encoding UTF-8 --release 11 -classpath $AndroidJar -d $Classes "@$ArgFile
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "[build_android] Converting bytecode to DEX via d8..."
-$ClassFiles = (Get-ChildItem $Classes -Recurse -Filter "*.class").FullName
-& $D8 --min-api 28 --lib $AndroidJar --output $DexDir $ClassFiles
+$ClassesJar = Join-Path $StageRoot "classes.jar"
+if (Test-Path $ClassesJar) { Remove-Item -Force $ClassesJar }
+jar cf $ClassesJar -C $Classes .
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+& $D8 --min-api 28 --lib $AndroidJar --output $DexDir $ClassesJar
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "[build_android] Merging classes.dex and arm64-v8a .so libraries into APK..."
