@@ -25,6 +25,7 @@
 #include "../util/util_time.h"
 
 #include "dxvk_device.h"
+#include "dxvk_gpl_cache.h"
 #include "dxvk_graphics.h"
 #include "dxvk_pipemanager.h"
 #include "dxvk_spec_const.h"
@@ -278,7 +279,11 @@ AsyncPipelineCompiler& asyncCompiler() {
       const bool isTransientBlendedVfx = (passFmt.depth.format != VK_FORMAT_UNDEFINED)
                                       && state.omBlend[0].blendEnable()
                                       && !writesDepth;
-      if (isTransientBlendedVfx) {
+      // When GPL fast-linking already has the fragment shader library warm in memory,
+      // synchronous linking takes < 0.5 ms so we never even drop a single VFX frame.
+      const bool gplFsHot = gplIsEligiblePipeline(m_shaders, m_flags, state)
+                         && gplHasCachedFragmentShader(m_vkd->device(), m_shaders.fs->getShaderKey());
+      if (isTransientBlendedVfx && !gplFsHot) {
         this->writePipelineStateToCache(state, passFmt);
         asyncCompiler().enqueue(this, state, renderPass);
         return VK_NULL_HANDLE;
@@ -376,6 +381,26 @@ AsyncPipelineCompiler& asyncCompiler() {
     if (Logger::logLevel() <= LogLevel::Debug) {
       Logger::debug("Compiling graphics pipeline...");
       this->logPipelineState(LogLevel::Debug, state);
+    }
+
+    if (gplIsEligiblePipeline(m_shaders, m_flags, state)) {
+      const auto& devFeatures = m_pipeMgr->m_device->features();
+      VkPipeline gplPipe = gplCreateOrLinkPipeline(
+        m_vkd,
+        m_pipeMgr->m_cache->handle(),
+        m_layout,
+        m_slotMapping,
+        m_shaders,
+        state,
+        renderPass,
+        m_fsOut,
+        m_common.msSampleShadingEnable,
+        m_common.msSampleShadingFactor,
+        devFeatures.core.features.depthClamp != VK_FALSE,
+        devFeatures.extDepthClipEnable.depthClipEnable != VK_FALSE,
+        devFeatures.extVertexAttributeDivisor.vertexAttributeInstanceRateDivisor != VK_FALSE);
+      if (gplPipe != VK_NULL_HANDLE)
+        return gplPipe;
     }
 
     DxvkRenderPassFormat passFormat = renderPass->format();

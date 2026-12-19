@@ -105,9 +105,12 @@ list(APPEND DXVK_D3D9_SRCS
     "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_format_etc2.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_instance_custom.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_renderpass_tbdr.cpp"
+    "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_gpl_cache.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_graphics_async.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_pipecache_custom.cpp"
+    "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_precompile.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_state_cache_custom.cpp"
+    "${FF13_ROOT}/runtime/graphics/ff13_shader_scanner.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_sdl2_exts_custom.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_log_android.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/vulkan_loader_custom.cpp"
@@ -120,9 +123,10 @@ target_include_directories(dxvk_d3d9 PRIVATE
     "${FF13_REFS_SKYRIM}/android/app/jni/dxvk/src/dxvk"
     "${FF13_REFS_SKYRIM}/android/app/jni/dxvk/src/vulkan"
     "${FF13_ROOT}/android/jni"
+    "${FF13_ROOT}/runtime/graphics"
 )
 target_compile_options(dxvk_d3d9 PRIVATE -march=armv8.2-a)
-target_link_libraries(dxvk_d3d9 PRIVATE ff13_gpu_lsfg log android)
+target_link_libraries(dxvk_d3d9 PRIVATE ff13_gpu_lsfg z log android)
 
 # ---- Lifted x86-32 -> ARM64 C chunks ----
 file(GLOB FF13_LIFTED_CHUNKS CONFIGURE_DEPENDS "${FF13_LIFTED_DIR}/ff13_[0-9][0-9].c")

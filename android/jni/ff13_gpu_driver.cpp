@@ -181,6 +181,8 @@ void probe_driver(void *loader, const std::string &caps_path, bool is_custom) {
 
     bool hasRob2 = hasExt(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
     bool hasAhb  = hasExt(VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME);
+    bool hasGplExts = hasExt(VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME)
+                   && hasExt(VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME);
 
     VkPhysicalDeviceRobustness2FeaturesEXT rob2{};
     rob2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT;
@@ -191,7 +193,28 @@ void probe_driver(void *loader, const std::string &caps_path, bool is_custom) {
         vkGetPhysicalDeviceFeatures2(gpu, &f2);
     }
 
-    if (is_custom) {
+    bool hasGpl = false;
+    bool hasGplFastLink = false;
+    if (hasGplExts && vkGetPhysicalDeviceFeatures2 && vkGetPhysicalDeviceProperties2) {
+        VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT gplF{};
+        gplF.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT;
+        VkPhysicalDeviceFeatures2 f2{};
+        f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        f2.pNext = &gplF;
+        vkGetPhysicalDeviceFeatures2(gpu, &f2);
+
+        VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT gplP{};
+        gplP.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_PROPERTIES_EXT;
+        VkPhysicalDeviceProperties2 p2{};
+        p2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        p2.pNext = &gplP;
+        vkGetPhysicalDeviceProperties2(gpu, &p2);
+
+        hasGpl = (gplF.graphicsPipelineLibrary == VK_TRUE);
+        hasGplFastLink = hasGpl && (gplP.graphicsPipelineLibraryFastLinking == VK_TRUE);
+    }
+
+    if (!caps_path.empty()) {
         std::map<std::string, std::string> caps;
         caps["probe"]           = "ok";
         caps["device"]          = props.deviceName;
@@ -202,6 +225,8 @@ void probe_driver(void *loader, const std::string &caps_path, bool is_custom) {
         caps["robustness2"]     = hasRob2 ? "1" : "0";
         caps["null_descriptor"] = (hasRob2 && rob2.nullDescriptor) ? "1" : "0";
         caps["ahb"]             = hasAhb ? "1" : "0";
+        caps["gpl"]             = hasGpl ? "1" : "0";
+        caps["gpl_fastlink"]    = hasGplFastLink ? "1" : "0";
         write_caps(caps_path, caps);
     }
 
@@ -214,12 +239,13 @@ void probe_driver(void *loader, const std::string &caps_path, bool is_custom) {
         }
     }
 
-    DRV_LOGI("Active %s Vulkan driver: %s | %s | instApi=%s devApi=%s | HW_BC=%d | HW_ETC2=%d | Rob2(nullDesc)=%d | AHB=%d",
+    DRV_LOGI("Active %s Vulkan driver: %s | %s | instApi=%s devApi=%s | HW_BC=%d | HW_ETC2=%d | Rob2(nullDesc)=%d | AHB=%d | GPL=%d(fast=%d)",
              is_custom ? "custom" : "system",
              props.deviceName, drvText.c_str(),
              vk_ver_str(app.apiVersion).c_str(), vk_ver_str(props.apiVersion).c_str(),
              f.textureCompressionBC ? 1 : 0, f.textureCompressionETC2 ? 1 : 0,
-             (hasRob2 && rob2.nullDescriptor) ? 1 : 0, hasAhb ? 1 : 0);
+             (hasRob2 && rob2.nullDescriptor) ? 1 : 0, hasAhb ? 1 : 0,
+             hasGpl ? 1 : 0, hasGplFastLink ? 1 : 0);
 
     if (vkDestroyInstance) vkDestroyInstance(inst, nullptr);
 }
@@ -242,8 +268,9 @@ int ff13_gpu_driver_begin(void) {
         g_marker = marker;
     }
     if (!driver || !*driver) {
+        const char *sysCaps = std::getenv("FF13_SYS_GPU_CAPS");
         if (void *sys = resolve_system_libvulkan()) {
-            probe_driver(sys, "", false);
+            probe_driver(sys, (sysCaps && *sysCaps) ? std::string(sysCaps) : std::string(), false);
         }
         return 0;
     }

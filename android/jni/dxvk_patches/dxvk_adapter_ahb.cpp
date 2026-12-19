@@ -3,6 +3,7 @@
 
 #include "dxvk_adapter.h"
 #include "dxvk_device.h"
+#include "dxvk_gpl_cache.h"
 #include "dxvk_instance.h"
 #ifdef __ANDROID__
 #include <android/log.h>
@@ -14,6 +15,15 @@ namespace dxvk {
   bool g_dxvkHasLoadStoreOpNone = false;
   bool g_dxvkIsProprietaryMali  = false;
 #endif
+  bool g_dxvkHasGpl             = false;
+  bool g_dxvkHasGplFastLink     = false;
+
+  extern "C" void ff13_dxvk_set_active_gpu_identity(
+    uint32_t vendorID, uint32_t deviceID, uint32_t driverVersion, const uint8_t* pipelineCacheUUID);
+
+  extern "C" __attribute__((visibility("default"))) int ff13_dxvk_has_gpl(void) {
+    return (g_dxvkHasGpl && g_dxvkHasGplFastLink) ? 1 : 0;
+  }
   
   DxvkAdapter::DxvkAdapter(
     const Rc<vk::InstanceFn>& vki,
@@ -403,6 +413,61 @@ namespace dxvk {
     } else {
       __android_log_print(ANDROID_LOG_INFO, "FF13Tbdr", "Driver lacks load_store_op_none; using STORE_OP_STORE fallback");
     }
+
+    // Detect VK_EXT_graphics_pipeline_library (GPL) dynamically at runtime.
+    // Older Vulkan 1.1/1.2 phones upgraded via custom Turnip 1.3 driver automatically
+    // qualify; Stock Vulkan 1.1/1.2 and non-GPL Mali drivers stay on Hybrid Fallback.
+    g_dxvkHasGpl         = false;
+    g_dxvkHasGplFastLink = false;
+    bool enableGpl       = false;
+    VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT gplFeatEnabled = { };
+    gplFeatEnabled.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT;
+    {
+      const char* envGpl = std::getenv("FF13_DXVK_GPL");
+      const char* envGplForce = std::getenv("FF13_DXVK_GPL_FORCE");
+      const bool forceGpl = (envGplForce && envGplForce[0] == '1');
+      const bool allowGpl = !(envGpl && envGpl[0] == '0') && (!isProprietaryMali || forceGpl);
+      const bool hasGplExts =
+        m_deviceExtensions.supports(VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME) &&
+        m_deviceExtensions.supports(VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME);
+      VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT gplFeat = { };
+      gplFeat.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT;
+      VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT gplProps = { };
+      gplProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_PROPERTIES_EXT;
+      if (allowGpl && hasGplExts) {
+        VkPhysicalDeviceFeatures2 f2 = { };
+        f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        f2.pNext = &gplFeat;
+        m_vki->vkGetPhysicalDeviceFeatures2(m_handle, &f2);
+
+        VkPhysicalDeviceProperties2 p2 = { };
+        p2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        p2.pNext = &gplProps;
+        m_vki->vkGetPhysicalDeviceProperties2(m_handle, &p2);
+
+        if (gplFeat.graphicsPipelineLibrary == VK_TRUE &&
+            gplProps.graphicsPipelineLibraryFastLinking == VK_TRUE) {
+          enableGpl = true;
+          extensionsEnabled.add(VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME);
+          extensionsEnabled.add(VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME);
+          gplFeatEnabled.graphicsPipelineLibrary = VK_TRUE;
+        }
+      }
+      Logger::info(str::format("GPL: ",
+        enableGpl ? "ENABLED (fastLinking=1)" : "DISABLED -> Hybrid Fallback",
+        " [allow=", allowGpl ? 1 : 0,
+        " exts=", hasGplExts ? 1 : 0,
+        " feat=", gplFeat.graphicsPipelineLibrary ? 1 : 0,
+        " fastLink=", gplProps.graphicsPipelineLibraryFastLinking ? 1 : 0,
+        " indepInterp=", gplProps.graphicsPipelineLibraryIndependentInterpolationDecoration ? 1 : 0, "]"));
+      __android_log_print(ANDROID_LOG_INFO, "FF13Gpl",
+        "GPL %s (allow=%d exts=%d feat=%d fastLink=%d indepInterp=%d)",
+        enableGpl ? "ENABLED" : "HYBRID_FALLBACK",
+        allowGpl ? 1 : 0, hasGplExts ? 1 : 0,
+        gplFeat.graphicsPipelineLibrary ? 1 : 0,
+        gplProps.graphicsPipelineLibraryFastLinking ? 1 : 0,
+        gplProps.graphicsPipelineLibraryIndependentInterpolationDecoration ? 1 : 0);
+    }
 #endif
     DxvkNameList extensionNameList = extensionsEnabled.toNameList();
 
@@ -509,6 +574,12 @@ namespace dxvk {
       enabledFeatures.khrBufferDeviceAddress.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.khrBufferDeviceAddress);
     }
 
+#ifdef __ANDROID__
+    if (enableGpl) {
+      gplFeatEnabled.pNext = std::exchange(enabledFeatures.core.pNext, &gplFeatEnabled);
+    }
+#endif
+
     // Report the desired overallocation behaviour to the driver
     VkDeviceMemoryOverallocationCreateInfoAMD overallocInfo;
     overallocInfo.sType = VK_STRUCTURE_TYPE_DEVICE_MEMORY_OVERALLOCATION_CREATE_INFO_AMD;
@@ -555,6 +626,38 @@ namespace dxvk {
     VkDevice device = VK_NULL_HANDLE;
     VkResult vr = m_vki->vkCreateDevice(m_handle, &info, nullptr, &device);
 
+#ifdef __ANDROID__
+    if (vr != VK_SUCCESS && enableGpl) {
+      Logger::warn("DxvkAdapter: vkCreateDevice failed with GPL enabled; retrying in Hybrid Fallback mode");
+      __android_log_print(ANDROID_LOG_WARN, "FF13Gpl",
+        "vkCreateDevice failed with GPL (vr=%d) -> retrying without GPL", (int)vr);
+      enableGpl = false;
+      gplFeatEnabled.graphicsPipelineLibrary = VK_FALSE;
+      vk::removeStructFromPNextChain(&enabledFeatures.core.pNext,
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT);
+      info.pNext = enabledFeatures.core.pNext;
+      if (devExtensions.amdMemoryOverallocationBehaviour) {
+        overallocInfo.pNext = std::exchange(info.pNext, &overallocInfo);
+      }
+      DxvkNameSet retryExts;
+      for (uint32_t i = 0; i < extensionNameList.count(); ++i) {
+        const char* ename = extensionNameList.name(i);
+        if (std::strcmp(ename, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME) != 0 &&
+            std::strcmp(ename, VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME) != 0) {
+          retryExts.add(ename);
+        }
+      }
+      extensionNameList = retryExts.toNameList();
+      info.enabledExtensionCount   = extensionNameList.count();
+      info.ppEnabledExtensionNames = extensionNameList.names();
+      vr = m_vki->vkCreateDevice(m_handle, &info, nullptr, &device);
+    }
+    if (vr == VK_SUCCESS && enableGpl) {
+      g_dxvkHasGpl         = true;
+      g_dxvkHasGplFastLink = true;
+    }
+#endif
+
     if (vr != VK_SUCCESS && enableCudaInterop) {
       // Enabling certain Vulkan extensions can cause device creation to fail on
       // Nvidia drivers if a certain kernel module isn't loaded, but we cannot know
@@ -579,6 +682,12 @@ namespace dxvk {
 
     if (vr != VK_SUCCESS)
       throw DxvkError("DxvkAdapter: Failed to create device");
+
+    ff13_dxvk_set_active_gpu_identity(
+      m_deviceInfo.core.properties.vendorID,
+      m_deviceInfo.core.properties.deviceID,
+      m_deviceInfo.core.properties.driverVersion,
+      m_deviceInfo.core.properties.pipelineCacheUUID);
     
     Rc<DxvkDevice> result = new DxvkDevice(instance, this,
       new vk::DeviceFn(true, m_vki->instance(), device),

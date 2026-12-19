@@ -18,6 +18,13 @@ namespace {
 
 #ifdef __ANDROID__
   void pin_compiler_thread_little(int nice_val) {
+    // During standalone :precompile (no active game threads), let all CPU cores compile
+    // shaders at normal background priority for ~2x faster 1x setup.
+    const char *preMode = std::getenv("FF13_PRECOMPILE_MODE");
+    if (preMode && preMode[0] == '1') {
+      setpriority(PRIO_PROCESS, 0, 2);
+      return;
+    }
     setpriority(PRIO_PROCESS, 0, nice_val);
     static int s_init = 0;
     static cpu_set_t s_little;
@@ -279,9 +286,11 @@ namespace dxvk {
 
     if (numWorkers <  1) numWorkers =  1;
 #ifdef __ANDROID__
-    // Cap background shader compiler threads on mobile so LITTLE cores stay busy
-    // without saturating memory bandwidth or heating up big cores.
-    if (numWorkers > 4) numWorkers = 4;
+    // During standalone :precompile allow up to 6 compiler workers across all cores;
+    // during active gameplay cap to 4 LITTLE-core workers to protect T1 frame pacing.
+    const char *preMode = std::getenv("FF13_PRECOMPILE_MODE");
+    const uint32_t maxMobileWorkers = (preMode && preMode[0] == '1') ? 6u : 4u;
+    if (numWorkers > maxMobileWorkers) numWorkers = maxMobileWorkers;
 #else
     if (numWorkers > 32) numWorkers = 32;
 #endif

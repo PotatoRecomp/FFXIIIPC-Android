@@ -10,6 +10,7 @@
  * swaps this translation unit in place of refs/.../dxvk_device.cpp.
  */
 #include "dxvk_device.h"
+#include "dxvk_gpl_cache.h"
 #include "dxvk_instance.h"
 
 #include <array>
@@ -123,6 +124,9 @@ namespace dxvk {
     // Stop workers explicitly in order to prevent
     // access to structures that are being destroyed.
     m_objects.pipelineManager().stopWorkerThreads();
+
+    // Release cached VK_EXT_graphics_pipeline_library sub-libraries before vkDestroyDevice.
+    gplCacheShutdown(m_vkd);
   }
 
 
