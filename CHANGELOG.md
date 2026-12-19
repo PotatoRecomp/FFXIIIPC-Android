@@ -6,7 +6,49 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 
 ---
 
-## [Unreleased] — Beta 4 (M7 Track 10 + Track 11 + ARM Mali-G57 `shaderClipDistance=0` Crash Fix)
+## [Unreleased] — Beta 5–10 (XRC Overrides, Mali/PanVK Hardening, Vulkan 1.1 LSFG, 1:1 Swapchain Scaling, `VS texldl` SPIR-V Fix, 5,913-Entry Seed Cache & Low-RAM Hybrid Pre-Compile)
+
+> **Scope note:** Consolidates field fixes and optimizations across **Beta 5 through Beta 10 (`versionCode 10`, `ff13-beta10-android-arm64.apk`)** driven by real-device ARM Mali (`Mali-G57 MP1` UNISOC T606 / `Mali-G57 MC2` Helio G99, Android 13–16) and Adreno 618 tester logs.
+
+### Added
+- **88 XRC BVH/SIMD/CRT/Zlib Overrides & Camera-Cut Shadow Refresh ([xrc_bvh_simd_overrides.c](runtime/loader/xrc_bvh_simd_overrides.c), [xrc_crt_zlib_overrides.c](runtime/loader/xrc_crt_zlib_overrides.c), [xrc_compat.h](runtime/loader/xrc_compat.h), [crt_overrides.c](runtime/loader/crt_overrides.c), [overrides.json](config/ff13/overrides.json), [lift_summary.json](config/reports/lift_summary.json), [CMakeLists.txt](CMakeLists.txt), [android/jni/CMakeLists.txt](android/jni/CMakeLists.txt)):**
+  - Ported 88 verified BVH/SIMD/CRT/zlib hot-function overrides adapted from `ps4star/XRC` into portable C/NEON/SSE2 (`xrc_bvh_simd_overrides.c`, `xrc_crt_zlib_overrides.c`, `xrc_compat.h`) and re-lifted impacted chunks.
+  - Added `rt_gfx_notify_camera_cut()` in `crt_overrides.c` so Half-Rate Shadows immediately refresh across cutscene hard camera cuts without single-frame shadow lag.
+- **Expanded 5,913-Pipeline Seed Cache, Lossless Auto-Merge & `Share Log` Cache Bundling ([ff13_seed.dxvk-cache](android/app/src/main/assets/ff13_seed.dxvk-cache), [AppSettings.java](android/app/src/main/java/com/shiinobu/ff13/AppSettings.java), [FF13Log.java](android/app/src/main/java/com/shiinobu/ff13/FF13Log.java), [LauncherActivity.java](android/app/src/main/java/com/shiinobu/ff13/LauncherActivity.java)):**
+  - Merged and SHA-1-deduplicated `assets/ff13_seed.dxvk-cache` from `1,615` (`415 KB`) to **`5,913` unique pipelines** (`1.53 MB`, `3.65×` coverage) incorporating Chapter 1 Mali/Adreno state-cache records.
+  - Upgraded `seedDxvkStateCacheIfNeeded()` to perform lossless DXVK v10 deduplicating merges (`existing + seed`, guarded by `.seed_merged_tag`) so existing users gain all new seed pipelines without losing their own discovered entries.
+  - Added `Logs/lsfg.log` and `Cache/Dxvk/app_process64.dxvk-cache` (`<= 16 MiB`) to `FF13Log.shareLogZip()`, added `TBDR=` & `Cfg=` to the device banner, surfaced **Texture Detail (Mipmap LOD Bias)** in `LauncherActivity`, and gated `EXTRA_RESTART` behind `needsFirstTimePrecompile()`.
+
+### Fixed
+- **ARM Mali `r49p1`/`r54p1` `VK_ERROR_INITIALIZATION_FAILED (-3)` on `VS_ff711023... + FS_785e7b06...` ([dxso_compiler_mali.cpp](android/jni/dxvk_patches/dxso_compiler_mali.cpp)):**
+  - Disassembly of `VS_ff7110234213076d386da852ac2e000a0c0dacd5` (`white_imgu.win32.bin`) revealed an `8×8` `texldl` vertex-texture-fetch (`vfxDepthMap`) lens-flare occlusion shader. Upstream DXVK 1.9.2b only emitted `m_ps.samplerTypeSpec` in `emitPsInit()`, yet `emitDclSampler()` / `emitTextureSample()` did not restrict `forceSamplerTypeSpecConstants` to `DxsoProgramType::PixelShader`, emitting illegal SPIR-V ID `0` (`OpBitFieldUExtract ... %0`) in vertex shaders. Restricted implicit sampler spec-constant dispatch strictly to Pixel Shaders.
+- **PanVK Blackscreen & 2 GB RAM Bloat, Mali G99-Stable Auto-Preset & Adreno Proprietary Guard ([dxvk_adapter_ahb.cpp](android/jni/dxvk_patches/dxvk_adapter_ahb.cpp), [dxvk_precompile.cpp](android/jni/dxvk_patches/dxvk_precompile.cpp), [d3d9_options_custom.cpp](android/jni/dxvk_patches/d3d9_options_custom.cpp), [dxvk_graphics_async.cpp](android/jni/dxvk_patches/dxvk_graphics_async.cpp)):**
+  - Gated PanVK (`driverID == 20`) off experimental 4-part GPL onto proven Hybrid monolithic pipelines unless `FF13_DXVK_GPL_FORCE=1`.
+  - Applied the Helio G99-stable D3D9 preset automatically for proprietary ARM Mali GPUs (`strictPow=1, floatEmulation=1, lenientClear=0, forceSamplerTypeSpecConstants=1, maxFrameLatency=2, invariantPosition=1`), while forcing `forceSamplerTypeSpecConstants=0` on Qualcomm Adreno proprietary Vulkan 1.1 to guard `QGLCCompileToIRShader`.
+  - Added `NullStreamIdx` (`binding >= 16 && stride == 0`) retry with `VkResult` logging in `dxvk_graphics_async.cpp`.
+- **Looping `Re-compile required` (`Cfg` Hash Flip-Flop) & Schema Migration ([AppSettings.java](android/app/src/main/java/com/shiinobu/ff13/AppSettings.java), [ShaderPrecompileActivity.java](android/app/src/main/java/com/shiinobu/ff13/ShaderPrecompileActivity.java)):**
+  - Rewrote `shaderConfigSignature()` to parse and hash **only** DXSO shader-affecting keys (`strictPow`, `floatEmulation`, `forceSamplerTypeSpecConstants`, `invariantPosition`, `longMad`, `alphaTestWiggleRoom`, `deviceLocalConstantBuffers`, `shaderModel`), so changing `dxvk.numCompilerThreads`, `d3d9.maxFrameLatency`, `d3d9.lenientClear`, `d3d9.presentInterval`, comments, or whitespace never invalidates the pre-compile marker (`Full-v4`).
+  - Added `PREFS_SCHEMA_VERSION = 5` (`migrateAutoDxvkConfToV5()`) to re-sync stale auto-generated `Config/dxvk.conf` files without touching manual edits or `dxvk_override.conf`.
+- **Low-RAM Hybrid `:precompile` (`-76%` Peak PSS) & Duplicate Entry Guard ([dxvk_precompile.cpp](android/jni/dxvk_patches/dxvk_precompile.cpp), [dxvk_state_cache_custom.cpp](android/jni/dxvk_patches/dxvk_state_cache_custom.cpp)):**
+  - Filtered Hybrid `:precompile` shader compilation against keys actually referenced in `DxvkStateCache` (`ff13_dxvk_state_cache_needs_shader()`), skipping `~94–97%` unused shaders (`13,847 / 14,237`), releasing raw bytecode buffers immediately after registration, deduplicating entries on load via `entry.hash = hash`, capping Hybrid pre-compile workers to `4`, and skipping eager runtime re-queuing when `FF13_HYBRID_PREWARMED=1` (`0` workers, writer active).
+- **D3D9 Bridge Prewarm Cooldown Underflow, Mipmap Preservation & Safe Partial Lock ([d3d9_bridge.cpp](runtime/graphics/d3d9_bridge.cpp)):**
+  - Fixed unsigned underflow in `on_present_completed()` (`present_us` duration -> `d3d_now_us()` monotonic timestamp) and lowered default `FF13_SHADER_PREWARM_MS` to `400 ms`.
+  - Kept `D3DTEXF_POINT` (never `D3DTEXF_NONE`) in `Fastest` texture filter so mipmapping stays active, enforced `D3DSAMP_MIPMAPLODBIAS` on active 3D texture stages even when Crystal Tools omits explicit sampler-state calls, and stopped injecting `D3DLOCK_NOOVERWRITE` on partial vertex/index buffer locks that lacked the flag.
+- **1:1 Swapchain Surface Sizing, Image Count Cap & Vulkan 1.1 LSFG Compatibility ([FF13Activity.java](android/app/src/main/java/com/shiinobu/ff13/FF13Activity.java), [vulkan_presenter_lsfg.cpp](android/jni/dxvk_patches/vulkan_presenter_lsfg.cpp), [ff13_lsfg.cpp](android/jni/ff13_lsfg.cpp), [lsfgvk](android/jni/third_party/lsfgvk/)):**
+  - Matched `SurfaceView` fixed buffer size (`setFixedSize`) to internal render resolution when FSR is off (avoiding `2176×1224` swapchains at `240p/360p/576p`) and stopped bumping `minImageCount + 1` when mobile drivers already mandate `>= 4` swapchain images.
+  - Added SPIR-V `1.3` + `Logical GLSL450` memory-model fallback for Vulkan 1.1 devices, `VK_FORMAT_R8_UNORM` storage-image support check, and `Logs/lsfg.log` diagnostics in `libff13_gpu_lsfg.so`.
+
+### Verified (Isolated Checks & Live Redmi `2209116AG` Beta 10)
+- **Isolated checks:** `VS_ff711023...` / `FS_785e7b06...` SM3.0 disassembly via `d3dcompiler_47.dll` (`hr=0x00000000`, `exit code 0`); SHA-1 audit of `assets/ff13_seed.dxvk-cache` (`5,913` unique entries, `0` dupes, `0` corrupt, `exit code 0`).
+- **Build:** `tools/build/build_android.ps1 -LiftedOpt -O2 -ThinLto -PgoProfile ".../ff13_android.profdata" -LiftedJobs 3 -Beta -BetaNumber 10` (`exit code 0`, `ff13-beta10-android-arm64.apk`, `137.04 MB`, v3-signed).
+- **Live on Redmi `2209116AG` (Adreno 618, System Stock Vulkan `1.1`, `1024×576`):**
+  - Lossless seed auto-merge: `existing=1770 (uniq=1724) -> merged=5913 (1529623 B)`.
+  - Hybrid `:precompile`: `registered VS=38 PS=352, skipped unused=13847` (`0.31 s`), compiled **`3,567` pipelines** (`74 s`, `vk_pipeline_cache_7152dad1.bin` `19.22 MB`, marker `Full-v4[b6f9af70]`), **peak `:precompile` PSS `289.3 MB`** (down `-76%` from `1,223 MB` in Beta 9).
+  - Live `FF13Activity`: `DXVK: Read 5913 valid state cache entries`, `TBDR render-pass opt: ON`, **`59.7 FPS`**, `d3d_present=0 ms`, `0` crash; `dxvk.numCompilerThreads = 4 -> 2` kept `Cfg=b6f9af70` with `Re-compile required = False`.
+
+---
+
+## [M7 — Beta 4] — 2026-12-19 (M7 Track 10 + Track 11 + ARM Mali-G57 `shaderClipDistance=0` Crash Fix)
 
 > **Scope note:** Bundles all M7 Track 10 (Zero-Record GPL + Hybrid Shader Pre-Compilation) and Track 11 (`720p` Stable & Low-End Mobile GPU Optimization) changes plus the critical ARM Mali-G57 (`shaderClipDistance=0`, Unisoc `ums9230` & MediaTek `mt6789` / Android 16 `r49p1`) compiler crash fix into **Beta 4 (`versionCode 4`, `ff13-beta4-android-arm64.apk`)**.
 

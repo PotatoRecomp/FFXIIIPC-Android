@@ -1,6 +1,6 @@
 # HANDOFF — Final Fantasy XIII Static Recompilation Port (`ff13-recomp`)
 
-> Tanggal handoff: **2026-12-19**  
+> Tanggal handoff: **2026-12-20**  
 > Referensi wajib: [`RULES.md`](RULES.md), [`ARCHITECTURE.md`](ARCHITECTURE.md), [`CHANGELOG.md`](CHANGELOG.md), [`ROADMAP.md`](ROADMAP.md), [`LICENSES/`](LICENSES/).
 
 ---
@@ -92,6 +92,11 @@
        - `720p` Native (`LSFG Off`): `24.0–24.2 FPS` (`41.48 ms`), `SetVertexShaderConstantF` `-49%`, `__memcpy` `-39%`, `WaitForResource`/`f_F0EE60`/`f_F0F640`/`f_457E50` hilang dari top 20 `simpleperf`; **`720p` Half-Rate Shadows:** **`25.2–25.3 FPS`** (`39.63 ms`, `draws/f` `291 -> 264`, 0 kedip).
        - **`720p` + `LSFG 2x` (`480p`/`35%`, `crisp-native-copy`):** Native **`14.0 -> 19.5–19.6 FPS` (`+39%`)**, `lsfg_gpu` **`66.13 -> 46.21 ms` (`-30%`)**, output **`27.4 -> 38.0–39.3 fps` (`+41%`)**; **`432p`/`25%`:** Native **`19.9–20.1 FPS` (`+43%`)**, `lsfg_gpu` **`44.94 ms` (`-32%`)**, output **`39.7 fps` (`+45%`)**.
        - **`576p FSR Q` (`1024×576`) Default Visuals:** `FSR Off` **`30.5–31.6 FPS`** (`32.19 ms`, **`+29%`** vs `720p`); **`FSR EASU+RCAS` baru (`mediump` + `720p midImg`)** **`30.3–30.8 FPS`** (`32.43–33.00 ms`, naik dari `19.0 FPS` sebelum fix); **`576p + FSR EASU+RCAS + LSFG 2x (480p/35%)`** Native **`23.1–23.5 FPS`** (`worker_fence` `17.32 -> 0.99 ms` `-94%`, `lsfg_gpu=36.70 ms`), output **`45.4–47.0 fps`** (**`+72%`** vs Baseline `720p` LSFG `27.4 fps`).
+  12. **Beta 5–10 — XRC 88 Overrides, Hardening ARM Mali/PanVK, LSFG Vulkan 1.1, 1:1 Swapchain Scaling, Fix SPIR-V ID 0 `VS texldl`, Seed `5.913` & Low-RAM Hybrid `:precompile` (SELESAI & TERVERIFIKASI LIVE DI REDMI `2209116AG`):**
+      - **Runtime & D3D9 (`xrc_bvh_simd_overrides.c`, `xrc_crt_zlib_overrides.c`, `xrc_compat.h`, `crt_overrides.c`, `d3d9_bridge.cpp`, `overrides.json`):** Port 88 override BVH/SIMD/CRT/zlib XRC + `rt_gfx_notify_camera_cut()` untuk Half-Rate Shadows; fix `Fastest` agar tetap pakai `D3DTEXF_POINT` mipmap + paksa `MIPMAPLODBIAS` aktif di stage 3D; hapus injeksi `D3DLOCK_NOOVERWRITE` pada partial lock; dan fix bug cooldown prewarm `present_us` -> `d3d_now_us()` (`400 ms` default).
+      - **DXVK Mali / PanVK / Hybrid (`dxso_compiler_mali.cpp`, `dxvk_adapter_ahb.cpp`, `d3d9_options_custom.cpp`, `dxvk_graphics_async.cpp`, `dxvk_precompile.cpp`, `dxvk_state_cache_custom.cpp`, `vulkan_presenter_lsfg.cpp`):** Fix bug upstream DXVK 1.9.2b `forceSamplerTypeSpecConstants` yang memancarkan SPIR-V ID `0` pada Vertex Shader `vs_3_0 texldl` (`VS_ff711023...` -> `vr=-3` Mali `49.1.0`/`54.1.0`); matikan GPL 4-part di PanVK (fix blackscreen & RAM 2 GB); aktifkan preset G99-stable otomatis di ARM Mali & guard Adreno 1.1; filter shader Hybrid `ff13_dxvk_state_cache_needs_shader()` + deduplikasi `entry.hash = hash` + cap `4` worker + `0` eager worker saat `FF13_HYBRID_PREWARMED=1` (menurunkan puncak RAM `:precompile` **`-76%`** dari `1.223 MB` ke **`289,3 MB PSS`**).
+      - **LSFG & Android App (`ff13_lsfg.cpp`, `lsfgvk/*`, `ff13_seed.dxvk-cache`, `AppSettings.java`, `FF13Activity.java`, `FF13Log.java`, `LauncherActivity.java`, `ShaderPrecompileActivity.java`):** Tambah fallback SPIR-V `1.3` + `Logical GLSL450` Vulkan 1.1, cek `R8_UNORM` storage image & `Logs/lsfg.log`; 1:1 swapchain surface sizing via `setFixedSize` + cap `minImageCount`; perluas seed cache ke **`5.913` pipeline unik** (`1,53 MB`, SHA-1 valid) dengan auto-merge lossless; perbaiki `shaderConfigSignature()` (hash khusus key shader DXSO + migrasi `v4->v5` + `Full-v4` -> hilangkan loop `Re-compile required`); dan sertakan `app_process64.dxvk-cache` di `Share Log (.zip)`.
+      - **Live Redmi `2209116AG` (`ff13-beta10-android-arm64.apk`, `137.04 MB`, `code 10`):** Auto-merge `existing=1770 (uniq=1724) -> merged=5913`, Hybrid `:precompile` **`3.567` pipeline** (`74 s`, `skipped unused=13.847`, **`peak PSS 289,3 MB`**), `FF13Activity` **`59.7 FPS`** (`d3d_present=0 ms`, `0` crash), dan ubah `dxvk.numCompilerThreads 4 -> 2` menjaga `Cfg=b6f9af70` (`Re-compile required=False`).
 
 ---
 
@@ -108,13 +113,13 @@
 ## 3. Build & Verification Commands (Terverifikasi)
 - Build Windows x64 `-O2 + PGO + ThinLTO` host: `powershell -ExecutionPolicy Bypass -File tools/build/build_win.ps1 -OptLevel -O2 -ThinLto -PgoProfile "D:\Data\Vscode\ff13-recomp\build\win\ff13_final_win.profdata" -LiftedJobs 4` (`exit code 0`)
 - Build cepat Android ARM64 Standard `-O2` (Release `com.shiinobu.ff13`): `powershell -ExecutionPolicy Bypass -File tools/build/build_android.ps1 -LiftedOpt -O2 -LiftedJobs 4` (`exit code 0`, `build/android/ff13-recomp-android-arm64.apk`, `133.26 MB`)
-- Build final Android ARM64 **Beta 4 `-O2 + PGO + ThinLTO`** (`com.shiinobu.ff13.beta`, `versionCode 4`, memuat Track 10 + Track 11 + Mali-G57 `shaderClipDistance=0` fix): `powershell -ExecutionPolicy Bypass -File tools/build/build_android.ps1 -LiftedOpt -O2 -ThinLto -PgoProfile "D:\Data\Vscode\ff13-recomp\build\android\ff13_android.profdata" -LiftedJobs 3 -Beta -BetaNumber 4` (`exit code 0`, `build/android/ff13-beta4-android-arm64.apk`, `136.45 MB`)
-- Build Android ARM64 **Beta 4 PGO-Recorder** (`com.shiinobu.ff13.beta.pgorec`): `powershell -ExecutionPolicy Bypass -File tools/build/build_android.ps1 -LiftedOpt -O2 -ThinLto -PgoGenerate -LiftedJobs 3 -Beta -BetaNumber 4`
-- Install Android APK: `adb install -r build/android/ff13-beta4-android-arm64.apk`
+- Build final Android ARM64 **Beta 10 `-O2 + PGO + ThinLTO`** (`com.shiinobu.ff13.beta`, `versionCode 10`, memuat seluruh perbaikan Beta 5–10): `powershell -ExecutionPolicy Bypass -File tools/build/build_android.ps1 -LiftedOpt -O2 -ThinLto -PgoProfile "D:\Data\Vscode\ff13-recomp\build\android\ff13_android.profdata" -LiftedJobs 3 -Beta -BetaNumber 10` (`exit code 0`, `build/android/ff13-beta10-android-arm64.apk`, `137.04 MB`)
+- Build Android ARM64 **Beta 10 PGO-Recorder** (`com.shiinobu.ff13.beta.pgorec`): `powershell -ExecutionPolicy Bypass -File tools/build/build_android.ps1 -LiftedOpt -O2 -ThinLto -PgoGenerate -LiftedJobs 3 -Beta -BetaNumber 10`
+- Install Android APK: `adb install -r build/android/ff13-beta10-android-arm64.apk`
 - Difftest x86-32 hardware vs 64-bit C: `python tools/verify/difftest.py` (`46/46 PASSED`, `exit code 0`)
 
 ---
 
 ## 4. Langkah Berikutnya & Mapping PR Terstruktur (Lihat Detail di `ROADMAP.md`)
-1. **Commit & Rilis Beta 4 (Siap Saat Diminta):** Seluruh perubahan M7 Track 10 + Track 11 + fix FC ARM Mali-G57 (`shaderClipDistance=0`) sudah dibuild ke `build/android/ff13-beta4-android-arm64.apk` (`136.45 MB`, `versionCode 4`, v3-signed) dan terverifikasi di Windows x64 + Redmi `2209116AG`. Perlu konfirmasi live tester perangkat Mali-G57 (Unisoc `TECNO KN3` / Helio G99 `Infinix X6885`) untuk memverifikasi melewati Frame #2 tanpa FC.
+1. **Verifikasi Lapangan Beta 10 di Perangkat Mali & Rekam PGO Baru:** [ff13-beta10-android-arm64.apk](build/android/ff13-beta10-android-arm64.apk) (`137.04 MB`, `versionCode 10`, v3-signed) sudah terverifikasi live di Redmi `2209116AG`. Perlu konfirmasi live tester perangkat ARM Mali `49.1.0`/`54.1.0` (Nyahuditore / Tayo / GUPRON) atas hilangnya `vr=-3` (`VS_ff711023...`), penurunan puncak RAM `:precompile`, dan hilangnya loop `Re-compile required`; berikutnya rekam profil PGO baru (`ff13_android.profdata`) di atas codebase + 88 override XRC terbaru.
 2. **M7 Track 4 (Ditunda sesuai arahan user):** Penghapusan file legacy M2 (`runtime/graphics/d3d9_boot.c`, `runtime/input/dinput8_stub.c`), Launcher Save Manager, dan release keystore cleanup tetap ditunda sampai user meminta.
