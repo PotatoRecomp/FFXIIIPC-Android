@@ -348,10 +348,14 @@ namespace dxvk {
     const uint32_t drvId = static_cast<uint32_t>(m_deviceInfo.khrDeviceDriverProperties.driverID);
     constexpr uint32_t kVkDriverIdMesaTurnip = 18u;
     constexpr uint32_t kVkDriverIdMesaPanvk  = 20u;
+    const bool isPanVk =
+      (devName && (std::strstr(devName, "PanVK") || std::strstr(devName, "Panfrost") || std::strstr(devName, "panvk"))) ||
+      (drvName && (std::strstr(drvName, "panvk") || std::strstr(drvName, "PanVK") || std::strstr(drvName, "panfrost"))) ||
+      (drvId == kVkDriverIdMesaPanvk);
     const bool isMesaOrPanVk =
-      (devName && (std::strstr(devName, "PanVK") || std::strstr(devName, "Panfrost") || std::strstr(devName, "Turnip"))) ||
-      (drvName && (std::strstr(drvName, "panvk") || std::strstr(drvName, "Mesa") || std::strstr(drvName, "turnip"))) ||
-      (drvId == kVkDriverIdMesaPanvk) ||
+      isPanVk ||
+      (devName && std::strstr(devName, "Turnip")) ||
+      (drvName && (std::strstr(drvName, "Mesa") || std::strstr(drvName, "turnip"))) ||
       (drvId == kVkDriverIdMesaTurnip);
     const bool isProprietaryMali =
       (m_deviceInfo.khrDeviceDriverProperties.driverID == VK_DRIVER_ID_ARM_PROPRIETARY) ||
@@ -449,7 +453,10 @@ namespace dxvk {
       const char* envGpl = std::getenv("FF13_DXVK_GPL");
       const char* envGplForce = std::getenv("FF13_DXVK_GPL_FORCE");
       const bool forceGpl = (envGplForce && envGplForce[0] == '1');
-      const bool allowGpl = !(envGpl && envGpl[0] == '0') && (!isProprietaryMali || forceGpl);
+      // PanVK's experimental 4-part GPL linking produces black-screen output & ~2 GB RAM
+      // bloat on Mali-G57 (Mesa 26.x panvk) and crashes during :precompile on older kernels.
+      // Keep PanVK on proven monolithic pipelines (Hybrid Fallback) unless explicitly forced.
+      const bool allowGpl = !(envGpl && envGpl[0] == '0') && ((!isProprietaryMali && !isPanVk) || forceGpl);
       const bool hasGplExts =
         m_deviceExtensions.supports(VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME) &&
         m_deviceExtensions.supports(VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME);
@@ -479,6 +486,8 @@ namespace dxvk {
       Logger::info(str::format("GPL: ",
         enableGpl ? "ENABLED (fastLinking=1)" : "DISABLED -> Hybrid Fallback",
         " [allow=", allowGpl ? 1 : 0,
+        " mali=", isProprietaryMali ? 1 : 0,
+        " panvk=", isPanVk ? 1 : 0,
         " exts=", hasGplExts ? 1 : 0,
         " feat=", gplFeat.graphicsPipelineLibrary ? 1 : 0,
         " fastLink=", gplProps.graphicsPipelineLibraryFastLinking ? 1 : 0,

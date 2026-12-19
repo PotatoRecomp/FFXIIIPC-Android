@@ -105,15 +105,28 @@ namespace dxvk {
 #ifdef __ANDROID__
     const char* envMaliSafe = std::getenv("FF13_MALI_SAFE_PRESET");
     const bool allowMaliSafe = !(envMaliSafe && envMaliSafe[0] == '0');
-    if (g_dxvkIsProprietaryMali && allowMaliSafe) {
-      this->strictPow          = true;
-      this->d3d9FloatEmulation = true;
-      this->lenientClear       = false;
-      this->invariantPosition  = true;
-      Logger::info("D3D9Options: ARM Mali proprietary Vulkan detected — applied safe preset "
-                   "(strictPow=1, floatEmulation=1, lenientClear=0, invariantPosition=1)");
+    const bool isMaliGpu = g_dxvkIsProprietaryMali || (vendorId == 0x13B5);
+    if (isMaliGpu && allowMaliSafe) {
+      this->strictPow                     = true;
+      this->d3d9FloatEmulation            = true;
+      this->lenientClear                  = false;
+      this->invariantPosition             = true;
+      this->forceSamplerTypeSpecConstants = true;
+      if (this->maxFrameLatency == 0 || this->maxFrameLatency > 2)
+        this->maxFrameLatency = 2;
+      Logger::info("D3D9Options: ARM Mali GPU detected — applied G99-stable safe preset "
+                   "(strictPow=1, floatEmulation=1, lenientClear=0, forceSamplerTypeSpecConstants=1, maxFrameLatency=2, invariantPosition=1)");
       __android_log_print(ANDROID_LOG_INFO, "FF13Vk",
-        "Mali safe D3D9 preset active: strictPow=1 floatEmulation=1 lenientClear=0 invariantPosition=1");
+        "Mali G99-stable D3D9 preset active: strictPow=1 floatEmulation=1 lenientClear=0 samplerSpec=1 maxLat=2 invPos=1");
+    }
+    /* Guard Qualcomm Adreno proprietary Vulkan 1.1 (libllvm-glnext.so QGLCCompileToIRShader SIGSEGV at 0x30
+     * when d3d9.forceSamplerTypeSpecConstants=True). */
+    const bool isAdrenoProp = (adapter != nullptr)
+      && (adapter->deviceProperties().vendorID == 0x5143)
+      && (static_cast<uint32_t>(adapter->devicePropertiesExt().khrDeviceDriverProperties.driverID) != 18u);
+    if (isAdrenoProp && this->forceSamplerTypeSpecConstants) {
+      this->forceSamplerTypeSpecConstants = false;
+      Logger::info("D3D9Options: Qualcomm Adreno proprietary Vulkan detected — forced forceSamplerTypeSpecConstants=0 to prevent QGLCCompileToIRShader crash");
     }
 #endif
   }

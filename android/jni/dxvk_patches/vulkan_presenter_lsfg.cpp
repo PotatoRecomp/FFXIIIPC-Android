@@ -239,6 +239,7 @@ namespace dxvk::vk {
       "\n  Present mode: ", m_info.presentMode,
       "\n  Buffer size:  ", m_info.imageExtent.width, "x", m_info.imageExtent.height,
       "\n  Image count:  ", m_info.imageCount,
+      " (caps min=", caps.minImageCount, ", max=", caps.maxImageCount, ", desired=", desc.imageCount, ")"
       "\n  Exclusive FS: ", desc.fullScreenExclusive));
     
     if ((status = m_vkd->vkCreateSwapchainKHR(m_vkd->device(),
@@ -491,7 +492,9 @@ namespace dxvk::vk {
           uint32_t                  desired) {
     uint32_t count = caps.minImageCount;
     
-    if (presentMode != VK_PRESENT_MODE_IMMEDIATE_KHR)
+    /* Only bump minImageCount+1 when the driver asks for <= 3 images; mobile drivers
+     * (e.g. Android 16 / PanVK) that already require 4-7 images shouldn't be inflated further. */
+    if (presentMode != VK_PRESENT_MODE_IMMEDIATE_KHR && caps.minImageCount < 4)
       count = caps.minImageCount + 1;
     
     if (count < desired)

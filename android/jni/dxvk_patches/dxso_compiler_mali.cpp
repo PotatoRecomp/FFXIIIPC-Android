@@ -766,7 +766,13 @@ namespace dxvk {
       DxsoBindingType::Image,
       idx);
 
-    const bool implicit = m_programInfo.majorVersion() < 2 || m_moduleInfo.options.forceSamplerTypeSpecConstants;
+    // D3D9SpecConstantId::SamplerType (m_ps.samplerTypeSpec) is only emitted in emitPsInit().
+    // Vertex shaders (vs_3_0 texldl, e.g. FF13's VS_ff711023... lens-flare occlusion shader)
+    // always declare explicit sampler types; forcing implicit spec-constant dispatch in a VS
+    // references uninitialized SPIR-V ID 0, causing VK_ERROR_INITIALIZATION_FAILED (-3) on
+    // ARM Mali r49p1/r54p1 and SIGSEGV inside Adreno QGLCCompileToIRShader.
+    const bool implicit = (m_programInfo.type() == DxsoProgramType::PixelShader)
+      && (m_programInfo.majorVersion() < 2 || m_moduleInfo.options.forceSamplerTypeSpecConstants);
 
     if (!implicit) {
       DxsoSamplerType samplerType = 
@@ -2916,7 +2922,8 @@ void DxsoCompiler::emitControlFlowGenericLoop(
         SampleImage(texcoordVar, sampler.color[samplerType], false, samplerType, sampler.boundConst);
     };
 
-    if (m_programInfo.majorVersion() >= 2 && !m_moduleInfo.options.forceSamplerTypeSpecConstants) {
+    if (m_programInfo.type() != DxsoProgramType::PixelShader
+     || (m_programInfo.majorVersion() >= 2 && !m_moduleInfo.options.forceSamplerTypeSpecConstants)) {
       DxsoSamplerType samplerType =
         SamplerTypeFromTextureType(sampler.type);
 

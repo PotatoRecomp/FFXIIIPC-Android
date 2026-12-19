@@ -1,6 +1,10 @@
 #include "dxvk_device.h"
+#include "dxvk_gpl_cache.h"
 #include "dxvk_pipemanager.h"
 #include "dxvk_state_cache.h"
+
+#include <mutex>
+#include <unordered_set>
 
 #ifdef __ANDROID__
 #include <android/log.h>
@@ -16,16 +20,29 @@ namespace {
   std::atomic<uint32_t> g_ff13_sc_pending{0};
   std::atomic<uint32_t> g_ff13_sc_compiled{0};
 
-#ifdef __ANDROID__
-  void pin_compiler_thread_little(int nice_val) {
-    // During standalone :precompile (no active game threads), let all CPU cores compile
-    // shaders at normal background priority for ~2x faster 1x setup.
-    const char *preMode = std::getenv("FF13_PRECOMPILE_MODE");
-    if (preMode && preMode[0] == '1') {
-      setpriority(PRIO_PROCESS, 0, 2);
-      return;
+  struct NeededShaderKey {
+    uint32_t stage;
+    uint32_t d[5];
+    bool operator==(const NeededShaderKey& o) const {
+      return stage == o.stage &&
+             d[0] == o.d[0] && d[1] == o.d[1] && d[2] == o.d[2] &&
+             d[3] == o.d[3] && d[4] == o.d[4];
     }
-    setpriority(PRIO_PROCESS, 0, nice_val);
+  };
+  struct NeededShaderKeyHash {
+    size_t operator()(const NeededShaderKey& k) const {
+      size_t h = size_t(k.stage) * 16777619u;
+      for (int i = 0; i < 5; ++i)
+        h = (h ^ size_t(k.d[i])) * 16777619u;
+      return h;
+    }
+  };
+  std::mutex g_ff13_needed_mtx;
+  std::unordered_set<NeededShaderKey, NeededShaderKeyHash> g_ff13_needed_shaders;
+  std::atomic<bool> g_ff13_needed_ready{false};
+
+#ifdef __ANDROID__
+  bool detect_cpu_split(cpu_set_t *little_out) {
     static int s_init = 0;
     static cpu_set_t s_little;
     static int s_has_split = 0;
@@ -59,8 +76,26 @@ namespace {
       }
       __atomic_store_n(&s_init, 1, __ATOMIC_RELEASE);
     }
-    if (s_has_split) {
-      (void)sched_setaffinity(0, sizeof(s_little), &s_little);
+    if (little_out && s_has_split) *little_out = s_little;
+    return s_has_split != 0;
+  }
+
+  void pin_compiler_thread_little(int nice_val) {
+    // During standalone :precompile (no active game threads), let all CPU cores compile
+    // shaders at normal background priority for ~2x faster 1x setup.
+    const char *preMode = std::getenv("FF13_PRECOMPILE_MODE");
+    if (preMode && preMode[0] == '1') {
+      setpriority(PRIO_PROCESS, 0, 2);
+      return;
+    }
+    cpu_set_t little;
+    if (detect_cpu_split(&little)) {
+      setpriority(PRIO_PROCESS, 0, nice_val);
+      (void)sched_setaffinity(0, sizeof(little), &little);
+    } else {
+      // Uniform-clock CPU (no big/LITTLE split): drop priority further so background
+      // state-cache workers never preempt T1 or DxvkCsThread on the same cores.
+      setpriority(PRIO_PROCESS, 0, nice_val < 15 ? 15 : nice_val);
     }
   }
 #endif
@@ -71,6 +106,23 @@ extern "C" void ff13_dxvk_flush_pipeline_cache(void);
 extern "C" void ff13_dxvk_get_shader_compile_status(uint32_t *pending, uint32_t *compiled) {
   if (pending)  *pending  = g_ff13_sc_pending.load(std::memory_order_relaxed);
   if (compiled) *compiled = g_ff13_sc_compiled.load(std::memory_order_relaxed);
+}
+
+extern "C" int ff13_dxvk_state_cache_needs_shader(
+    uint32_t vk_stage,
+    uint32_t d0, uint32_t d1, uint32_t d2, uint32_t d3, uint32_t d4) {
+  if (!g_ff13_needed_ready.load(std::memory_order_acquire))
+    return 1; // Conservative fallback if called outside precompile
+  NeededShaderKey k{ vk_stage, { d0, d1, d2, d3, d4 } };
+  std::lock_guard<std::mutex> lock(g_ff13_needed_mtx);
+  return g_ff13_needed_shaders.find(k) != g_ff13_needed_shaders.end() ? 1 : 0;
+}
+
+extern "C" void ff13_dxvk_state_cache_clear_needed_shaders(void) {
+  std::lock_guard<std::mutex> lock(g_ff13_needed_mtx);
+  g_ff13_needed_shaders.clear();
+  g_ff13_needed_shaders.rehash(0);
+  g_ff13_needed_ready.store(false, std::memory_order_release);
 }
 
 extern "C" void ff13_dxvk_wait_shader_prewarm(uint32_t max_ms) {
@@ -250,6 +302,16 @@ namespace dxvk {
           DxvkRenderPassPool*   passManager)
   : m_pipeManager(pipeManager),
     m_passManager(passManager) {
+    // When VK_EXT_graphics_pipeline_library fast-linking is active (Turnip / PanVK),
+    // all built-in shaders are already compiled in vk_pipeline_cache_<driver>.bin and
+    // linked in <0.5 ms via dxvk_gpl_cache. Bypass DxvkStateCache completely so in-game
+    // zone loads never re-queue thousands of old monolithic entries or show SHADERS <N>.
+    if (g_dxvkHasGpl && g_dxvkHasGplFastLink) {
+      m_stopThreads.store(true);
+      Logger::info("DXVK: State cache bypassed (GPL Fast-Link active)");
+      return;
+    }
+
     bool newFile = !readCacheFile();
 
     if (newFile) {
@@ -285,20 +347,35 @@ namespace dxvk {
     uint32_t numWorkers  = ((std::max(1u, numCpuCores) - 1) * 5) / 7;
 
     if (numWorkers <  1) numWorkers =  1;
-#ifdef __ANDROID__
-    // During standalone :precompile allow up to 6 compiler workers across all cores;
-    // during active gameplay cap to 4 LITTLE-core workers to protect T1 frame pacing.
-    const char *preMode = std::getenv("FF13_PRECOMPILE_MODE");
-    const uint32_t maxMobileWorkers = (preMode && preMode[0] == '1') ? 6u : 4u;
-    if (numWorkers > maxMobileWorkers) numWorkers = maxMobileWorkers;
-#else
-    if (numWorkers > 32) numWorkers = 32;
-#endif
-
     if (device->config().numCompilerThreads > 0)
       numWorkers = device->config().numCompilerThreads;
-    
+
+#ifdef __ANDROID__
+    // During standalone :precompile allow up to 6 compiler workers across all cores;
+    // during active gameplay, if Hybrid :precompile already warmed vk_pipeline_cache_<driver>.bin
+    // (FF13_HYBRID_PREWARMED=1), skip eager worker queuing completely (0 compiler threads,
+    // writer thread stays active to record newly discovered pipelines) so zone loads never
+    // re-queue 1,700+ cached pipelines or spam SHADERS <N> on the HUD.
+    const char *preMode = std::getenv("FF13_PRECOMPILE_MODE");
+    const bool inPrecompile = (preMode && preMode[0] == '1');
+    const char *hybWarm = std::getenv("FF13_HYBRID_PREWARMED");
+    const bool hybridPrewarmed = !inPrecompile && (hybWarm && hybWarm[0] == '1');
+    if (hybridPrewarmed) {
+      numWorkers = 0u;
+      Logger::info("DXVK: Hybrid VkPipelineCache prewarmed — skipping eager state-cache queue (0 workers, writer active)");
+    } else {
+      // Cap Hybrid :precompile workers to 4 (instead of 6) so Mali drivers don't allocate
+      // 6 simultaneous compiler arenas (>1.3 GB RSS) on 4 GB / Android Go devices.
+      const uint32_t maxMobileWorkers = inPrecompile
+        ? 4u
+        : (detect_cpu_split(nullptr) ? 3u : 2u);
+      if (numWorkers > maxMobileWorkers) numWorkers = maxMobileWorkers;
+      Logger::info(str::format("DXVK: Using ", numWorkers, " compiler threads"));
+    }
+#else
+    if (numWorkers > 32) numWorkers = 32;
     Logger::info(str::format("DXVK: Using ", numWorkers, " compiler threads"));
+#endif
     
     // Start the worker threads and the file writer
     m_workerBusy.store(numWorkers);
@@ -325,6 +402,8 @@ namespace dxvk {
     const DxvkStateCacheKey&              shaders,
     const DxvkGraphicsPipelineStateInfo&  state,
     const DxvkRenderPassFormat&           format) {
+    if (m_stopThreads.load(std::memory_order_relaxed))
+      return;
     if (shaders.vs.eq(g_nullShaderKey))
       return;
     
@@ -351,6 +430,8 @@ namespace dxvk {
   void DxvkStateCache::addComputePipeline(
     const DxvkStateCacheKey&              shaders,
     const DxvkComputePipelineStateInfo&   state) {
+    if (m_stopThreads.load(std::memory_order_relaxed))
+      return;
     if (shaders.cs.eq(g_nullShaderKey))
       return;
 
@@ -373,6 +454,8 @@ namespace dxvk {
 
 
   void DxvkStateCache::registerShader(const Rc<DxvkShader>& shader) {
+    if (m_stopThreads.load(std::memory_order_relaxed) || m_workerThreads.empty())
+      return;
     DxvkShaderKey key = shader->getShaderKey();
 
     if (key.eq(g_nullShaderKey))
@@ -540,15 +623,40 @@ namespace dxvk {
     if (curHeader.version != newHeader.version)
       Logger::warn(str::format("DXVK: Updating state cache version to v", newHeader.version));
 
-    // Read actual cache entries from the file.
-    // If we encounter invalid entries, we should
-    // regenerate the entire state cache file.
+    // Read actual cache entries from the file, deduplicating identical hashes on load
+    // so bloated append-only caches never compile the same pipeline twice.
     uint32_t numInvalidEntries = 0;
+    uint32_t numDuplicateEntries = 0;
+    struct Sha1HashHasher {
+      size_t operator()(const Sha1Hash& h) const {
+        size_t v = 2166136261u;
+        for (uint32_t i = 0; i < 5u; ++i)
+          v = (v ^ size_t(h.dword(i))) * 16777619u;
+        return v;
+      }
+    };
+    std::unordered_set<Sha1Hash, Sha1HashHasher> seenEntryHashes;
+
+    const char* preModeEnv = std::getenv("FF13_PRECOMPILE_MODE");
+    const bool recordNeeded = (preModeEnv && preModeEnv[0] == '1');
+    std::unordered_set<NeededShaderKey, NeededShaderKeyHash> localNeeded;
+    auto recordKey = [&](const DxvkShaderKey& sk) {
+      if (!recordNeeded || sk.eq(g_nullShaderKey)) return;
+      const Sha1Hash& sh = sk.sha1();
+      localNeeded.insert(NeededShaderKey{
+        uint32_t(sk.type()),
+        { sh.dword(0), sh.dword(1), sh.dword(2), sh.dword(3), sh.dword(4) }
+      });
+    };
 
     while (ifile) {
       DxvkStateCacheEntry entry;
 
       if (readCacheEntry(curHeader.version, ifile, entry)) {
+        if (entry.hash != g_nullHash && !seenEntryHashes.insert(entry.hash).second) {
+          numDuplicateEntries += 1;
+          continue;
+        }
         size_t entryId = m_entries.size();
         m_entries.push_back(entry);
 
@@ -560,14 +668,28 @@ namespace dxvk {
         mapShaderToPipeline(entry.shaders.gs,  entry.shaders);
         mapShaderToPipeline(entry.shaders.fs,  entry.shaders);
         mapShaderToPipeline(entry.shaders.cs,  entry.shaders);
+
+        recordKey(entry.shaders.vs);
+        recordKey(entry.shaders.tcs);
+        recordKey(entry.shaders.tes);
+        recordKey(entry.shaders.gs);
+        recordKey(entry.shaders.fs);
+        recordKey(entry.shaders.cs);
       } else if (ifile) {
         numInvalidEntries += 1;
       }
     }
 
+    if (recordNeeded) {
+      std::lock_guard<std::mutex> lock(g_ff13_needed_mtx);
+      g_ff13_needed_shaders = std::move(localNeeded);
+      g_ff13_needed_ready.store(true, std::memory_order_release);
+    }
+
     Logger::info(str::format(
       "DXVK: Read ", m_entries.size(),
-      " valid state cache entries"));
+      " valid state cache entries",
+      numDuplicateEntries ? str::format(" (deduped ", numDuplicateEntries, " duplicates)") : std::string()));
 
     if (numInvalidEntries) {
       Logger::warn(str::format(
@@ -659,6 +781,8 @@ namespace dxvk {
     // Validate hash, skip entry if invalid
     if (hash != data.computeHash())
       return false;
+
+    entry.hash = hash;
 
     // Read shader hashes
     VkShaderStageFlags stageMask = VkShaderStageFlags(header.stageMask);
@@ -1032,7 +1156,7 @@ namespace dxvk {
   void DxvkStateCache::workerFunc() {
     env::setThreadName("dxvk-shader");
 #ifdef __ANDROID__
-    pin_compiler_thread_little(10);
+    pin_compiler_thread_little(12);
 #endif
 
     while (!m_stopThreads.load()) {

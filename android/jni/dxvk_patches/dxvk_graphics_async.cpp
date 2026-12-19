@@ -272,18 +272,22 @@ AsyncPipelineCompiler& asyncCompiler() {
       const DxvkRenderPassFormat passFmt = renderPass->format();
       const bool writesDepth = state.ds.enableDepthWrite()
                             && !util::isDepthReadOnlyLayout(passFmt.depth.layout);
-      // Never skip opaque or depth-writing 3D character/enemy/world geometry or 2D UI/FMV passes
-      // (skipping opaque draws causes visible character/enemy blink-out on new pipeline permutations).
-      // Offload only non-depth-writing alpha-blended 3D VFX / particle / hit-spark pipelines to async
-      // workers so mid-combat effect bursts never stutter while characters & enemies stay 100% solid.
+      // Never skip opaque color+depth 3D character/enemy/world geometry or 2D UI/FMV passes
+      // (skipping opaque color draws causes visible character/enemy blink-out on new permutations).
+      // Offload non-depth-writing alpha-blended 3D VFX / particle pipelines AND depth-only shadow
+      // map passes to async workers so mid-combat effect bursts and shadow toggles never stutter
+      // while characters & enemies stay 100% solid.
       const bool isTransientBlendedVfx = (passFmt.depth.format != VK_FORMAT_UNDEFINED)
                                       && state.omBlend[0].blendEnable()
                                       && !writesDepth;
+      const bool isDepthOnlyShadowPass = (passFmt.depth.format != VK_FORMAT_UNDEFINED)
+                                      && (passFmt.color[0].format == VK_FORMAT_UNDEFINED)
+                                      && writesDepth;
       // When GPL fast-linking already has the fragment shader library warm in memory,
       // synchronous linking takes < 0.5 ms so we never even drop a single VFX frame.
       const bool gplFsHot = gplIsEligiblePipeline(m_shaders, m_flags, state)
                          && gplHasCachedFragmentShader(m_vkd->device(), m_shaders.fs->getShaderKey());
-      if (isTransientBlendedVfx && !gplFsHot) {
+      if ((isTransientBlendedVfx || isDepthOnlyShadowPass) && !gplFsHot) {
         this->writePipelineStateToCache(state, passFmt);
         asyncCompiler().enqueue(this, state, renderPass);
         return VK_NULL_HANDLE;
@@ -292,9 +296,10 @@ AsyncPipelineCompiler& asyncCompiler() {
 
     // Synchronous path: build outside m_mutex so concurrent lookups on already-compiled
     // variants of this shader never spin-wait on vkCreateGraphicsPipelines.
+    // Note: if createPipeline() fails (VK_NULL_HANDLE), we MUST still insert a tombstone
+    // instance into m_pipelines (matching upstream DXVK) so a driver-rejected pipeline
+    // fails once instead of retrying vkCreateGraphicsPipelines on every draw call forever.
     VkPipeline newPipelineHandle = this->createPipeline(state, renderPass);
-    if (newPipelineHandle == VK_NULL_HANDLE)
-      return VK_NULL_HANDLE;
 
     VkPipeline result = VK_NULL_HANDLE;
     bool duplicate = false;
@@ -304,13 +309,14 @@ AsyncPipelineCompiler& asyncCompiler() {
         result = existing->pipeline();
         duplicate = true;
       } else {
-        m_pipeMgr->m_numGraphicsPipelines += 1;
+        if (newPipelineHandle != VK_NULL_HANDLE)
+          m_pipeMgr->m_numGraphicsPipelines += 1;
         result = m_pipelines.emplace_back(state, renderPass, newPipelineHandle).pipeline();
       }
     }
     if (duplicate) {
       this->destroyPipeline(newPipelineHandle);
-    } else {
+    } else if (newPipelineHandle != VK_NULL_HANDLE) {
       this->writePipelineStateToCache(state, renderPass->format());
     }
     return result;
@@ -330,10 +336,9 @@ AsyncPipelineCompiler& asyncCompiler() {
       return;
 
     // Compile outside m_mutex so DxvkStateCache startup workers and async workers
-    // never block DxvkCsThread lookups on m_mutex.
+    // never block DxvkCsThread lookups on m_mutex. Insert VK_NULL_HANDLE tombstones
+    // on driver failure to prevent infinite retry loops during gameplay.
     VkPipeline newPipelineHandle = this->createPipeline(state, renderPass);
-    if (newPipelineHandle == VK_NULL_HANDLE)
-      return;
 
     bool duplicate = false;
     {
@@ -341,7 +346,8 @@ AsyncPipelineCompiler& asyncCompiler() {
       if (this->findInstance(state, renderPass)) {
         duplicate = true;
       } else {
-        m_pipeMgr->m_numGraphicsPipelines += 1;
+        if (newPipelineHandle != VK_NULL_HANDLE)
+          m_pipeMgr->m_numGraphicsPipelines += 1;
         m_pipelines.emplace_back(state, renderPass, newPipelineHandle);
       }
     }
@@ -676,9 +682,82 @@ AsyncPipelineCompiler& asyncCompiler() {
       t0 = dxvk::high_resolution_clock::now();
 
     VkPipeline pipeline = VK_NULL_HANDLE;
-    if (m_vkd->vkCreateGraphicsPipelines(m_vkd->device(),
-          m_pipeMgr->m_cache->handle(), 1, &info, nullptr, &pipeline) != VK_SUCCESS) {
-      Logger::err("DxvkGraphicsPipeline: Failed to compile pipeline");
+    VkResult vr = m_vkd->vkCreateGraphicsPipelines(m_vkd->device(),
+          m_pipeMgr->m_cache->handle(), 1, &info, nullptr, &pipeline);
+
+    // ARM Mali-G57 (driver r49p1 / Android 15) rejects pipelines whose vertex input state
+    // contains a D3D9 NullStreamIdx (binding 16, stride 0) dummy binding alongside real
+    // vertex attributes (e.g. skinned mesh VS_ff711023... + FS_785e7b06...). Retry once
+    // with the stride=0 null-stream binding stripped and its missing vertex inputs synthesized
+    // as constant (0,0,0,0) via DxvkShaderModuleCreateInfo::undefinedInputs.
+    if (vr != VK_SUCCESS && m_shaders.vs != nullptr) {
+      bool hasNullStream = false;
+      for (uint32_t i = 0; i < state.il.bindingCount(); i++) {
+        if (state.ilBindings[i].binding() >= 16u && state.ilBindings[i].stride() == 0u) {
+          hasNullStream = true;
+          break;
+        }
+      }
+      if (hasNullStream) {
+        std::array<VkVertexInputBindingDescription,   MaxNumVertexBindings>   fbBindings;
+        std::array<VkVertexInputAttributeDescription, MaxNumVertexAttributes> fbAttribs;
+        std::array<uint32_t,                          MaxNumVertexBindings>   fbBindingMap = { };
+        uint32_t fbBindingCount = 0;
+        uint32_t fbAttribCount  = 0;
+        uint32_t providedInputs = 0;
+
+        for (uint32_t i = 0; i < state.il.bindingCount(); i++) {
+          if (state.ilBindings[i].binding() >= 16u && state.ilBindings[i].stride() == 0u)
+            continue;
+          fbBindings[fbBindingCount] = state.ilBindings[i].description();
+          // Preserve the compacted Vulkan binding slot index `i` used by DxvkContext::bindVertexBuffers.
+          fbBindings[fbBindingCount].binding = i;
+          fbBindingMap[state.ilBindings[i].binding()] = i;
+          fbBindingCount++;
+        }
+        for (uint32_t i = 0; i < state.il.attributeCount(); i++) {
+          uint32_t origBind = state.ilAttributes[i].binding();
+          bool isNullAttr = false;
+          for (uint32_t b = 0; b < state.il.bindingCount(); b++) {
+            if (state.ilBindings[b].binding() == origBind &&
+                origBind >= 16u && state.ilBindings[b].stride() == 0u) {
+              isNullAttr = true;
+              break;
+            }
+          }
+          if (isNullAttr)
+            continue;
+          fbAttribs[fbAttribCount] = state.ilAttributes[i].description();
+          fbAttribs[fbAttribCount].binding = fbBindingMap[origBind];
+          providedInputs |= 1u << fbAttribs[fbAttribCount].location;
+          fbAttribCount++;
+        }
+
+        DxvkShaderModuleCreateInfo fbVsInfo;
+        uint32_t consumedInputs = m_shaders.vs->interfaceSlots().inputSlots;
+        fbVsInfo.undefinedInputs = (providedInputs & consumedInputs) ^ consumedInputs;
+        auto fbVsm = m_shaders.vs->createShaderModule(m_vkd, m_slotMapping, fbVsInfo);
+        if (fbVsm && !stages.empty() && stages[0].stage == VK_SHADER_STAGE_VERTEX_BIT) {
+          stages[0] = fbVsm.stageInfo(&specInfo);
+          viInfo.vertexBindingDescriptionCount   = fbBindingCount;
+          viInfo.pVertexBindingDescriptions      = fbBindings.data();
+          viInfo.vertexAttributeDescriptionCount = fbAttribCount;
+          viInfo.pVertexAttributeDescriptions    = fbAttribs.data();
+          VkResult vrRetry = m_vkd->vkCreateGraphicsPipelines(m_vkd->device(),
+                m_pipeMgr->m_cache->handle(), 1, &info, nullptr, &pipeline);
+          if (vrRetry == VK_SUCCESS) {
+            Logger::info(str::format("DxvkGraphicsPipeline: NullStream fallback succeeded (vr=",
+              int32_t(vr), " -> VK_SUCCESS, vs=", m_shaders.vs->debugName(), ")"));
+            vr = VK_SUCCESS;
+          } else {
+            vr = vrRetry;
+          }
+        }
+      }
+    }
+
+    if (vr != VK_SUCCESS) {
+      Logger::err(str::format("DxvkGraphicsPipeline: Failed to compile pipeline (vr=", int32_t(vr), ")"));
       this->logPipelineState(LogLevel::Error, state);
       return VK_NULL_HANDLE;
     }
@@ -694,7 +773,8 @@ AsyncPipelineCompiler& asyncCompiler() {
 
 
   void DxvkGraphicsPipeline::destroyPipeline(VkPipeline pipeline) const {
-    m_vkd->vkDestroyPipeline(m_vkd->device(), pipeline, nullptr);
+    if (pipeline != VK_NULL_HANDLE)
+      m_vkd->vkDestroyPipeline(m_vkd->device(), pipeline, nullptr);
   }
 
 

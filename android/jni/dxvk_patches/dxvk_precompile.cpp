@@ -56,6 +56,10 @@ extern "C" VkPipelineCache ff13_dxvk_get_pipeline_cache_handle(void);
 extern "C" void            ff13_dxvk_flush_pipeline_cache(void);
 extern "C" void            ff13_dxvk_force_flush_pipeline_cache(void);
 extern "C" void            ff13_dxvk_get_shader_compile_status(uint32_t *pending, uint32_t *compiled);
+extern "C" int             ff13_dxvk_state_cache_needs_shader(
+    uint32_t vk_stage,
+    uint32_t d0, uint32_t d1, uint32_t d2, uint32_t d3, uint32_t d4);
+extern "C" void            ff13_dxvk_state_cache_clear_needed_shaders(void);
 
 #ifdef __ANDROID__
 namespace dxvk {
@@ -431,19 +435,26 @@ int ff13_dxvk_probe_gpl_support(char *driver_name_out, size_t driver_name_cap) {
     if (envGpl && envGpl[0] == '0')
       return 0;
 
-    // Mirror proprietary ARM Mali safe gate from dxvk_adapter_ahb.cpp.
+    // Mirror proprietary ARM Mali & PanVK safe gate from dxvk_adapter_ahb.cpp.
+    // PanVK's experimental 4-part GPL linking causes blackscreen/crash on Mali-G57;
+    // keep PanVK on proven Hybrid monolithic pre-compile unless FF13_DXVK_GPL_FORCE=1.
     const char* envGplForce = std::getenv("FF13_DXVK_GPL_FORCE");
     const bool forceGpl = (envGplForce && envGplForce[0] == '1');
     const uint32_t drvId = static_cast<uint32_t>(drvProps.driverID);
-    const bool isMesaOrPanVk =
+    const bool isPanVk =
       std::strstr(props.deviceName, "PanVK") || std::strstr(props.deviceName, "Panfrost") ||
-      std::strstr(props.deviceName, "Turnip") || std::strstr(drvProps.driverName, "panvk") ||
+      std::strstr(props.deviceName, "panvk") || std::strstr(drvProps.driverName, "panvk") ||
+      std::strstr(drvProps.driverName, "PanVK") || std::strstr(drvProps.driverName, "panfrost") ||
+      drvId == 20u;
+    const bool isMesaOrPanVk =
+      isPanVk ||
+      std::strstr(props.deviceName, "Turnip") ||
       std::strstr(drvProps.driverName, "Mesa") || std::strstr(drvProps.driverName, "turnip") ||
-      drvId == 18u || drvId == 20u;
+      drvId == 18u;
     const bool isProprietaryMali =
       (drvProps.driverID == VK_DRIVER_ID_ARM_PROPRIETARY) ||
       ((props.vendorID == 0x13B5u) && !isMesaOrPanVk);
-    if (isProprietaryMali && !forceGpl)
+    if ((isProprietaryMali || isPanVk) && !forceGpl)
       return 0;
 
     auto exts = dxvk::DxvkNameSet::enumDeviceExtensions(adapter->vki(), adapter->handle());
@@ -534,6 +545,20 @@ int ff13_dxvk_precompile_white_data(
 
     dxvk::DxsoModuleInfo dxsoInfo{};
     dxsoInfo.options = buildStandaloneDxsoOptions(device, d3d9Opts, vsLayout);
+#ifdef __ANDROID__
+    {
+      const char *cfgFile = std::getenv("DXVK_CONFIG_FILE");
+      __android_log_print(ANDROID_LOG_INFO, "FF13Precompile",
+        "Precompile DxsoOptions: cfg=%s strictPow=%d floatEmu=%d forceSamplerSpec=%d invPos=%d clipDist=%d gpl=%d",
+        (cfgFile && cfgFile[0]) ? cfgFile : "<none>",
+        dxsoInfo.options.strictPow ? 1 : 0,
+        dxsoInfo.options.d3d9FloatEmulation ? 1 : 0,
+        dxsoInfo.options.forceSamplerTypeSpecConstants ? 1 : 0,
+        dxsoInfo.options.invariantPosition ? 1 : 0,
+        dxvk::g_dxvkHasShaderClipDistance ? 1 : 0,
+        useGpl ? 1 : 0);
+    }
+#endif
 
     // ---- Phase 1: Always scan ALL White_Data/ archives (Full 13-chapter coverage, no quick shortcut) ----
     uint32_t effectiveFlags = FF13_SCAN_ALL | FF13_SCAN_MULTITHREAD;
@@ -593,9 +618,10 @@ int ff13_dxvk_precompile_white_data(
       std::atomic<uint32_t> regIdx{0};
       std::atomic<uint32_t> regVs{0};
       std::atomic<uint32_t> regPs{0};
+      std::atomic<uint32_t> skippedUnused{0};
       unsigned int hc = std::thread::hardware_concurrency();
       if (hc == 0u) hc = 4u;
-      unsigned int regWorkers = std::max(2u, std::min(6u, hc > 2u ? hc - 2u : 2u));
+      unsigned int regWorkers = std::max(2u, std::min(4u, hc > 2u ? hc - 2u : 2u));
 
       auto regFn = [&]() {
         while (!cancel_flag || !(*cancel_flag)) {
@@ -610,17 +636,29 @@ int ff13_dxvk_precompile_white_data(
             const VkShaderStageFlagBits vkStage = isVs
               ? VK_SHADER_STAGE_VERTEX_BIT : VK_SHADER_STAGE_FRAGMENT_BIT;
             if (mod.info().shaderStage() != vkStage) continue;
-            dxvk::DxvkShaderKey key(
-              vkStage,
-              dxvk::Sha1Hash::compute(item.bytecode.data(), analysis.bytecodeByteLength));
+            dxvk::Sha1Hash sha1 = dxvk::Sha1Hash::compute(
+              item.bytecode.data(), analysis.bytecodeByteLength);
+            // Only compile & retain shaders actually referenced by DxvkStateCache so Hybrid
+            // :precompile avoids compiling/holding ~10,000+ unused SPIR-V shaders in RAM.
+            const int needMain = ff13_dxvk_state_cache_needs_shader(
+              uint32_t(vkStage),
+              sha1.dword(0), sha1.dword(1), sha1.dword(2), sha1.dword(3), sha1.dword(4));
+            const int needTcs = isVs ? ff13_dxvk_state_cache_needs_shader(
+              uint32_t(VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT),
+              sha1.dword(0), sha1.dword(1), sha1.dword(2), sha1.dword(3), sha1.dword(4)) : 0;
+            if (!needMain && !needTcs) {
+              skippedUnused.fetch_add(1, std::memory_order_relaxed);
+              continue;
+            }
+            dxvk::DxvkShaderKey key(vkStage, sha1);
             auto perms = mod.compile(dxsoInfo, key.toString(), analysis, isVs ? vsLayout : psLayout);
-            if (perms[0] != nullptr) {
+            if (needMain && perms[0] != nullptr) {
               perms[0]->setShaderKey(key);
               device->registerShader(perms[0]);
               if (isVs) regVs.fetch_add(1, std::memory_order_relaxed);
               else      regPs.fetch_add(1, std::memory_order_relaxed);
             }
-            if (perms[1] != nullptr) {
+            if (needTcs && perms[1] != nullptr) {
               perms[1]->setShaderKey({ VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, key.sha1() });
               device->registerShader(perms[1]);
             }
@@ -632,6 +670,17 @@ int ff13_dxvk_precompile_white_data(
       regPool.reserve(regWorkers);
       for (unsigned int w = 0; w < regWorkers; ++w) regPool.emplace_back(regFn);
       for (auto& t : regPool) t.join();
+
+      // Release ~50 MB of scanned SM3.0 bytecodes & shader-key filter set immediately before
+      // waiting for Vulkan pipeline compilation workers (keeps peak RSS low on 4 GB phones).
+      items.clear();
+      items.shrink_to_fit();
+      ff13_dxvk_state_cache_clear_needed_shaders();
+#ifdef __ANDROID__
+      __android_log_print(ANDROID_LOG_INFO, "FF13Precompile",
+        "Hybrid shader filter: registered VS=%u PS=%u, skipped unused=%u",
+        regVs.load(), regPs.load(), skippedUnused.load());
+#endif
 
       // Wait for DxvkStateCache multi-core workers to compile all matched seed pipelines
       // directly into vk_pipeline_cache_<driver>.bin.
