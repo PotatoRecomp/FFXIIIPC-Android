@@ -6,6 +6,34 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 
 ---
 
+## [M7 — Track 8.1 / Beta 2 Hotfixes] — 2026-12-19 (10 MHz Guest QPC Character Blink Fix, System Stock Vulkan FC/ETC2/FPS Fixes, `MSAA=0` Hair `ATOC` Fix, Audio Crackling Fix & Launcher Scroll Preservation)
+
+> **Scope note:** Live-verified Beta 2 field hotfixes on Redmi Note 10 Pro (`2209116AG`, Adreno 618, Android 13) resolving all remaining gameplay regressions reported on System Stock Vulkan and Beta 2 builds.
+
+### Fixed
+- **3D Character Disappearing / Pop-In Blinking (`1–7.5 s`) on Android ([kernel32.c](runtime/win32/kernel32.c), [crt_overrides.c](runtime/loader/crt_overrides.c)):**
+  - Root cause: non-Windows `QueryPerformanceCounter`/`QueryPerformanceFrequency` previously exposed raw `1,000,000,000 Hz` (1 GHz) `CLOCK_MONOTONIC` uptime ticks. Crystal Tools computes `(qpc * 1,000,000LL) / qpf` in signed 64-bit integer arithmetic (`f_43D500`, `f_CB1B30`, `f_DCD4D0`, `f_EA62D0`) and stores raw low-32-bit QPC in `[SceneObject + 0x108]` (`f_EE7310`). At 1 GHz, `qpc * 1,000,000` overflows `int64_t` after only `2.56` hours of Android device uptime (`56.9 h` on test Redmi) and wraps low-32-bit QPC every `4.29 s` (signed flip every `2.15 s`), dropping character draws (`-49` to `-74` draws/frame) before popping all characters back in on a single frame.
+  - Added shared `rt_guest_qpc_now()` using Windows 10/11 standard **10 MHz (`10,000,000 Hz`, 100 ns/tick)** rebased to process start (`+1 s` so QPC is always non-zero), giving `10.67` continuous days of overflow-free 64-bit microsecond math and `429.5 s` 32-bit wrap matching PC; routed `crt_qpc_raw()` in `crt_overrides.c` through the same clock so `FramePacer` remains synchronized with guest timers.
+- **System Stock Vulkan Launch FC ([platform_sdl.c](runtime/platform/platform_sdl.c), [wsi_presenter_sdl2_custom.cpp](android/jni/dxvk_patches/wsi_presenter_sdl2_custom.cpp)):**
+  - Restored `SDL_WINDOW_VULKAN` on Android window creation so SDL2 does not auto-inject `SDL_WINDOW_OPENGL` and bind an `EGLSurface` onto `ANativeWindow` (which caused `vkCreateAndroidSurfaceKHR` / `vkCreateSwapchainKHR` failures on System Stock Vulkan); added explicit `FF13Vk` error logging in `wsi_presenter_sdl2_custom.cpp`.
+- **System Stock Vulkan ETC2 Character Corruption, 2,700+ Texture-Error FPS Drop & `MSAA=0` Hollow Hair ([d3d9_bridge.cpp](runtime/graphics/d3d9_bridge.cpp)):**
+  - Added per-device BC/ETC2 probe caching to eliminate thousands of redundant `E DXVK: Cannot create texture` retries that severely throttled System Stock Vulkan FPS.
+  - Rewrote `encode_etc2_color()` (pure Khronos DFS 1.3 Differential/Individual/Punchthrough modes) and `encode_eac_channel()` (1-table encoder) and restored `D3DPOOL_MANAGED -> DYNAMIC` VB/IB promotion with smart `DISCARD`/`NOOVERWRITE`, fixing corrupted 3D character textures and restoring System Stock Vulkan smoothness.
+  - Suppressed `D3DRS_ADAPTIVETESS_Y` `ATOC`/`A2M1` alpha-to-coverage state while `MSAA=0` (`d3d9_msaa_disabled()`), preserving D3D9 alpha-test so Lightning's hair and eyelashes render solid instead of hollow/black-striped.
+- **Beta 2 Audio Crackling & Distortion ([xaudio2.c](runtime/com/xaudio2.c)):**
+  - Removed 24 kHz sample-hold decimation, added 5.1-to-2.0 downmix headroom + C1 soft-knee limiter, raised mixer thread priority (`nice -10`), tuned AAudio buffer/burst (`burst=1024`, `100 ms` queue), added a 5 ms fade-in ramp, and moved MS-ADPCM decoding out of the mixer lock.
+- **Launcher Settings Scroll-to-Top Jump & Windows `d8` Command-Line Limit ([LauncherActivity.java](android/app/src/main/java/com/shiinobu/ff13/LauncherActivity.java), [build_android.ps1](tools/build/build_android.ps1)):**
+  - Preserved `ScrollView` scroll offset across inline Launcher settings updates so changing options no longer snaps the page back to the top.
+  - Bundled compiled `.class` files into `classes.jar` before invoking `d8` in `build_android.ps1` to prevent Windows command-line length overflow.
+
+### Verified (Live Android `2209116AG`, Clean Final `PGO+ThinLTO` Beta 2 APK)
+- **Build:** `tools/build/build_android.ps1 -LiftedOpt -O2 -LiftedJobs 3 -PgoProfile build/android/ff13_android.profdata -ThinLto -Beta -BetaNumber 2` (`exit code 0`, `ff13-beta2-android-arm64.apk` `142.75 MB`, v3-signed).
+- **Live on `2209116AG` (Adreno 618, Android 13, 56.9 h uptime):**
+  - System Stock Vulkan launches cleanly without FC; 3D characters, textures, and Lightning's hair (`0x MSAA`) render cleanly with smooth audio.
+  - Character blink verification across **40/40** captured frames (**16/16** Hanging Edge stationary/running, **16/16** live ATB battle with Lightning + Sazh + 3 Pantherons + Battle Results, **8/8** post-10-minute session past the `429.5 s` 32-bit QPC wrap) and **1,082** telemetry frames: **`0` character blinks/disappearances**; verified again on the clean diagnostic-free final APK (**8/8** solid frames on Hanging Edge).
+
+---
+
 ## [M7 — Track 8 / Beta 2] — 2026-12-19 (Unified Vulkan `1.1–1.3`, Hardware `BC1–BC5 -> ETC2/EAC` Transcoder, Mali Stock & `LSFG+FSR` Fixes, Save/Camera Fixes & ARM64 Native Crash Diagnostics)
 
 > **Scope note:** Addresses Beta 1 field-tester findings (Mali Stock Vulkan, Adreno Stock Vulkan, `LSFG+FSR`, Save Game, Camera, `sgw.dll` Lite boot, and Android 16 crash diagnostics) under Milestone M7; M7 Track 4 remains intentionally deferred per user instruction.
