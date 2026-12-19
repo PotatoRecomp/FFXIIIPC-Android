@@ -229,6 +229,18 @@ Java_com_shiinobu_ff13_FF13Activity_nativeIsBinkPlaying(JNIEnv *env, jclass cls)
     return (jint)rt_bink2_is_playing();
 }
 
+JNIEXPORT jint JNICALL
+Java_com_shiinobu_ff13_FF13Activity_nativeIsBinkDummy(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    return (jint)rt_bink2_is_dummy_active();
+}
+
+JNIEXPORT jint JNICALL
+Java_com_shiinobu_ff13_FF13Activity_nativeGetShaderCompilePending(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    return (jint)rt_d3d9_get_shader_compile_pending();
+}
+
 JNIEXPORT void JNICALL
 Java_com_shiinobu_ff13_FF13Activity_nativeSetGfxOpts(
         JNIEnv *env, jclass cls,

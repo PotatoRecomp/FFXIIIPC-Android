@@ -306,6 +306,7 @@ void rt_gfx_set_opts(int shadows, int bloom, int dof, int blur, int vol_light,
 
 /* ---- Bink2 FMV state hooks (bink2.c -> LSFG FMV auto-bypass & post-close input guard) ---- */
 int      rt_bink2_is_playing(void);
+int      rt_bink2_is_dummy_active(void);
 uint64_t rt_bink2_last_close_frame(void);
 
 /* ---- Thermal adaptive backoff (Android PowerManager / ADPF -> kernel32.c Sleep(0)) ---- */
@@ -324,6 +325,7 @@ float    rt_d3d9_get_fps(void);
 float    rt_d3d9_get_frametime_ms(void);
 void     rt_d3d9_set_fps_cap(int fps_cap);
 void     rt_d3d9_set_game_paused(int paused);
+uint32_t rt_d3d9_get_shader_compile_pending(void);
 
 /* ---- Dynamic module lookup hooks (sgw.dll, etc.) ---- */
 uint32_t rt_dynamic_get_proc(const char *dll_name, const char *proc_name);
@@ -331,6 +333,7 @@ uint32_t rt_dynamic_get_proc(const char *dll_name, const char *proc_name);
 /* ---- CPU big-core affinity helpers (Android big.LITTLE, no-op on Windows) ---- */
 void rt_affinity_init(void);
 void rt_affinity_pin_big_cores(void);
+void rt_affinity_pin_little_cores(void);
 void rt_affinity_allow_all_cores(void);
 
 /* ---- Main runtime entry (called by entry_win.c / Android glue) ---- */

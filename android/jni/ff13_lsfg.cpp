@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -38,6 +39,7 @@
 #include <fstream>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_set>
 #include <vector>
 
@@ -53,7 +55,8 @@ namespace {
 
 constexpr uint32_t kSpirvMagic = 0x07230203u;
 constexpr size_t   kMaxGen     = 3;
-constexpr size_t   kCmdSlots   = 4;
+constexpr size_t   kCmdSlots   = 8;
+constexpr size_t   kMaxJobFences = 6;
 
 std::mutex       g_cfg_mtx;
 std::string      g_dll_path;
@@ -205,17 +208,38 @@ struct ChainState {
     VkCommandPool   cmdPool = VK_NULL_HANDLE;
     VkCommandBuffer inCmd = VK_NULL_HANDLE;
     VkFence         inFence = VK_NULL_HANDLE;
+    VkSemaphore     inCopyDoneSem = VK_NULL_HANDLE;
     CmdSlot         slots[kCmdSlots]{};
     size_t          slotCursor = 0;
 
     SharedAhbImage  inputs[2];
     SharedAhbImage  outputs[kMaxGen];
 
-    // Rolling output FPS & frame interval smoother
+    // Async optical-flow worker (runs LSFG_3_1P/3_1 on its own VkDevice in parallel with DXVK)
+    std::thread             workerThread;
+    std::mutex              workerMtx;
+    std::condition_variable workerWakeCv;
+    std::condition_variable workerDoneCv;
+    bool                    workerStop = false;
+    bool                    workerBusy = false;
+    bool                    workerFailed = false;
+    std::string             workerError;
+    VkFence                 jobWaitFences[kMaxJobFences]{};
+    uint32_t                jobWaitFenceCount = 0;
+    double                  lastWorkerFenceMs = 0.0;
+    double                  lastWorkerComputeMs = 0.0;
+
+    // Rolling output FPS, self-regulating pacer & periodic telemetry
     int64_t  lastNativeNs = 0;
+    int64_t  lastReturnNs = 0;
     double   smoothIntervalNs = 33333333.0;
     int64_t  fpsWinStartNs = 0;
     uint32_t fpsWinOutputs = 0;
+    uint64_t perfSamples = 0;
+    double   perfWaitWorkerSumMs = 0.0;
+    double   perfPresentSumMs = 0.0;
+    double   perfWorkerFenceSumMs = 0.0;
+    double   perfWorkerComputeSumMs = 0.0;
 };
 
 ChainState S;
@@ -233,6 +257,97 @@ void sleep_until_ns(int64_t target_ns) {
     ts.tv_sec  = (time_t)(target_ns / 1000000000ll);
     ts.tv_nsec = (long)(target_ns % 1000000000ll);
     while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr) == EINTR) {}
+}
+
+void worker_loop() {
+    while (true) {
+        VkFence  waitFences[kMaxJobFences]{};
+        uint32_t waitCount = 0;
+        {
+            std::unique_lock<std::mutex> lk(S.workerMtx);
+            S.workerWakeCv.wait(lk, [] { return S.workerStop || S.workerBusy; });
+            if (S.workerStop) return;
+            waitCount = S.jobWaitFenceCount;
+            for (uint32_t i = 0; i < waitCount; ++i) waitFences[i] = S.jobWaitFences[i];
+        }
+
+        int64_t t0 = now_monotonic_ns();
+        bool failed = false;
+        std::string errMsg;
+
+        if (waitCount > 0 && S.dxvkDev != VK_NULL_HANDLE && S.fn.waitFences) {
+            VkResult wr = S.fn.waitFences(S.dxvkDev, waitCount, waitFences, VK_TRUE, 2000000000ull);
+            if (wr != VK_SUCCESS) {
+                failed = true;
+                errMsg = "Fence wait timeout before LSFG compute";
+            }
+        }
+        int64_t t1 = now_monotonic_ns();
+
+        if (!failed) {
+            try {
+                if (S.usePerf) {
+                    LSFG_3_1P::presentContext(S.ctxId, -1, {});
+                    LSFG_3_1P::waitIdle();
+                } else {
+                    LSFG_3_1::presentContext(S.ctxId, -1, {});
+                    LSFG_3_1::waitIdle();
+                }
+            } catch (const std::exception &e) {
+                failed = true;
+                errMsg = e.what();
+            }
+        }
+        int64_t t2 = now_monotonic_ns();
+
+        {
+            std::lock_guard<std::mutex> lk(S.workerMtx);
+            S.lastWorkerFenceMs   = (double)(t1 - t0) * 1e-6;
+            S.lastWorkerComputeMs = (double)(t2 - t1) * 1e-6;
+            if (failed) {
+                S.workerFailed = true;
+                S.workerError  = errMsg;
+            }
+            S.workerBusy = false;
+        }
+        S.workerDoneCv.notify_all();
+    }
+}
+
+void start_worker_locked() {
+    if (S.workerThread.joinable()) return;
+    S.workerStop = false;
+    S.workerBusy = false;
+    S.workerFailed = false;
+    S.workerError.clear();
+    S.workerThread = std::thread(worker_loop);
+}
+
+void wait_worker_idle_locked() {
+    std::unique_lock<std::mutex> lk(S.workerMtx);
+    S.workerDoneCv.wait(lk, [] { return !S.workerBusy; });
+}
+
+void stop_worker_locked() {
+    if (!S.workerThread.joinable()) return;
+    wait_worker_idle_locked();
+    {
+        std::lock_guard<std::mutex> lk(S.workerMtx);
+        S.workerStop = true;
+    }
+    S.workerWakeCv.notify_all();
+    S.workerThread.join();
+    S.workerStop = false;
+}
+
+void dispatch_worker_job_locked(const VkFence *fences, uint32_t count) {
+    std::lock_guard<std::mutex> lk(S.workerMtx);
+    S.jobWaitFenceCount = std::min<uint32_t>(count, (uint32_t)kMaxJobFences);
+    for (uint32_t i = 0; i < S.jobWaitFenceCount; ++i) {
+        S.jobWaitFences[i] = fences[i];
+    }
+    S.workerBusy = true;
+    S.workerWakeCv.notify_one();
 }
 
 void destroy_ahb_image(SharedAhbImage &img) {
@@ -256,6 +371,7 @@ void drain_present_slots_locked() {
 }
 
 void teardown_locked() {
+    stop_worker_locked();
     if (S.active) {
         try {
             if (S.usePerf) {
@@ -276,6 +392,7 @@ void teardown_locked() {
         for (auto &inp : S.inputs)  destroy_ahb_image(inp);
         for (auto &out : S.outputs) destroy_ahb_image(out);
         if (S.inFence != VK_NULL_HANDLE && S.fn.destroyFence) S.fn.destroyFence(S.dxvkDev, S.inFence, nullptr);
+        if (S.inCopyDoneSem != VK_NULL_HANDLE && S.fn.destroySem) S.fn.destroySem(S.dxvkDev, S.inCopyDoneSem, nullptr);
         for (auto &sl : S.slots) {
             if (sl.fence != VK_NULL_HANDLE && S.fn.destroyFence) S.fn.destroyFence(S.dxvkDev, sl.fence, nullptr);
             if (sl.doneSem != VK_NULL_HANDLE && S.fn.destroySem) S.fn.destroySem(S.dxvkDev, sl.doneSem, nullptr);
@@ -295,11 +412,18 @@ void teardown_locked() {
     S.cmdPool = VK_NULL_HANDLE;
     S.inCmd = VK_NULL_HANDLE;
     S.inFence = VK_NULL_HANDLE;
+    S.inCopyDoneSem = VK_NULL_HANDLE;
     S.slotCursor = 0;
     S.activeKey.clear();
     S.lastNativeNs = 0;
+    S.lastReturnNs = 0;
     S.fpsWinStartNs = 0;
     S.fpsWinOutputs = 0;
+    S.perfSamples = 0;
+    S.perfWaitWorkerSumMs = 0.0;
+    S.perfPresentSumMs = 0.0;
+    S.perfWorkerFenceSumMs = 0.0;
+    S.perfWorkerComputeSumMs = 0.0;
     g_out_fps.store(0.0f, std::memory_order_relaxed);
 }
 
@@ -637,8 +761,9 @@ bool init_chain_locked(const FF13LsfgPresentArgs *args, int mult, int flow, bool
     fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
     VkSemaphoreCreateInfo sci{};
     sci.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-    if (S.fn.createFence(dev, &fci, nullptr, &S.inFence) != VK_SUCCESS) {
-        why = "Failed to create LSFG input fence";
+    if (S.fn.createFence(dev, &fci, nullptr, &S.inFence) != VK_SUCCESS ||
+        S.fn.createSem(dev, &sci, nullptr, &S.inCopyDoneSem) != VK_SUCCESS) {
+        why = "Failed to create LSFG input sync primitives";
         teardown_locked();
         return false;
     }
@@ -788,13 +913,16 @@ bool init_chain_locked(const FF13LsfgPresentArgs *args, int mult, int flow, bool
     S.flip      = 0;
     S.frameNo   = 0;
     S.slotCursor = 0;
-    LSFG_LOGI("LSFG %s active (%ux%u -> swap %ux%u, %dx, flow=%d%%, spv_cache_hits=%zu, translated=%zu)",
+    start_worker_locked();
+    LSFG_LOGI("LSFG %s active [async-worker] (%ux%u -> swap %ux%u, %dx, flow=%d%%, spv_cache_hits=%zu, translated=%zu)",
               perf ? "3.1P" : "3.1", lsfgW, lsfgH, args->width, args->height, mult, flow, hits, translated);
     set_status(std::string("Active (") + std::to_string(mult) + "x " + (perf ? "3.1P" : "3.1") + ")");
     return true;
 }
 
-bool blit_swap_to_input(const FF13LsfgPresentArgs *args, SharedAhbImage &dstInput) {
+/* Submits swapImg -> dstInput copy asynchronously (no CPU fence wait on dxvk-submit).
+ * Signals S.inCopyDoneSem (for chained swapImg reuse/present) and S.inFence (for LSFG worker). */
+bool blit_swap_to_input_async(const FF13LsfgPresentArgs *args, SharedAhbImage &dstInput) {
     VkQueue queue = reinterpret_cast<VkQueue>(args->queue);
     VkImage swapImg = reinterpret_cast<VkImage>(args->swapImages[args->curImageIndex]);
     VkSemaphore waitSem = reinterpret_cast<VkSemaphore>(args->waitPresentSem);
@@ -892,9 +1020,10 @@ bool blit_swap_to_input(const FF13LsfgPresentArgs *args, SharedAhbImage &dstInpu
     si.pWaitDstStageMask    = waitSem != VK_NULL_HANDLE ? &waitStage : nullptr;
     si.commandBufferCount   = 1;
     si.pCommandBuffers      = &S.inCmd;
+    si.signalSemaphoreCount = 1;
+    si.pSignalSemaphores    = &S.inCopyDoneSem;
 
     if (S.fn.queueSubmit(queue, 1, &si, S.inFence) != VK_SUCCESS) return false;
-    if (S.fn.waitFences(S.dxvkDev, 1, &S.inFence, VK_TRUE, 2000000000ull) != VK_SUCCESS) return false;
     dstInput.initialized = true;
     return true;
 }
@@ -992,7 +1121,7 @@ VkResult present_ahb_pipelined(const FF13LsfgPresentArgs *args, SharedAhbImage &
         pre[1].subresourceRange    = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
 
         S.fn.cmdBarrier(sl.cmd,
-                        alreadyAcquired ? VK_PIPELINE_STAGE_TRANSFER_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT,
                         VK_PIPELINE_STAGE_TRANSFER_BIT,
                         0, 0, nullptr, 0, nullptr, 2, pre);
 
@@ -1169,9 +1298,11 @@ int ff13_lsfg_present(const FF13LsfgPresentArgs *args) {
         if (S.active) {
             std::lock_guard<std::mutex> lk(S.mtx);
             if (!S.wasFmvBypassed) {
+                wait_worker_idle_locked();
                 drain_present_slots_locked();
                 S.frameNo = 0;
                 S.lastNativeNs = 0;
+                S.lastReturnNs = 0;
                 S.fpsWinStartNs = 0;
                 S.fpsWinOutputs = 0;
                 S.wasFmvBypassed = true;
@@ -1223,78 +1354,128 @@ int ff13_lsfg_present(const FF13LsfgPresentArgs *args) {
     }
 
     int64_t tStart = now_monotonic_ns();
+    int64_t workOutsideNs = (S.lastReturnNs > 0) ? std::max<int64_t>(0, tStart - S.lastReturnNs) : 33333333ll;
     if (S.lastNativeNs > 0) {
         double dt = (double)(tStart - S.lastNativeNs);
-        if (dt >= 8e6 && dt <= 120e6) {
+        /* Only update smoothIntervalNs when the game/DXVK had breathing room outside
+         * ff13_lsfg_present (>= 4 ms) so pacing can never create a positive feedback loop. */
+        if (workOutsideNs >= 4000000ll && dt >= 8e6 && dt <= 100e6) {
             S.smoothIntervalNs = S.smoothIntervalNs * 0.85 + dt * 0.15;
         }
     }
     S.lastNativeNs = tStart;
 
-    /* Ensure any pipelined reads from the previous frame's output AHBs have completed before
-     * LSFG overwrites S.outputs[] on its compute device. */
-    drain_present_slots_locked();
+    /* Wait for the previous frame's background LSFG job (typically 0 ms since it ran on
+     * LSFG's separate VkDevice while DXVK rendered the current frame). */
+    wait_worker_idle_locked();
+    int64_t tAfterWorkerWait = now_monotonic_ns();
 
-    // Step 1: Blit DXVK's rendered swapchain frame into ping-pong input AHB[flip]
-    SharedAhbImage &curInput = S.inputs[S.flip];
-    if (!blit_swap_to_input(args, curInput)) {
-        return 0;
-    }
-
-    // Step 2: Run LSFG optical-flow + interpolation compute chain on AHB inputs -> outputs.
-    try {
-        if (S.usePerf) {
-            LSFG_3_1P::presentContext(S.ctxId, -1, {});
-            LSFG_3_1P::waitIdle();
-        } else {
-            LSFG_3_1::presentContext(S.ctxId, -1, {});
-            LSFG_3_1::waitIdle();
-        }
-    } catch (const std::exception &e) {
-        LSFG_LOGW("LSFG presentContext error: %s", e.what());
+    if (S.workerFailed) {
+        std::string err = S.workerError;
+        LSFG_LOGW("LSFG async worker error: %s", err.c_str());
         S.failedKey = key;
-        set_status(std::string("Error: ") + e.what());
+        set_status("Error: " + err);
         teardown_locked();
         return 0;
     }
-    int64_t tAfterCompute = now_monotonic_ns();
-    int64_t computeNs = std::max<int64_t>(0, tAfterCompute - tStart);
 
     const bool useFsr = (ff13_fsr_get_mode() > 0);
+    VkQueue queue = reinterpret_cast<VkQueue>(args->queue);
+    VkSwapchainKHR sc = reinterpret_cast<VkSwapchainKHR>(args->swapchain);
 
-    // First frame warm-up (initial boot or post-FMV resume): feature pyramid for frame 0 is now
-    // populated in lockstep with S.flip == Context::frameIdx % 2; present curInput cleanly via the
-    // unified pipeline so frame 1+ interpolates between two real consecutive frames.
+    /* Frame 0 warm-up: copy F0 -> inputs[flip], present F0 directly, and kick worker Job 0
+     * to populate LSFG's feature pyramid in background while DXVK renders F1. */
     if (S.frameNo == 0) {
-        CmdSlot &sl = acquire_ring_slot();
-        VkResult pr = present_ahb_pipelined(args, curInput, args->curImageIndex, VK_NULL_HANDLE, sl, useFsr);
+        SharedAhbImage &curInput = S.inputs[S.flip];
+        if (!blit_swap_to_input_async(args, curInput)) return 0;
+
+        VkPresentInfoKHR pi{};
+        pi.sType              = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+        pi.waitSemaphoreCount = 1;
+        pi.pWaitSemaphores    = &S.inCopyDoneSem;
+        pi.swapchainCount     = 1;
+        pi.pSwapchains        = &sc;
+        uint32_t idx          = args->curImageIndex;
+        pi.pImageIndices      = &idx;
+        VkResult pr = S.fn.queuePresent(queue, &pi);
+
+        VkFence jf[1] = { S.inFence };
+        dispatch_worker_job_locked(jf, 1);
+
         S.frameNo = 1;
         S.flip ^= 1u;
+        S.lastReturnNs = now_monotonic_ns();
         return (pr == VK_SUCCESS || pr == VK_SUBOPTIMAL_KHR) ? 1 : -1;
     }
 
+    /* Frame 1 pipeline prime: copy F1 -> inputs[flip], present previous F0 once while
+     * background worker computes G(F0 -> F1) into outputs[] in parallel with DXVK F2. */
+    if (S.frameNo == 1) {
+        SharedAhbImage &curInput  = S.inputs[S.flip];
+        SharedAhbImage &prevInput = S.inputs[S.flip ^ 1u];
+        if (!blit_swap_to_input_async(args, curInput)) return 0;
+
+        CmdSlot &sl = acquire_ring_slot();
+        VkResult pr = present_ahb_pipelined(args, prevInput, args->curImageIndex, S.inCopyDoneSem, sl, useFsr);
+        if (pr != VK_SUCCESS && pr != VK_SUBOPTIMAL_KHR) return -1;
+
+        VkFence jf[2] = { S.inFence, sl.fence };
+        dispatch_worker_job_locked(jf, 2);
+
+        S.frameNo = 2;
+        S.flip ^= 1u;
+        S.lastReturnNs = now_monotonic_ns();
+        return 1;
+    }
+
+    /* Steady-state Frame N >= 2:
+     *   - S.outputs[0..gen-1] holds G(F_{N-2} -> F_{N-1}) (already computed by worker!)
+     *   - S.inputs[prevFlip]  holds F_{N-1} (ready to present after outputs[])
+     *   - S.inputs[S.flip]    held  F_{N-2} (free to receive F_N via async copy) */
+    SharedAhbImage &curInput  = S.inputs[S.flip];
+    SharedAhbImage &prevInput = S.inputs[S.flip ^ 1u];
+    if (!blit_swap_to_input_async(args, curInput)) {
+        return 0;
+    }
+
     const size_t totalOutputs = S.genCount + 1;
-    double availNs = std::max(4e6, S.smoothIntervalNs - (double)computeNs * 0.5);
-    const int64_t spacingNs = std::clamp<int64_t>((int64_t)(availNs / (double)totalOutputs), 2000000ll, 16000000ll);
-    int64_t nextSlotNs = tAfterCompute;
-    VkSwapchainKHR sc = reinterpret_cast<VkSwapchainKHR>(args->swapchain);
+    const bool isFifo = (args->presentMode == (uint32_t)VK_PRESENT_MODE_FIFO_KHR ||
+                         args->presentMode == (uint32_t)VK_PRESENT_MODE_FIFO_RELAXED_KHR);
+    int64_t spacingNs = 0;
+    /* In FIFO VSync mode, SurfaceFlinger hardware-paces every present to display VSync (16.67 ms),
+     * so sleeping on dxvk-submit is pure waste. In MAILBOX/IMMEDIATE mode, pace only when DXVK
+     * is not back-pressured (workOutsideNs >= 4 ms) and cap strictly so T1 is never throttled. */
+    if (!isFifo && workOutsideNs >= 4000000ll) {
+        double targetGap = S.smoothIntervalNs / (double)totalOutputs;
+        if (S.smoothIntervalNs < 20e6) {
+            spacingNs = std::clamp<int64_t>((int64_t)(targetGap * 0.7), 1000000ll, 7000000ll);
+        } else {
+            spacingNs = std::clamp<int64_t>((int64_t)(targetGap * 0.85), 2000000ll, 13000000ll);
+        }
+    }
+
+    VkFence  jobFences[kMaxJobFences]{};
+    uint32_t jobFenceCount = 0;
+    jobFences[jobFenceCount++] = S.inFence;
+
+    int64_t nextSlotNs = tAfterWorkerWait;
 
     /* Unified single-image-at-a-time presentation loop:
-     * k == 0 uses and immediately presents args->curImageIndex so we NEVER hold two swapchain
-     * images acquired simultaneously (avoiding minImageCount=3 BufferQueue stalls/glitches on
-     * Android SurfaceFlinger) and keeping color-space/FSR filtering identical across all frames. */
+     * k == 0 reuses args->curImageIndex waiting on S.inCopyDoneSem so swapImg is never
+     * overwritten before inCopy finishes reading F_N. */
     for (size_t k = 0; k < totalOutputs; ++k) {
-        SharedAhbImage &src = (k < S.genCount) ? S.outputs[k] : curInput;
+        SharedAhbImage &src = (k < S.genCount) ? S.outputs[k] : prevInput;
         CmdSlot &sl = acquire_ring_slot();
         uint32_t targetIdx = args->curImageIndex;
-        VkSemaphore waitAcq = VK_NULL_HANDLE;
+        VkSemaphore waitAcq = S.inCopyDoneSem;
 
         if (k > 0) {
-            nextSlotNs += spacingNs;
-            sleep_until_ns(nextSlotNs);
+            if (spacingNs > 0) {
+                nextSlotNs += spacingNs;
+                sleep_until_ns(nextSlotNs);
+            }
             VkResult ar = S.fn.acquireNext(S.dxvkDev, sc, UINT64_MAX, sl.acqSem, VK_NULL_HANDLE, &targetIdx);
             if (ar != VK_SUCCESS && ar != VK_SUBOPTIMAL_KHR) {
-                S.flip ^= 1u;
                 return -1;
             }
             waitAcq = sl.acqSem;
@@ -1302,15 +1483,30 @@ int ff13_lsfg_present(const FF13LsfgPresentArgs *args) {
 
         VkResult pr = present_ahb_pipelined(args, src, targetIdx, waitAcq, sl, useFsr);
         if (pr != VK_SUCCESS && pr != VK_SUBOPTIMAL_KHR) {
-            S.flip ^= 1u;
             return -1;
         }
+        if (jobFenceCount < kMaxJobFences) {
+            jobFences[jobFenceCount++] = sl.fence;
+        }
     }
+
+    /* Kick off LSFG optical flow for F_{N-1} -> F_N on the background worker thread!
+     * Worker waits on inCopy + present fences, then computes on LSFG's own VkDevice
+     * while dxvk-submit immediately returns to submit Frame N+1. */
+    dispatch_worker_job_locked(jobFences, jobFenceCount);
 
     S.frameNo++;
     S.flip ^= 1u;
 
     int64_t tEnd = now_monotonic_ns();
+    S.lastReturnNs = tEnd;
+
+    S.perfSamples++;
+    S.perfWaitWorkerSumMs    += (double)(tAfterWorkerWait - tStart) * 1e-6;
+    S.perfPresentSumMs       += (double)(tEnd - tAfterWorkerWait) * 1e-6;
+    S.perfWorkerFenceSumMs   += S.lastWorkerFenceMs;
+    S.perfWorkerComputeSumMs += S.lastWorkerComputeMs;
+
     if (S.fpsWinStartNs == 0) S.fpsWinStartNs = tEnd;
     S.fpsWinOutputs += (uint32_t)totalOutputs;
     int64_t dtWin = tEnd - S.fpsWinStartNs;
@@ -1319,6 +1515,23 @@ int ff13_lsfg_present(const FF13LsfgPresentArgs *args) {
         g_out_fps.store(ofps, std::memory_order_relaxed);
         S.fpsWinStartNs = tEnd;
         S.fpsWinOutputs = 0;
+    }
+
+    if (S.perfSamples >= 120) {
+        double n = (double)S.perfSamples;
+        LSFG_LOGI("async perf (120f): wait_worker=%.2fms dxvk_present=%.2fms | worker_fence=%.2fms lsfg_gpu=%.2fms | pace=%.1fms mode=%s out=%.1ffps",
+                  S.perfWaitWorkerSumMs / n,
+                  S.perfPresentSumMs / n,
+                  S.perfWorkerFenceSumMs / n,
+                  S.perfWorkerComputeSumMs / n,
+                  (double)spacingNs * 1e-6,
+                  isFifo ? "FIFO" : "ASYNC",
+                  g_out_fps.load(std::memory_order_relaxed));
+        S.perfSamples = 0;
+        S.perfWaitWorkerSumMs = 0.0;
+        S.perfPresentSumMs = 0.0;
+        S.perfWorkerFenceSumMs = 0.0;
+        S.perfWorkerComputeSumMs = 0.0;
     }
     return 1;
 }

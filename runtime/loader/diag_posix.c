@@ -14,6 +14,8 @@
 
 #ifndef _WIN32
 #include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <pthread.h>
 #include <signal.h>
@@ -31,6 +33,38 @@
 #endif
 
 static volatile int g_in_crash = 0;
+static int g_handlers_installed = 0;
+static struct sigaction g_prev_sa[NSIG];
+static unsigned char g_has_prev_sa[NSIG];
+static int g_probe_pipe[2] = { -1, -1 };
+
+/* Async-signal-safe readable memory probe using kernel copy_from_user via a
+ * pre-created non-blocking pipe. Returns 1 if [addr, addr + len) is readable. */
+static int safe_read_mem(uintptr_t addr, void *dst, size_t len) {
+    if (!addr || !dst || len == 0 || len > 64) return 0;
+    if (g_probe_pipe[0] < 0 || g_probe_pipe[1] < 0) return 0;
+
+    /* Drain any stale bytes before probing. */
+    unsigned char drain[64];
+    while (read(g_probe_pipe[0], drain, sizeof(drain)) > 0) {}
+
+    ssize_t w = write(g_probe_pipe[1], (const void *)addr, len);
+    if (w != (ssize_t)len) {
+        if (w > 0) {
+            while (read(g_probe_pipe[0], drain, sizeof(drain)) > 0) {}
+        }
+        return 0;
+    }
+
+    size_t got = 0;
+    unsigned char *out = (unsigned char *)dst;
+    while (got < len) {
+        ssize_t r = read(g_probe_pipe[0], out + got, len - got);
+        if (r <= 0) return 0;
+        got += (size_t)r;
+    }
+    return 1;
+}
 
 static const char *path_basename(const char *p) {
     if (!p || !p[0]) return "(unknown)";
@@ -97,8 +131,24 @@ static _Unwind_Reason_Code unwind_cb(struct _Unwind_Context *ctx, void *arg) {
     return _URC_END_OF_STACK;
 }
 
-static void reraise_fatal_signal(int sig, long tid) {
+static void crash_signal_handler(int sig, siginfo_t *si, void *ucontext);
+
+static void restore_prev_handler(int sig, int force_default) {
+    if (!force_default && sig > 0 && sig < NSIG && g_has_prev_sa[sig]) {
+        int is_ours = ((g_prev_sa[sig].sa_flags & SA_SIGINFO) &&
+                       g_prev_sa[sig].sa_sigaction == crash_signal_handler);
+        int is_ign  = (!(g_prev_sa[sig].sa_flags & SA_SIGINFO) &&
+                       g_prev_sa[sig].sa_handler == SIG_IGN);
+        if (!is_ours && !is_ign) {
+            sigaction(sig, &g_prev_sa[sig], NULL);
+            return;
+        }
+    }
     signal(sig, SIG_DFL);
+}
+
+static void reraise_fatal_signal(int sig, long tid, int force_default) {
+    restore_prev_handler(sig, force_default);
     sigset_t unblock;
     sigemptyset(&unblock);
     sigaddset(&unblock, sig);
@@ -112,6 +162,59 @@ static void reraise_fatal_signal(int sig, long tid) {
     _exit(128 + sig);
 }
 
+#if defined(__aarch64__)
+static uintptr_t strip_arm64_pac(uintptr_t ptr) {
+    /* Strip upper pointer-authentication tag bits if non-canonical user VA. */
+    if ((ptr >> 48) != 0) {
+        uintptr_t stripped = ptr & (uintptr_t)0x0000FFFFFFFFFFFFULL;
+        if (stripped >= 0x10000u) return stripped;
+    }
+    return ptr;
+}
+
+static void log_arm64_fp_backtrace(uintptr_t pc, uintptr_t lr, uintptr_t sp, uintptr_t fp) {
+    uintptr_t frames[28];
+    int count = 0;
+
+    if (pc) frames[count++] = strip_arm64_pac(pc);
+    uintptr_t clean_lr = strip_arm64_pac(lr);
+    if (clean_lr && clean_lr != pc && count < 28) {
+        frames[count++] = clean_lr;
+    }
+
+    uintptr_t cur_fp = fp;
+    uintptr_t stack_lo = (sp > 0x10000u) ? (sp - 0x10000u) : 0u;
+    uintptr_t stack_hi = sp + ((uintptr_t)8u << 20);
+    for (int step = 0; step < 32 && count < 28; ++step) {
+        if (cur_fp < 0x10000u || (cur_fp & 0x7u) != 0) break;
+        if (cur_fp < stack_lo || cur_fp >= stack_hi) break;
+
+        uint64_t pair[2] = { 0, 0 };
+        if (!safe_read_mem(cur_fp, pair, sizeof(pair))) break;
+
+        uintptr_t next_fp  = (uintptr_t)pair[0];
+        uintptr_t saved_lr = strip_arm64_pac((uintptr_t)pair[1]);
+        if (saved_lr >= 0x10000u) {
+            /* Avoid duplicating immediate LR if prologue already saved it. */
+            if (count == 0 || frames[count - 1] != saved_lr) {
+                frames[count++] = saved_lr;
+            }
+        }
+        if (next_fp <= cur_fp || (next_fp - cur_fp) > ((uintptr_t)1u << 20)) break;
+        cur_fp = next_fp;
+    }
+
+    if (count > 0) {
+        rt_log("[DIAG] ARM64 FP backtrace (%d frames):", count);
+        for (int i = 0; i < count; ++i) {
+            char fdesc[256];
+            format_host_pc(frames[i], fdesc, sizeof(fdesc));
+            rt_log("[DIAG]   #%02d %s", i, fdesc);
+        }
+    }
+}
+#endif
+
 static void crash_signal_handler(int sig, siginfo_t *si, void *ucontext) {
     long tid =
 #ifdef SYS_gettid
@@ -119,8 +222,9 @@ static void crash_signal_handler(int sig, siginfo_t *si, void *ucontext) {
 #else
         (long)getpid();
 #endif
-    if (__atomic_exchange_n(&g_in_crash, 1, __ATOMIC_SEQ_CST)) {
-        reraise_fatal_signal(sig, tid);
+    int depth = __atomic_fetch_add(&g_in_crash, 1, __ATOMIC_SEQ_CST);
+    if (depth > 0) {
+        reraise_fatal_signal(sig, tid, depth >= 2);
     }
 
     uintptr_t addr = si ? (uintptr_t)si->si_addr : 0u;
@@ -211,6 +315,18 @@ static void crash_signal_handler(int sig, siginfo_t *si, void *ucontext) {
     rt_diag_flush();
     rt_log_sync_to_master(0);
 
+#if defined(__aarch64__)
+    if (ucontext) {
+        const ucontext_t *uc = (const ucontext_t *)ucontext;
+        log_arm64_fp_backtrace((uintptr_t)uc->uc_mcontext.pc,
+                               (uintptr_t)uc->uc_mcontext.regs[30],
+                               (uintptr_t)uc->uc_mcontext.sp,
+                               (uintptr_t)uc->uc_mcontext.regs[29]);
+        rt_diag_flush();
+        rt_log_sync_to_master(1);
+    }
+#endif
+
     UnwindState uw;
     memset(&uw, 0, sizeof(uw));
     uw.max_frames = 24;
@@ -227,11 +343,51 @@ static void crash_signal_handler(int sig, siginfo_t *si, void *ucontext) {
     rt_diag_flush();
     rt_log_sync_to_master(1);
 
-    /* Re-raise to default handler so Android debuggerd captures a real native tombstone. */
-    reraise_fatal_signal(sig, tid);
+    /* Chain to the previous signal handler (Android debuggerd_signal_handler)
+     * so tombstoned records REASON_CRASH_NATIVE + last_crash_tombstone.pb.
+     * For synchronous hardware faults (si_code > 0), restoring the previous
+     * handler and returning re-executes the faulting instruction with the
+     * exact original PC/LR/registers intact. */
+    int is_sync_fault = (sig == SIGSEGV || sig == SIGBUS || sig == SIGILL || sig == SIGFPE)
+                        && (si != NULL && si->si_code > 0);
+    if (is_sync_fault) {
+        restore_prev_handler(sig, 0);
+        return;
+    }
+    reraise_fatal_signal(sig, tid, 0);
 }
 
-/* Removed from the history: rt_diag_install_crash_handler(). Taken over from another project, rewritten later. */
+static void install_one_signal(int sig, const struct sigaction *sa) {
+    if (sig <= 0 || sig >= NSIG) return;
+    if (sigaction(sig, sa, &g_prev_sa[sig]) == 0) {
+        g_has_prev_sa[sig] = 1;
+    }
+}
+
+void rt_diag_install_crash_handler(void) {
+    if (g_handlers_installed) return;
+    g_handlers_installed = 1;
+
+    if (g_probe_pipe[0] < 0 && pipe(g_probe_pipe) == 0) {
+        for (int i = 0; i < 2; ++i) {
+            int fl = fcntl(g_probe_pipe[i], F_GETFL, 0);
+            if (fl >= 0) fcntl(g_probe_pipe[i], F_SETFL, fl | O_NONBLOCK);
+            int fdfl = fcntl(g_probe_pipe[i], F_GETFD, 0);
+            if (fdfl >= 0) fcntl(g_probe_pipe[i], F_SETFD, fdfl | FD_CLOEXEC);
+        }
+    }
+
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = crash_signal_handler;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    install_one_signal(SIGSEGV, &sa);
+    install_one_signal(SIGBUS,  &sa);
+    install_one_signal(SIGILL,  &sa);
+    install_one_signal(SIGABRT, &sa);
+    install_one_signal(SIGFPE,  &sa);
+}
 
 typedef struct {
     GuestThread *gt;

@@ -12,6 +12,7 @@ namespace dxvk {
 
 #ifdef __ANDROID__
   bool g_dxvkHasLoadStoreOpNone = false;
+  bool g_dxvkIsProprietaryMali  = false;
 #endif
   
   DxvkAdapter::DxvkAdapter(
@@ -344,6 +345,7 @@ namespace dxvk {
     const bool isProprietaryMali =
       (m_deviceInfo.khrDeviceDriverProperties.driverID == VK_DRIVER_ID_ARM_PROPRIETARY) ||
       ((m_deviceInfo.core.properties.vendorID == 0x13B5u) && !isMesaOrPanVk);
+    g_dxvkIsProprietaryMali = isProprietaryMali;
     const char* envMaliRob2 = std::getenv("FF13_ENABLE_MALI_ROBUSTNESS2");
     if (isProprietaryMali && !(envMaliRob2 && envMaliRob2[0] == '1')) {
       devExtensions.extRobustness2.setMode(DxvkExtMode::Disabled);

@@ -45,6 +45,7 @@ typedef struct {
     uint64_t  waitPresentSem;    /* VkSemaphore */
     void     *fnGetInstProcAddr; /* PFN_vkGetInstanceProcAddr */
     void     *fnGetDevProcAddr;  /* PFN_vkGetDeviceProcAddr */
+    uint32_t  presentMode;       /* VkPresentModeKHR */
 } FF13LsfgPresentArgs;
 
 __attribute__((visibility("default"))) int  ff13_lsfg_present(const FF13LsfgPresentArgs *args);

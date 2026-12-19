@@ -12,18 +12,31 @@
 
 namespace dxvk {
 
+  namespace {
+    std::string g_baseFileName;
+    std::string g_openedLogPath;
+
+    void tryOpenLogFileLocked(std::ofstream& fs, const std::string& path) {
+      if (path.empty()) return;
+      if (fs.is_open() && g_openedLogPath == path) return;
+      if (fs.is_open()) fs.close();
+#ifdef _WIN32
+      fs.open(str::tows(path.c_str()).c_str(), std::ios::out | std::ios::trunc);
+#else
+      fs.open(path.c_str(), std::ios::out | std::ios::trunc);
+#endif
+      if (fs.is_open()) {
+        g_openedLogPath = path;
+      }
+    }
+  }
+
   Logger::Logger(const std::string& file_name)
   : m_minLevel(getMinLogLevel()) {
+    g_baseFileName = file_name;
     if (m_minLevel != LogLevel::None) {
       auto path = getFileName(file_name);
-
-      if (!path.empty()) {
-#ifdef _WIN32
-        m_fileStream = std::ofstream(str::tows(path.c_str()).c_str());
-#else
-        m_fileStream = std::ofstream(path.c_str());
-#endif
-      }
+      tryOpenLogFileLocked(m_fileStream, path);
     }
   }
 
@@ -64,6 +77,13 @@ namespace dxvk {
   void Logger::emitMsg(LogLevel level, const std::string& message) {
     if (level >= m_minLevel) {
       std::lock_guard<dxvk::mutex> lock(m_mutex);
+
+      /* Lazily open DXVK_LOG_PATH when libdxvk_d3d9.so was loaded before
+       * entry_android.c / AppSettings exported the workspace Logs directory. */
+      if (!m_fileStream.is_open() && !g_baseFileName.empty()) {
+        auto path = getFileName(g_baseFileName);
+        tryOpenLogFileLocked(m_fileStream, path);
+      }
 
       static std::array<const char*, 5> s_prefixes
         = {{ "trace: ", "debug: ", "info:  ", "warn:  ", "err:   " }};
@@ -117,10 +137,10 @@ namespace dxvk {
   std::string Logger::getFileName(const std::string& base) {
     std::string path = env::getEnvVar("DXVK_LOG_PATH");
 
-    if (path == "none")
+    if (path.empty() || path == "none")
       return "";
 
-    if (!path.empty() && *path.rbegin() != '/')
+    if (*path.rbegin() != '/')
       path += '/';
 
     std::string exeName = env::getExeBaseName();

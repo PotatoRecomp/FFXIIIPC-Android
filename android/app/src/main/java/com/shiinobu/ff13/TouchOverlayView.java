@@ -11,6 +11,7 @@ import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.widget.Toast;
 import java.util.Locale;
 import org.json.JSONObject;
 
@@ -155,6 +156,10 @@ public class TouchOverlayView extends View {
     private final RectF lsfgRect = new RectF();
     private final RectF padToggleRect = new RectF();
     private final RectF menuBtnRect = new RectF();
+    private final RectF hintRect = new RectF();
+    private String lastLsfgWarnShown = "";
+    private int binkDummyTicks = 0;
+    private int shaderPending = 0;
 
     // Active pointer tracking
     private static final int MAX_PTRS = 10;
@@ -196,6 +201,31 @@ public class TouchOverlayView extends View {
             lsfgStatus = FF13Activity.nativeGetLsfgStatus();
             if (gpuTag.isEmpty()) {
                 gpuTag = FF13Activity.nativeGetGpuDriverName();
+            }
+
+            int binkDummy = 0;
+            try { binkDummy = FF13Activity.nativeIsBinkDummy(); } catch (UnsatisfiedLinkError ignored) {}
+            if (binkDummy != 0) {
+                if (binkDummyTicks < 60) binkDummyTicks++;
+            } else {
+                binkDummyTicks = 0;
+            }
+            try { shaderPending = Math.max(0, FF13Activity.nativeGetShaderCompilePending()); }
+            catch (UnsatisfiedLinkError ignored) { shaderPending = 0; }
+
+            // One-time visible toast when user enabled LSFG but active driver cannot run it
+            if (settings.lsfgMultiplier() > 1 && lsfgStatus != null
+                    && (lsfgStatus.startsWith("Unavailable:") || lsfgStatus.startsWith("Error:"))) {
+                if (!lsfgStatus.equals(lastLsfgWarnShown)) {
+                    lastLsfgWarnShown = lsfgStatus;
+                    String detail = lsfgStatus.replaceFirst("^(Unavailable|Error):\\s*", "");
+                    if (detail.contains("timelineSemaphore") || detail.contains("vulkanMemoryModel")) {
+                        detail += " (select a Turnip driver in Settings)";
+                    }
+                    Toast.makeText(getContext(), "Frame Gen inactive: " + detail, Toast.LENGTH_LONG).show();
+                }
+            } else if (settings.lsfgMultiplier() <= 1 || (lsfgStatus != null && lsfgStatus.startsWith("Active"))) {
+                lastLsfgWarnShown = "";
             }
 
             // Calm 1 Hz smoothing: dampen small +/- 1-2 FPS noise, snap on real scene jumps
@@ -867,6 +897,11 @@ public class TouchOverlayView extends View {
             drawPerformanceOverlay(canvas, getWidth(), h);
         }
 
+        // 1b. Subtle Lite Edition hint when a missing FMV falls back to dummy Bink2 handle for >= 2s
+        if (!editMode && binkDummyTicks >= 2) {
+            drawLiteFmvHint(canvas, getWidth(), h);
+        }
+
         float sw = Math.max(2.5f, h * 0.0038f);
         strokePaint.setStrokeWidth(sw);
 
@@ -900,11 +935,29 @@ public class TouchOverlayView extends View {
         }
     }
 
+    private void drawLiteFmvHint(Canvas canvas, float w, float h) {
+        final String hint = "Lite Edition (No FMV) \u00B7 Tap SKIP";
+        subTextPaint.setColor(0xFFFFD88A);
+        float tw = subTextPaint.measureText(hint);
+        float padX = h * 0.022f;
+        float pillH = h * 0.050f;
+        float pillW = tw + padX * 2f;
+        float leftX = (w - pillW) * 0.5f;
+        float topY = h * 0.86f;
+        float corner = h * 0.018f;
+        hintRect.set(leftX, topY, leftX + pillW, topY + pillH);
+        canvas.drawRoundRect(hintRect, corner, corner, hudBgPaint);
+        canvas.drawRoundRect(hintRect, corner, corner, hudBorderPaint);
+        float cy = topY + pillH * 0.5f;
+        float baseY = cy - (subTextPaint.descent() + subTextPaint.ascent()) * 0.5f;
+        canvas.drawText(hint, leftX + padX, baseY, subTextPaint);
+    }
+
     private void drawPerformanceOverlay(Canvas canvas, float w, float h) {
         // Build segments dynamically so pill width fits content cleanly with zero truncation
-        String[] segText = new String[6];
-        int[] segColor = new int[6];
-        boolean[] segBold = new boolean[6];
+        String[] segText = new String[8];
+        int[] segColor = new int[8];
+        boolean[] segBold = new boolean[8];
         int nSeg = 0;
 
         int fpsColor = dispFps >= 28 ? 0xFF5AD882 : (dispFps >= 18 ? 0xFFFFC15A : 0xFFFF6B78);
@@ -920,6 +973,8 @@ public class TouchOverlayView extends View {
 
         boolean lsfgActive = lsfgStatus != null && lsfgStatus.startsWith("Active");
         boolean lsfgFmv = lsfgStatus != null && lsfgStatus.startsWith("Paused (FMV");
+        boolean lsfgErr = (settings.lsfgMultiplier() > 1) && lsfgStatus != null
+            && (lsfgStatus.startsWith("Unavailable:") || lsfgStatus.startsWith("Error:"));
         if (lsfgFmv) {
             segText[nSeg] = "LSFG FMV";
             segColor[nSeg] = 0xFF8CD0FF;
@@ -928,6 +983,18 @@ public class TouchOverlayView extends View {
         } else if (lsfgActive) {
             segText[nSeg] = (dispLsfgFps > 1) ? ("LSFG " + dispLsfgFps) : "LSFG ON";
             segColor[nSeg] = 0xFF38D4FF;
+            segBold[nSeg] = true;
+            nSeg++;
+        } else if (lsfgErr) {
+            segText[nSeg] = "LSFG N/A";
+            segColor[nSeg] = 0xFFFF7A5A;
+            segBold[nSeg] = true;
+            nSeg++;
+        }
+
+        if (shaderPending > 0) {
+            segText[nSeg] = "SHADERS " + shaderPending;
+            segColor[nSeg] = 0xFFFFD88A;
             segBold[nSeg] = true;
             nSeg++;
         }

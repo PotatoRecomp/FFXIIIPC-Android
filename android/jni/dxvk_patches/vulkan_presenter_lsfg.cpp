@@ -109,6 +109,7 @@ namespace dxvk::vk {
       largs.waitPresentSem    = reinterpret_cast<uint64_t>(sync.present);
       largs.fnGetInstProcAddr = reinterpret_cast<void*>(gipa);
       largs.fnGetDevProcAddr  = reinterpret_cast<void*>(gdpa);
+      largs.presentMode       = static_cast<uint32_t>(m_info.presentMode);
 
       lsfgHandled = ff13_lsfg_present(&largs);
       if (lsfgHandled < 0)

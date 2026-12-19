@@ -138,7 +138,50 @@ def main() -> int:
     sky_lift.HOST_OVERRIDES = {"ff13": host_override_vas}
 
     class FF13Lifter(sky_lift.Lifter):
-        """Extends Skyrim_Android's Lifter with SSE2 ops & movsd/cmpsd dispatch fixes."""
+        """Extends Skyrim_Android's Lifter with SSE2 ops, local XMM/MEM register promotion,
+        and ARM64-safe pause barriers."""
+
+        def __init__(self, fstart, blocks, all_funcs):
+            super().__init__(fstart, blocks, all_funcs)
+            self.used_xmm: set[int] = set()
+
+        def xmm(self, i, op):
+            idx = op.reg - cs_x86.X86_REG_XMM0
+            self.used_xmm.add(idx)
+            return f"xmm{idx}_"
+
+        def lift(self, i):
+            if i.mnemonic == "pause":
+                return ["RT_PAUSE();"]
+            return super().lift(i)
+
+        def emit(self):
+            lines = super().emit()
+            if len(lines) < 3:
+                return lines
+            # Inject local MEM base pointer and local XMM shadows for only the XMM regs used.
+            inject = ["    RT_MEM_LOCAL"]
+            xs = sorted(self.used_xmm)
+            if xs:
+                decls = ", ".join(f"xmm{k}_ = c->xmm[{k}]" for k in xs)
+                inject.append(f"    Xmm {decls};")
+                spill_xmm = " ".join(f"c->xmm[{k}] = xmm{k}_;" for k in xs)
+                reload_xmm = " ".join(f"xmm{k}_ = c->xmm[{k}];" for k in xs)
+            else:
+                spill_xmm = ""
+                reload_xmm = ""
+
+            out = [lines[0], lines[1]] + inject
+            for line in lines[2:]:
+                if "MEM + " in line:
+                    line = line.replace("MEM + ", "rt_mem_ + ")
+                if xs:
+                    if "SPILL();" in line:
+                        line = line.replace("SPILL();", f"SPILL(); {spill_xmm}")
+                    if "RELOAD();" in line:
+                        line = line.replace("RELOAD();", f"RELOAD(); {reload_xmm}")
+                out.append(line)
+            return out
 
         def lift_string(self, i):
             ops = i.operands
@@ -268,7 +311,7 @@ def main() -> int:
 
     for k in range(args.files):
         chunk = buckets[k]
-        text = '#include "funcs_ff13.h"\n#include "lift_prelude.h"\n\n'
+        text = '#define FF13_USE_LOCAL_MEM 1\n#include "funcs_ff13.h"\n#include "lift_prelude.h"\n\n'
         parts: list[str] = []
         for fa in chunk:
             lines = good[fa][0]

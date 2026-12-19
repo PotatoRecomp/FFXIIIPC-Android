@@ -186,15 +186,22 @@ public final class BuildConfig {
 
 $BaseApk = Join-Path $StageRoot "base_unaligned.apk"
 if (Test-Path $BaseApk) { Remove-Item -Force $BaseApk }
-& $Aapt2 link -o $BaseApk `
-    -I $AndroidJar `
-    --manifest $StagedManifest `
-    --java $GenJava `
-    --min-sdk-version 28 `
-    --target-sdk-version 29 `
-    --version-code $EffVerCode `
-    --version-name "$EffVerName" `
-    (Join-Path $ResFlat "res.zip")
+$AssetsDir = Join-Path $Root "android\app\src\main\assets"
+$AaptArgs = @(
+    "link", "-o", $BaseApk,
+    "-I", $AndroidJar,
+    "--manifest", $StagedManifest,
+    "--java", $GenJava,
+    "--min-sdk-version", "28",
+    "--target-sdk-version", "29",
+    "--version-code", "$EffVerCode",
+    "--version-name", "$EffVerName"
+)
+if (Test-Path $AssetsDir) {
+    $AaptArgs += @("-A", $AssetsDir)
+}
+$AaptArgs += (Join-Path $ResFlat "res.zip")
+& $Aapt2 @AaptArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "[build_android] Compiling Java sources (FF13Activity, LauncherActivity, SDL2)..."

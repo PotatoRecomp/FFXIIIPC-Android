@@ -507,6 +507,8 @@ static void ensure_thunk_lock(void) {
     }
 }
 
+static FnEntry g_thunk_fn_entries[GUEST_MAX_THUNKS];
+
 uint32_t rt_thunk(ShimFn fn, const char *name) {
     ensure_thunk_lock();
     rt_mutex_lock(&g_thunk_lock);
@@ -515,11 +517,14 @@ uint32_t rt_thunk(ShimFn fn, const char *name) {
         rt_fatal("out of thunk slots (max %u)", GUEST_MAX_THUNKS);
     }
     uint32_t idx = g_nthunks;
+    uint32_t va = GUEST_THUNK_BASE + idx * 4u;
     g_thunks[idx].fn = fn;
     g_thunks[idx].name = name;
+    g_thunk_fn_entries[idx].addr = va;
+    g_thunk_fn_entries[idx].fn   = fn;
     __atomic_store_n(&g_nthunks, idx + 1u, __ATOMIC_RELEASE);
     rt_mutex_unlock(&g_thunk_lock);
-    return GUEST_THUNK_BASE + idx * 4u;
+    return va;
 }
 
 const char *rt_thunk_name(uint32_t va) {
@@ -597,12 +602,40 @@ uint32_t rt_import(const char *dll, const char *name) {
     return rt_thunk(fn, label);
 }
 
-/* ---- Direct-mapped atomic cache + binary search over g_fn_table_ff13 ---- */
+/* ---- 2-way set-associative relaxed cache (64K entries) + binary search over immutable g_fn_table_* ---- */
 #define CACHE_BITS 15
 #define CACHE_MASK ((1u << CACHE_BITS) - 1u)
-static const FnEntry *g_fn_cache[1u << CACHE_BITS];
+static const FnEntry *g_fn_cache[1u << CACHE_BITS][2];
 
-/* Removed from the history: lookup_entry(). Taken over from another project, rewritten later. */
+static inline const FnEntry *lookup_entry(uint32_t addr) {
+    uint32_t h = ((addr * 0x9E3779B1u) >> (32 - CACHE_BITS)) & CACHE_MASK;
+    const FnEntry *e0 = __atomic_load_n(&g_fn_cache[h][0], __ATOMIC_RELAXED);
+    if (__builtin_expect(e0 && e0->addr == addr, 1)) return e0;
+    const FnEntry *e1 = __atomic_load_n(&g_fn_cache[h][1], __ATOMIC_RELAXED);
+    if (__builtin_expect(e1 && e1->addr == addr, 1)) return e1;
+
+    const FnEntry *t = g_fn_table_ff13;
+    unsigned n = g_fn_count_ff13;
+    if (__builtin_expect(addr >= BINK2_IMAGE_BASE && addr < BINK2_IMAGE_BASE + BINK2_IMAGE_SIZE, 0)) {
+        t = g_fn_table_bink2;
+        n = g_fn_count_bink2;
+    }
+    if (!n || addr < t[0].addr || addr > t[n - 1u].addr) return NULL;
+
+    unsigned lo = 0, hi = n;
+    while (lo < hi) {
+        unsigned mid = lo + ((hi - lo) >> 1);
+        if (t[mid].addr < addr) lo = mid + 1u;
+        else hi = mid;
+    }
+    if (lo < n && t[lo].addr == addr) {
+        const FnEntry *found = &t[lo];
+        __atomic_store_n(&g_fn_cache[h][1], e0, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_fn_cache[h][0], found, __ATOMIC_RELAXED);
+        return found;
+    }
+    return NULL;
+}
 
 void rt_call(CPU *c, uint32_t target) {
     int diag = (g_calltrace_file != NULL || g_firsthit_bits != NULL ||
@@ -651,18 +684,30 @@ void rt_call(CPU *c, uint32_t target) {
 }
 
 void rt_call_ic(CPU *c, uint32_t target, const FnEntry **cache) {
+    const int no_diag = (!g_calltrace_file && !g_firsthit_bits &&
+                         g_rt_cfg.log_level < 2 && !g_rt_cfg.trace_imports);
     if (target < GUEST_THUNK_BASE) {
         const FnEntry *e = lookup_entry(target);
-        if (e) {
-            if (!g_calltrace_file && !g_firsthit_bits) {
+        if (__builtin_expect(e != NULL, 1)) {
+            if (__builtin_expect(no_diag, 1)) {
                 __atomic_store_n(cache, e, __ATOMIC_RELAXED);
-            } else {
+            } else if (g_calltrace_file || g_firsthit_bits) {
                 GuestThread *gt = (GuestThread *)c->thread;
                 uint32_t caller_ret = rt_mem_is_valid_ptr(c->r[4], 4u) ? M32(c->r[4]) : 0u;
                 diag_note_call(gt, target, caller_ret, NULL);
             }
             e->fn(c);
             return;
+        }
+    } else if (__builtin_expect(no_diag, 1)) {
+        uint32_t idx = (target - GUEST_THUNK_BASE) >> 2;
+        if (__builtin_expect(idx < __atomic_load_n(&g_nthunks, __ATOMIC_ACQUIRE), 1)) {
+            const FnEntry *te = &g_thunk_fn_entries[idx];
+            if (__builtin_expect(te->fn != NULL, 1)) {
+                __atomic_store_n(cache, te, __ATOMIC_RELAXED);
+                te->fn(c);
+                return;
+            }
         }
     }
     rt_call(c, target);

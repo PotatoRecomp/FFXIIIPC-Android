@@ -77,23 +77,53 @@ static std::atomic<uint32_t> g_d3d9_create_count{0};
 
 static int      g_perf_stats_init = 0;
 static int      g_perf_stats_on   = 0;
+#ifdef __ANDROID__
+extern "C" void ff13_dxvk_get_shader_compile_status(uint32_t *pending, uint32_t *compiled);
+extern "C" void ff13_dxvk_wait_shader_prewarm(uint32_t max_ms);
+#endif
+
 static uint32_t g_frame_draws     = 0;
 static uint32_t g_frame_consts    = 0;
 static uint32_t g_frame_states    = 0;
 static uint32_t g_frame_dedup     = 0;
+static std::atomic<uint32_t> g_shaders_created_burst{0};
+
+extern "C" uint32_t rt_d3d9_get_shader_compile_pending(void) {
+#ifdef __ANDROID__
+    uint32_t pending = 0, compiled = 0;
+    ff13_dxvk_get_shader_compile_status(&pending, &compiled);
+    return pending;
+#else
+    return 0u;
+#endif
+}
 
 struct D3d9StateCache {
-    IDirect3DDevice9       *dev;
-    uint8_t                 rs_valid[256];
-    DWORD                   rs_val[256];
-    uint8_t                 ss_valid[21][16];
-    DWORD                   ss_val[21][16];
-    uint8_t                 stream_valid[16];
-    IDirect3DVertexBuffer9 *stream_vb[16];
-    UINT                    stream_off[16];
-    UINT                    stream_stride[16];
-    uint8_t                 freq_valid[16];
-    UINT                    freq_val[16];
+    IDirect3DDevice9            *dev;
+    uint8_t                      rs_valid[256];
+    DWORD                        rs_val[256];
+    uint8_t                      ss_valid[21][16];
+    DWORD                        ss_val[21][16];
+    uint8_t                      tex_valid[21];
+    IDirect3DBaseTexture9       *tex_ptr[21];
+    uint8_t                      stream_valid[16];
+    IDirect3DVertexBuffer9      *stream_vb[16];
+    UINT                         stream_off[16];
+    UINT                         stream_stride[16];
+    uint8_t                      freq_valid[16];
+    UINT                         freq_val[16];
+    uint8_t                      vdecl_valid;
+    IDirect3DVertexDeclaration9 *vdecl_ptr;
+    uint8_t                      vs_valid;
+    IDirect3DVertexShader9      *vs_ptr;
+    uint8_t                      ps_valid;
+    IDirect3DPixelShader9       *ps_ptr;
+    uint8_t                      ib_valid;
+    IDirect3DIndexBuffer9       *ib_ptr;
+    uint8_t                      vs_cf_valid[256];
+    float                        vs_cf[256][4];
+    uint8_t                      ps_cf_valid[224];
+    float                        ps_cf[224][4];
 };
 
 static D3d9StateCache g_d3d_cache = {};
@@ -115,6 +145,16 @@ static inline void d3d9_cache_forget_obj(void *h) {
             g_d3d_cache.stream_vb[s]    = nullptr;
         }
     }
+    for (uint32_t s = 0; s < 21u; ++s) {
+        if ((void *)g_d3d_cache.tex_ptr[s] == h) {
+            g_d3d_cache.tex_valid[s] = 0u;
+            g_d3d_cache.tex_ptr[s]   = nullptr;
+        }
+    }
+    if ((void *)g_d3d_cache.vdecl_ptr == h) { g_d3d_cache.vdecl_valid = 0u; g_d3d_cache.vdecl_ptr = nullptr; }
+    if ((void *)g_d3d_cache.vs_ptr == h)    { g_d3d_cache.vs_valid = 0u;    g_d3d_cache.vs_ptr = nullptr; }
+    if ((void *)g_d3d_cache.ps_ptr == h)    { g_d3d_cache.ps_valid = 0u;    g_d3d_cache.ps_ptr = nullptr; }
+    if ((void *)g_d3d_cache.ib_ptr == h)    { g_d3d_cache.ib_valid = 0u;    g_d3d_cache.ib_ptr = nullptr; }
 }
 
 static inline int perf_stats_enabled(void) {
@@ -185,6 +225,15 @@ void d3d9_note_dev_method(uint32_t slot, const char *name) {
     /* D3D9 spec: DrawPrimitiveUP (83) and DrawIndexedPrimitiveUP (84) implicitly clear Stream 0 to NULL. */
     if (slot == 83u || slot == 84u) {
         g_d3d_cache.stream_valid[0] = 0u;
+    } else if (slot == 89u) {
+        /* SetFVF (89) replaces the active vertex declaration. */
+        g_d3d_cache.vdecl_valid = 0u;
+    } else if (slot == 60u || slot == 61u) {
+        /* BeginStateBlock / EndStateBlock: drop cached mirror to guarantee exact replay semantics. */
+        d3d9_cache_reset(g_d3d_cache.dev);
+    } else if (slot == 91u || slot == 106u) {
+        /* CreateVertexShader (91) / CreatePixelShader (106): track zone-load shader bursts for upfront pre-warm. */
+        g_shaders_created_burst.fetch_add(1u, std::memory_order_relaxed);
     }
 #ifndef __ANDROID__
     if (slot < 128u) {
@@ -708,6 +757,29 @@ static void enforce_fps_cap(void) {
 }
 
 static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uint64_t present_us) {
+#ifdef __ANDROID__
+    /* Upfront zone-load shader pre-warming (one-shot after shader creation burst completes):
+     * Never stall T1 while FF13 is still registering shaders across loading frames. Once a
+     * zone burst (>= 32 shaders) goes quiet for a frame, wait at most once (default 2000 ms,
+     * override via FF13_SHADER_PREWARM_MS, 0 disables) so LITTLE-core workers finish draining. */
+    static uint32_t s_burst_accum = 0;
+    uint32_t newly_created = g_shaders_created_burst.exchange(0u, std::memory_order_relaxed);
+    if (newly_created > 0u) {
+        s_burst_accum += newly_created;
+    } else if (s_burst_accum >= 32u) {
+        s_burst_accum = 0u;
+        static int s_prewarm_ms = -1;
+        if (s_prewarm_ms < 0) {
+            const char *e = getenv("FF13_SHADER_PREWARM_MS");
+            s_prewarm_ms = (e && e[0]) ? atoi(e) : 2000;
+            if (s_prewarm_ms < 0) s_prewarm_ms = 0;
+            if (s_prewarm_ms > 10000) s_prewarm_ms = 10000;
+        }
+        if (s_prewarm_ms > 0) {
+            ff13_dxvk_wait_shader_prewarm((uint32_t)s_prewarm_ms);
+        }
+    }
+#endif
     static uint32_t s_first_ms = 0;
     static uint32_t s_win_ms = 0;
     static uint32_t s_win_frames = 0;
@@ -1159,6 +1231,183 @@ void B_IDirect3DDevice9_SetSamplerState(CPU *c) {
         g_d3d_cache.ss_valid[s_idx][t_idx] = 1u;
         g_d3d_cache.ss_val[s_idx][t_idx]   = value;
     }
+    RET((uint32_t)hr, 4);
+}
+
+void B_IDirect3DDevice9_SetTexture(CPU *c) {
+    auto *dev = (IDirect3DDevice9 *)com_host(ARG(0));
+    if (!dev) { RET((uint32_t)D3DERR_INVALIDCALL, 3); }
+    DWORD stage = (DWORD)ARG(1);
+    uint32_t tex_g = ARG(2);
+    auto *tex = tex_g ? (IDirect3DBaseTexture9 *)com_host(tex_g) : nullptr;
+    if (dev != g_d3d_cache.dev) d3d9_cache_reset(dev);
+    int s_idx = (stage < 16u) ? (int)stage : ((stage >= 256u && stage <= 260u) ? (int)(16u + (stage - 256u)) : -1);
+    if (s_idx >= 0 && g_d3d_cache.tex_valid[s_idx] && g_d3d_cache.tex_ptr[s_idx] == tex) {
+        g_frame_dedup++;
+        RET((uint32_t)D3D_OK, 3);
+    }
+    d3d9_note_dev_method(65u, "SetTexture");
+    HRESULT hr = dev->SetTexture(stage, tex);
+    if (SUCCEEDED(hr) && s_idx >= 0) {
+        g_d3d_cache.tex_valid[s_idx] = 1u;
+        g_d3d_cache.tex_ptr[s_idx]   = tex;
+    }
+    RET((uint32_t)hr, 3);
+}
+
+void B_IDirect3DDevice9_SetVertexDeclaration(CPU *c) {
+    auto *dev = (IDirect3DDevice9 *)com_host(ARG(0));
+    if (!dev) { RET((uint32_t)D3DERR_INVALIDCALL, 2); }
+    uint32_t g = ARG(1);
+    auto *decl = g ? (IDirect3DVertexDeclaration9 *)com_host(g) : nullptr;
+    if (dev != g_d3d_cache.dev) d3d9_cache_reset(dev);
+    if (g_d3d_cache.vdecl_valid && g_d3d_cache.vdecl_ptr == decl) {
+        g_frame_dedup++;
+        RET((uint32_t)D3D_OK, 2);
+    }
+    d3d9_note_dev_method(87u, "SetVertexDeclaration");
+    HRESULT hr = dev->SetVertexDeclaration(decl);
+    if (SUCCEEDED(hr)) {
+        g_d3d_cache.vdecl_valid = 1u;
+        g_d3d_cache.vdecl_ptr   = decl;
+    }
+    RET((uint32_t)hr, 2);
+}
+
+void B_IDirect3DDevice9_SetVertexShader(CPU *c) {
+    auto *dev = (IDirect3DDevice9 *)com_host(ARG(0));
+    if (!dev) { RET((uint32_t)D3DERR_INVALIDCALL, 2); }
+    uint32_t g = ARG(1);
+    auto *vs = g ? (IDirect3DVertexShader9 *)com_host(g) : nullptr;
+    if (dev != g_d3d_cache.dev) d3d9_cache_reset(dev);
+    if (g_d3d_cache.vs_valid && g_d3d_cache.vs_ptr == vs) {
+        g_frame_dedup++;
+        RET((uint32_t)D3D_OK, 2);
+    }
+    d3d9_note_dev_method(92u, "SetVertexShader");
+    HRESULT hr = dev->SetVertexShader(vs);
+    if (SUCCEEDED(hr)) {
+        g_d3d_cache.vs_valid = 1u;
+        g_d3d_cache.vs_ptr   = vs;
+    }
+    RET((uint32_t)hr, 2);
+}
+
+void B_IDirect3DDevice9_SetPixelShader(CPU *c) {
+    auto *dev = (IDirect3DDevice9 *)com_host(ARG(0));
+    if (!dev) { RET((uint32_t)D3DERR_INVALIDCALL, 2); }
+    uint32_t g = ARG(1);
+    auto *ps = g ? (IDirect3DPixelShader9 *)com_host(g) : nullptr;
+    if (dev != g_d3d_cache.dev) d3d9_cache_reset(dev);
+    if (g_d3d_cache.ps_valid && g_d3d_cache.ps_ptr == ps) {
+        g_frame_dedup++;
+        RET((uint32_t)D3D_OK, 2);
+    }
+    d3d9_note_dev_method(107u, "SetPixelShader");
+    HRESULT hr = dev->SetPixelShader(ps);
+    if (SUCCEEDED(hr)) {
+        g_d3d_cache.ps_valid = 1u;
+        g_d3d_cache.ps_ptr   = ps;
+    }
+    RET((uint32_t)hr, 2);
+}
+
+void B_IDirect3DDevice9_SetIndices(CPU *c) {
+    auto *dev = (IDirect3DDevice9 *)com_host(ARG(0));
+    if (!dev) { RET((uint32_t)D3DERR_INVALIDCALL, 2); }
+    uint32_t g = ARG(1);
+    auto *ib = g ? (IDirect3DIndexBuffer9 *)com_host(g) : nullptr;
+    if (dev != g_d3d_cache.dev) d3d9_cache_reset(dev);
+    if (g_d3d_cache.ib_valid && g_d3d_cache.ib_ptr == ib) {
+        g_frame_dedup++;
+        RET((uint32_t)D3D_OK, 2);
+    }
+    d3d9_note_dev_method(104u, "SetIndices");
+    HRESULT hr = dev->SetIndices(ib);
+    if (SUCCEEDED(hr)) {
+        g_d3d_cache.ib_valid = 1u;
+        g_d3d_cache.ib_ptr   = ib;
+    }
+    RET((uint32_t)hr, 2);
+}
+
+void B_IDirect3DDevice9_SetVertexShaderConstantF(CPU *c) {
+    auto *dev = (IDirect3DDevice9 *)com_host(ARG(0));
+    if (!dev) { RET((uint32_t)D3DERR_INVALIDCALL, 4); }
+    UINT start_reg = (UINT)ARG(1);
+    const float *src = (const float *)GHOST_PTR(ARG(2));
+    UINT count = (UINT)ARG(3);
+    if (!src || count == 0u) {
+        d3d9_note_dev_method(94u, "SetVertexShaderConstantF");
+        HRESULT hr = dev->SetVertexShaderConstantF(start_reg, src, count);
+        RET((uint32_t)hr, 4);
+    }
+    if (dev != g_d3d_cache.dev) d3d9_cache_reset(dev);
+    if (start_reg < 256u && count <= 256u - start_reg) {
+        UINT lo = start_reg;
+        UINT hi = start_reg + count;
+        while (lo < hi && g_d3d_cache.vs_cf_valid[lo] &&
+               memcmp(g_d3d_cache.vs_cf[lo], src + (lo - start_reg) * 4u, 16u) == 0) {
+            lo++;
+        }
+        while (hi > lo && g_d3d_cache.vs_cf_valid[hi - 1u] &&
+               memcmp(g_d3d_cache.vs_cf[hi - 1u], src + (hi - 1u - start_reg) * 4u, 16u) == 0) {
+            hi--;
+        }
+        if (lo >= hi) {
+            g_frame_dedup++;
+            RET((uint32_t)D3D_OK, 4);
+        }
+        d3d9_note_dev_method(94u, "SetVertexShaderConstantF");
+        HRESULT hr = dev->SetVertexShaderConstantF(lo, src + (lo - start_reg) * 4u, hi - lo);
+        if (SUCCEEDED(hr)) {
+            memcpy(g_d3d_cache.vs_cf[lo], src + (lo - start_reg) * 4u, (size_t)(hi - lo) * 16u);
+            memset(g_d3d_cache.vs_cf_valid + lo, 1, (size_t)(hi - lo));
+        }
+        RET((uint32_t)hr, 4);
+    }
+    d3d9_note_dev_method(94u, "SetVertexShaderConstantF");
+    HRESULT hr = dev->SetVertexShaderConstantF(start_reg, src, count);
+    RET((uint32_t)hr, 4);
+}
+
+void B_IDirect3DDevice9_SetPixelShaderConstantF(CPU *c) {
+    auto *dev = (IDirect3DDevice9 *)com_host(ARG(0));
+    if (!dev) { RET((uint32_t)D3DERR_INVALIDCALL, 4); }
+    UINT start_reg = (UINT)ARG(1);
+    const float *src = (const float *)GHOST_PTR(ARG(2));
+    UINT count = (UINT)ARG(3);
+    if (!src || count == 0u) {
+        d3d9_note_dev_method(109u, "SetPixelShaderConstantF");
+        HRESULT hr = dev->SetPixelShaderConstantF(start_reg, src, count);
+        RET((uint32_t)hr, 4);
+    }
+    if (dev != g_d3d_cache.dev) d3d9_cache_reset(dev);
+    if (start_reg < 224u && count <= 224u - start_reg) {
+        UINT lo = start_reg;
+        UINT hi = start_reg + count;
+        while (lo < hi && g_d3d_cache.ps_cf_valid[lo] &&
+               memcmp(g_d3d_cache.ps_cf[lo], src + (lo - start_reg) * 4u, 16u) == 0) {
+            lo++;
+        }
+        while (hi > lo && g_d3d_cache.ps_cf_valid[hi - 1u] &&
+               memcmp(g_d3d_cache.ps_cf[hi - 1u], src + (hi - 1u - start_reg) * 4u, 16u) == 0) {
+            hi--;
+        }
+        if (lo >= hi) {
+            g_frame_dedup++;
+            RET((uint32_t)D3D_OK, 4);
+        }
+        d3d9_note_dev_method(109u, "SetPixelShaderConstantF");
+        HRESULT hr = dev->SetPixelShaderConstantF(lo, src + (lo - start_reg) * 4u, hi - lo);
+        if (SUCCEEDED(hr)) {
+            memcpy(g_d3d_cache.ps_cf[lo], src + (lo - start_reg) * 4u, (size_t)(hi - lo) * 16u);
+            memset(g_d3d_cache.ps_cf_valid + lo, 1, (size_t)(hi - lo));
+        }
+        RET((uint32_t)hr, 4);
+    }
+    d3d9_note_dev_method(109u, "SetPixelShaderConstantF");
+    HRESULT hr = dev->SetPixelShaderConstantF(start_reg, src, count);
     RET((uint32_t)hr, 4);
 }
 

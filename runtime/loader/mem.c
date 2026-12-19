@@ -73,6 +73,13 @@ int rt_mem_commit(uint32_t guest_va, uint32_t size) {
     if (!p) return 0;
 #else
     if (mprotect(MEM + aligned_va, (size_t)aligned_sz, PROT_READ | PROT_WRITE) != 0) return 0;
+#ifdef MADV_HUGEPAGE
+    /* Promote large contiguous guest regions (>= 2 MiB: PE image, main heap arenas) to THP
+     * when the Android kernel supports it, cutting ARM64 dTLB page-table walks. */
+    if (aligned_sz >= (2u << 20)) {
+        (void)madvise(MEM + aligned_va, (size_t)aligned_sz, MADV_HUGEPAGE);
+    }
+#endif
 #endif
     page_bitmap_set_range(aligned_va, aligned_sz);
     return 1;

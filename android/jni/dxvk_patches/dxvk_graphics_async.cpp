@@ -16,6 +16,8 @@
 
 #ifdef __ANDROID__
 #include <android/log.h>
+#include <cstdio>
+#include <sched.h>
 #include <sys/resource.h>
 #include <unistd.h>
 #endif
@@ -130,8 +132,37 @@ private:
 
   void workerLoop() {
 #ifdef __ANDROID__
-    // Mild priority offset (+2) so async VFX compiles finish in <15 ms without starving T1 / DxvkCsThread.
-    setpriority(PRIO_PROCESS, 0, 2);
+    // Pin async VFX compiler workers to LITTLE cores + nice +8 so mid-combat compiles
+    // never preempt T1 on big cores.
+    setpriority(PRIO_PROCESS, 0, 8);
+    {
+      long khz[32] = {0};
+      long max_khz = -1;
+      int ncpu = (int)sysconf(_SC_NPROCESSORS_CONF);
+      if (ncpu < 1) ncpu = 1;
+      if (ncpu > 32) ncpu = 32;
+      cpu_set_t little;
+      CPU_ZERO(&little);
+      for (int i = 0; i < ncpu; ++i) {
+        char path[128];
+        std::snprintf(path, sizeof(path),
+                      "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", i);
+        FILE *f = std::fopen(path, "r");
+        if (f) {
+          if (std::fscanf(f, "%ld", &khz[i]) == 1 && khz[i] > max_khz) max_khz = khz[i];
+          std::fclose(f);
+        }
+      }
+      int nlittle = 0;
+      if (max_khz > 0) {
+        for (int i = 0; i < ncpu; ++i) {
+          if (khz[i] > 0 && khz[i] < max_khz) { CPU_SET(i, &little); nlittle++; }
+        }
+      }
+      if (nlittle > 0 && nlittle < ncpu) {
+        (void)sched_setaffinity(0, sizeof(little), &little);
+      }
+    }
 #endif
     while (true) {
       Job job;

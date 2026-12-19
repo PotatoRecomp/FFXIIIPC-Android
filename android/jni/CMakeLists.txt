@@ -82,12 +82,15 @@ target_link_libraries(ff13_gpu_lsfg PRIVATE adrenotools lsfg-vk-framegen aurora_
 get_target_property(DXVK_D3D9_SRCS dxvk_d3d9 SOURCES)
 list(REMOVE_ITEM DXVK_D3D9_SRCS
     "src/d3d9/d3d9_format.cpp"
+    "src/d3d9/d3d9_options.cpp"
     "src/dxvk/dxvk_device.cpp"
     "src/dxvk/dxvk_adapter.cpp"
     "src/dxvk/dxvk_format.cpp"
     "src/dxvk/dxvk_instance.cpp"
     "src/dxvk/dxvk_renderpass.cpp"
     "src/dxvk/dxvk_graphics.cpp"
+    "src/dxvk/dxvk_pipecache.cpp"
+    "src/dxvk/dxvk_state_cache.cpp"
     "src/dxvk/platform/dxvk_sdl2_exts.cpp"
     "src/util/log/log.cpp"
     "src/vulkan/vulkan_loader.cpp"
@@ -96,12 +99,15 @@ list(REMOVE_ITEM DXVK_D3D9_SRCS
 )
 list(APPEND DXVK_D3D9_SRCS
     "${FF13_ROOT}/android/jni/dxvk_patches/d3d9_format_etc2.cpp"
+    "${FF13_ROOT}/android/jni/dxvk_patches/d3d9_options_custom.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_device_cached.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_adapter_ahb.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_format_etc2.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_instance_custom.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_renderpass_tbdr.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_graphics_async.cpp"
+    "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_pipecache_custom.cpp"
+    "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_state_cache_custom.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_sdl2_exts_custom.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_log_android.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/vulkan_loader_custom.cpp"
@@ -262,6 +268,7 @@ if(FF13_THINLTO)
         "LINKER:--thinlto-cache-dir=${_ff13_android_lto_cache}"
         "LINKER:--thinlto-jobs=4"
         "LINKER:--gc-sections"
+        "LINKER:--call-graph-profile-sort=cdsort"
         "LINKER:-mllvm,-hot-cold-split=true"
     )
 endif()

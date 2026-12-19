@@ -27,10 +27,15 @@ extern void ff13_lsfg_set_fmv_active(int active);
 #endif
 
 static volatile int      g_real_bink_active = 0;
+static volatile int      g_dummy_bink_active = 0;
 static volatile uint64_t g_bink_last_close_frame = 0;
 
 int rt_bink2_is_playing(void) {
     return __atomic_load_n(&g_real_bink_active, __ATOMIC_ACQUIRE) > 0 ? 1 : 0;
+}
+
+int rt_bink2_is_dummy_active(void) {
+    return __atomic_load_n(&g_dummy_bink_active, __ATOMIC_ACQUIRE) > 0 ? 1 : 0;
 }
 
 uint64_t rt_bink2_last_close_frame(void) {
@@ -129,6 +134,9 @@ SHIM(BinkOpen) {
         }
     }
     uint32_t bink = make_dummy_handle();
+    if (bink) {
+        __atomic_add_fetch(&g_dummy_bink_active, 1, __ATOMIC_ACQ_REL);
+    }
     LOG("[bink2] BinkOpen(\"%s\", flags=0x%X) -> dummy 1-frame skip handle 0x%08X",
         name ? name : "<ptr>", arg1, bink);
     RET(bink, 2);
@@ -149,6 +157,10 @@ SHIM(BinkClose) {
 #endif
         LOG("[bink2] REAL BinkClose(0x%08X) (active=%d, frame=%llu)", bink, left, (unsigned long long)close_fr);
         return;
+    }
+    if (is_dummy_handle(bink)) {
+        int left = __atomic_sub_fetch(&g_dummy_bink_active, 1, __ATOMIC_ACQ_REL);
+        if (left < 0) __atomic_store_n(&g_dummy_bink_active, 0, __ATOMIC_RELEASE);
     }
     LOG("[bink2] BinkClose(0x%08X) (dummy)", bink);
     if (bink) gfree(bink);

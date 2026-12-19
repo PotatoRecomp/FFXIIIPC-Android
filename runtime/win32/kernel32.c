@@ -965,9 +965,10 @@ SHIM(GetSystemInfo) {
     RET(0u, 1);
 }
 
-/* ---- Big-core CPU affinity for Android big.LITTLE SoCs ---- */
+/* ---- Big-core / LITTLE-core CPU affinity for Android big.LITTLE SoCs ---- */
 #ifdef __ANDROID__
 static cpu_set_t g_big_cpus;
+static cpu_set_t g_little_cpus;
 static cpu_set_t g_all_cpus;
 static int g_affinity_ready = 0;
 
@@ -980,6 +981,7 @@ void rt_affinity_init(void) {
     if (ncpu > 32) ncpu = 32;
     CPU_ZERO(&g_all_cpus);
     CPU_ZERO(&g_big_cpus);
+    CPU_ZERO(&g_little_cpus);
     for (int i = 0; i < ncpu; ++i) {
         CPU_SET(i, &g_all_cpus);
         char path[128];
@@ -990,25 +992,34 @@ void rt_affinity_init(void) {
             fclose(f);
         }
     }
-    int nbig = 0;
+    int nbig = 0, nlittle = 0;
     if (max_khz > 0) {
         for (int i = 0; i < ncpu; ++i) {
             if (khz[i] >= max_khz) { CPU_SET(i, &g_big_cpus); nbig++; }
+            else { CPU_SET(i, &g_little_cpus); nlittle++; }
         }
     }
-    if (nbig == 0 || nbig >= ncpu) {
+    if (nbig == 0 || nbig >= ncpu || nlittle == 0) {
         g_big_cpus = g_all_cpus;
+        g_little_cpus = g_all_cpus;
         g_affinity_ready = 1;
         LOG("[affinity] all %d CPUs uniform (no big-core split)", ncpu);
     } else {
         g_affinity_ready = 2;
-        LOG("[affinity] detected %d big cores @ %ld kHz out of %d total CPUs", nbig, max_khz, ncpu);
+        LOG("[affinity] detected %d big cores @ %ld kHz + %d LITTLE cores out of %d total CPUs",
+            nbig, max_khz, nlittle, ncpu);
     }
 }
 
 void rt_affinity_pin_big_cores(void) {
     if (g_affinity_ready == 2) {
         (void)sched_setaffinity(0, sizeof(g_big_cpus), &g_big_cpus);
+    }
+}
+
+void rt_affinity_pin_little_cores(void) {
+    if (g_affinity_ready == 2) {
+        (void)sched_setaffinity(0, sizeof(g_little_cpus), &g_little_cpus);
     }
 }
 
@@ -1020,6 +1031,7 @@ void rt_affinity_allow_all_cores(void) {
 #else
 void rt_affinity_init(void) {}
 void rt_affinity_pin_big_cores(void) {}
+void rt_affinity_pin_little_cores(void) {}
 void rt_affinity_allow_all_cores(void) {}
 #endif
 

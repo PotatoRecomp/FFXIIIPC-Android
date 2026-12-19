@@ -241,7 +241,9 @@ public final class AppSettings {
         File root = new File(gameDir());
         root.mkdirs();
         new File(root, "Saves").mkdirs();
-        new File(root, "Cache/Dxvk").mkdirs();
+        File dxvkDir = new File(root, "Cache/Dxvk");
+        dxvkDir.mkdirs();
+        seedDxvkStateCacheIfNeeded(ctx, dxvkDir);
         new File(root, "Cache/Lsfg_Spv").mkdirs();
         new File(root, "Config").mkdirs();
         new File(root, "Logs").mkdirs();
@@ -266,6 +268,33 @@ public final class AppSettings {
             File marker = new File(dir, ".nomedia");
             if (!marker.exists()) marker.createNewFile();
         } catch (Exception ignored) {}
+    }
+
+    /** Seed GPU-agnostic DXVK state cache from APK assets on fresh installs without overwriting larger user caches. */
+    private static void seedDxvkStateCacheIfNeeded(Context ctx, File dxvkDir) {
+        if (ctx == null || dxvkDir == null || !dxvkDir.isDirectory()) return;
+        File dst = new File(dxvkDir, "app_process64.dxvk-cache");
+        try (java.io.InputStream in = ctx.getAssets().open("ff13_seed.dxvk-cache")) {
+            java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+            byte[] tmp = new byte[16384];
+            int n;
+            while ((n = in.read(tmp)) > 0) buf.write(tmp, 0, n);
+            byte[] seed = buf.toByteArray();
+            if (seed.length < 64) return;
+            if (dst.isFile() && dst.length() >= seed.length) return;
+            File tmpFile = new File(dxvkDir, "app_process64.dxvk-cache.tmp");
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(tmpFile)) {
+                fos.write(seed);
+            }
+            if (!tmpFile.renameTo(dst)) {
+                try (java.io.FileOutputStream fos = new java.io.FileOutputStream(dst)) {
+                    fos.write(seed);
+                }
+                tmpFile.delete();
+            }
+        } catch (Exception ignored) {
+            // Optional asset; DXVK will still build its own cache cleanly.
+        }
     }
 
     private static void writeReadmeIfChanged(File dst) {
@@ -629,9 +658,26 @@ public final class AppSettings {
             Os.setenv("FF13_THERMAL_CTRL", thermalControl() ? "1" : "0", true);
             Os.setenv("FF13_FSR_MODE", String.valueOf(fsrMode()), true);
             Os.setenv("FF13_FSR_SHARPNESS", String.valueOf(fsrSharpness()), true);
+            String logDir = logsDir(ctx).getAbsolutePath();
             Os.setenv("FF13_CACHE_DIR", cacheDir().getAbsolutePath(), true);
             Os.setenv("FF13_CONFIG_DIR", configDir().getAbsolutePath(), true);
-            Os.setenv("FF13_LOG_DIR", logsDir(ctx).getAbsolutePath(), true);
+            Os.setenv("FF13_LOG_DIR", logDir, true);
+            Os.setenv("DXVK_LOG_PATH", logDir, true);
+            Os.setenv("DXVK_LOG_LEVEL", "info", true);
+            String dxvkCachePath = dxvkCacheDir().getAbsolutePath();
+            Os.setenv("DXVK_STATE_CACHE_PATH", dxvkCachePath, true);
+            Os.setenv("FF13_VK_PIPE_CACHE_DIR", dxvkCachePath, true);
+            // Persistent Mesa/Turnip disk shader cache on fast internal storage (supports flock/mmap)
+            if (ctx != null && ctx.getCacheDir() != null) {
+                File mesaDir = new File(ctx.getCacheDir(), "mesa_shader_cache");
+                File xdgDir  = new File(ctx.getCacheDir(), "xdg_cache");
+                mesaDir.mkdirs();
+                xdgDir.mkdirs();
+                Os.setenv("MESA_SHADER_CACHE_DISABLE", "false", true);
+                Os.setenv("MESA_SHADER_CACHE_MAX_SIZE", "512M", true);
+                Os.setenv("MESA_SHADER_CACHE_DIR", mesaDir.getAbsolutePath(), true);
+                Os.setenv("XDG_CACHE_HOME", xdgDir.getAbsolutePath(), true);
+            }
             Os.setenv("FF13_MODS_DIR", modsDir().getAbsolutePath(), true);
             Os.setenv("FF13_TEXTURE_DIR", textureDir().getAbsolutePath(), true);
             if (BuildConfig.PGO_RECORDER) {
