@@ -754,7 +754,7 @@ public final class AppSettings {
     public int audioPerfMode()          { return prefs.getInt("audio_perf_mode", 0); }
     public void setAudioPerfMode(int m) { prefs.edit().putInt("audio_perf_mode", Math.max(0, Math.min(2, m))).commit(); }
 
-    /** Returns active effects preset index: 0=Default, 1=Performance, 2=Ultra Raw, -1=Custom. */
+    /** Returns active effects preset index: 0=Default, 1=Balanced, 2=Performance, 3=Ultra Raw, -1=Custom. */
     public int activeGfxPreset() {
         int sh = gfxShadowsMode();
         boolean bl = gfxBloom(), df = gfxDof(), br = gfxBlur(), vl = gfxVolLight();
@@ -763,11 +763,14 @@ public final class AppSettings {
         if (sh == 1 && bl && df && br && vl && pf && lt == 0 && pa && fg && tf == 0 && ld == 0 && dd == 0) {
             return 0;
         }
-        if (sh == 2 && !bl && !df && !br && !vl && pf && lt == 1 && pa && fg && tf == 1 && ld == 1 && dd == 1) {
+        if (sh == 2 && bl && !df && !br && !vl && pf && lt == 0 && pa && fg && tf == 1 && ld == 0 && dd == 1) {
             return 1;
         }
-        if (sh == 0 && !bl && !df && !br && !vl && !pf && lt == 2 && !pa && !fg && tf == 2 && ld == 2 && dd == 3) {
+        if (sh == 2 && !bl && !df && !br && !vl && pf && lt == 1 && pa && fg && tf == 1 && ld == 1 && dd == 1) {
             return 2;
+        }
+        if (sh == 0 && !bl && !df && !br && !vl && !pf && lt == 2 && !pa && !fg && tf == 2 && ld == 2 && dd == 4) {
+            return 3;
         }
         return -1;
     }
@@ -775,8 +778,9 @@ public final class AppSettings {
     public String activeGfxPresetName() {
         int p = activeGfxPreset();
         if (p == 0) return "Default";
-        if (p == 1) return "Performance";
-        if (p == 2) return "UltraRaw";
+        if (p == 1) return "Balanced";
+        if (p == 2) return "Performance";
+        if (p == 3) return "UltraRaw";
         return "Custom";
     }
 
@@ -830,13 +834,12 @@ public final class AppSettings {
         return out;
     }
 
-    /** 1-click graphics presets: 0=Default Visual, 1=Performance, 2=Ultra Raw FPS. */
+    /** 1-click LIVE effects presets (strictly scoped to the 12 Effects tab toggles; never alters LSFG/FSR/Audio/DXVK/MSAA/ShadowMap):
+     *  0=Default Visual, 1=Balanced, 2=Performance, 3=Ultra Raw FPS. */
     public void applyGfxPreset(int preset) {
         CrossProcessStore.Editor e = prefs.edit();
         if (preset == 0) {
-            e.putInt("gfx_msaa", 0)
-             .putInt("gfx_shadow_res", 1024)
-             .putInt("gfx_shadows_mode", 1)
+            e.putInt("gfx_shadows_mode", 1)
              .putBoolean("gfx_shadows", true)
              .putBoolean("gfx_bloom", true)
              .putBoolean("gfx_dof", true)
@@ -848,14 +851,23 @@ public final class AppSettings {
              .putBoolean("gfx_fog", true)
              .putInt("gfx_tex_filter", 0)
              .putInt("gfx_mip_lod", 0)
-             .putInt("gfx_draw_dist", 0)
-             .putInt("audio_perf_mode", 0)
-             .putBoolean("dxvk_async", true)
-             .putBoolean("dxvk_tbdr_opt", true);
+             .putInt("gfx_draw_dist", 0);
         } else if (preset == 1) {
-            e.putInt("gfx_msaa", 0)
-             .putInt("gfx_shadow_res", 256)
-             .putInt("gfx_shadows_mode", 2)
+            e.putInt("gfx_shadows_mode", 2)
+             .putBoolean("gfx_shadows", true)
+             .putBoolean("gfx_bloom", true)
+             .putBoolean("gfx_dof", false)
+             .putBoolean("gfx_blur", false)
+             .putBoolean("gfx_vol_light", false)
+             .putBoolean("gfx_postfx", true)
+             .putInt("gfx_lighting", 0)
+             .putBoolean("gfx_particles", true)
+             .putBoolean("gfx_fog", true)
+             .putInt("gfx_tex_filter", 1)
+             .putInt("gfx_mip_lod", 0)
+             .putInt("gfx_draw_dist", 1);
+        } else if (preset == 2) {
+            e.putInt("gfx_shadows_mode", 2)
              .putBoolean("gfx_shadows", true)
              .putBoolean("gfx_bloom", false)
              .putBoolean("gfx_dof", false)
@@ -867,16 +879,9 @@ public final class AppSettings {
              .putBoolean("gfx_fog", true)
              .putInt("gfx_tex_filter", 1)
              .putInt("gfx_mip_lod", 1)
-             .putInt("gfx_draw_dist", 1)
-             .putInt("fsr_mode", FSR_OFF)
-             .putInt("lsfg_multiplier", 1)
-             .putInt("audio_perf_mode", 0)
-             .putBoolean("dxvk_async", true)
-             .putBoolean("dxvk_tbdr_opt", true);
+             .putInt("gfx_draw_dist", 1);
         } else {
-            e.putInt("gfx_msaa", 0)
-             .putInt("gfx_shadow_res", 256)
-             .putInt("gfx_shadows_mode", 0)
+            e.putInt("gfx_shadows_mode", 0)
              .putBoolean("gfx_shadows", false)
              .putBoolean("gfx_bloom", false)
              .putBoolean("gfx_dof", false)
@@ -888,14 +893,43 @@ public final class AppSettings {
              .putBoolean("gfx_fog", false)
              .putInt("gfx_tex_filter", 2)
              .putInt("gfx_mip_lod", 2)
-             .putInt("gfx_draw_dist", 3)
-             .putInt("fsr_mode", FSR_OFF)
-             .putInt("lsfg_multiplier", 1)
-             .putInt("audio_perf_mode", 1)
-             .putBoolean("dxvk_async", true)
-             .putBoolean("dxvk_tbdr_opt", true);
+             .putInt("gfx_draw_dist", 4);
         }
         e.commit();
+    }
+
+    /** Launcher-only 1-click device tier preset (Resolution + Shadow Map + FSR + Effects; leaves LSFG/Driver/Audio/DXVK intact):
+     *  0=Low-End (540p + Shadow 256 + Performance), 1=Balanced (576p FSR Q + Shadow 512 + Balanced), 2=High-End (720p + Shadow 1024 + Default). */
+    public void applyDevicePreset(int tier) {
+        if (tier == 0) {
+            setResolution(960, 540);
+            setMsaaSamples(0);
+            setShadowRes(256);
+            setFsrMode(FSR_OFF);
+            applyGfxPreset(2);
+        } else if (tier == 1) {
+            setResolution(1024, 576);
+            setMsaaSamples(0);
+            setShadowRes(512);
+            setFsrMode(FSR_EASU_RCAS);
+            applyGfxPreset(1);
+        } else {
+            setResolution(1280, 720);
+            setMsaaSamples(0);
+            setShadowRes(1024);
+            setFsrMode(FSR_OFF);
+            applyGfxPreset(0);
+        }
+    }
+
+    /** Returns active Launcher device tier: 0=Low-End, 1=Balanced, 2=High-End, -1=Custom. */
+    public int activeDevicePreset() {
+        int w = resWidth(), h = resHeight(), msaa = msaaSamples(), sh = shadowRes(), fsr = fsrMode(), gp = activeGfxPreset();
+        if (msaa != 0) return -1;
+        if (w == 960 && h == 540 && sh == 256 && fsr == FSR_OFF && gp == 2) return 0;
+        if (w == 1024 && h == 576 && sh == 512 && fsr == FSR_EASU_RCAS && gp == 1) return 1;
+        if (w == 1280 && h == 720 && sh == 1024 && fsr == FSR_OFF && gp == 0) return 2;
+        return -1;
     }
 
     public int aspectMode() { return prefs.getInt("aspect_mode", ASPECT_16_9_FIT); }

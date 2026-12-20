@@ -75,6 +75,14 @@ public final class SettingsDialog {
             16f, TEXT, true);
         header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        TextView cheatBadge = SettingsPanel.text(act, "CHEATS ON", 11f, WARN, true);
+        cheatBadge.setPadding(dp(act, 9), dp(act, 4), dp(act, 9), dp(act, 4));
+        cheatBadge.setBackground(SettingsPanel.roundBox(act, 0xFF2D2212, 10, WARN));
+        LinearLayout.LayoutParams cblp = SettingsPanel.wrap();
+        cblp.rightMargin = dp(act, 8);
+        cheatBadge.setVisibility(inGame && CheatGate.get(act).masterEnabled() ? View.VISIBLE : View.GONE);
+        header.addView(cheatBadge, cblp);
+
         if (inGame) {
             TextView badge = SettingsPanel.text(act, "\u25CF  GAME PAUSED", 11.5f, WARN, true);
             badge.setPadding(dp(act, 10), dp(act, 4), dp(act, 10), dp(act, 4));
@@ -117,6 +125,7 @@ public final class SettingsDialog {
         outer.addView(bannerDivider);
 
         Runnable updateRestartBanner = () -> {
+            cheatBadge.setVisibility(inGame && CheatGate.get(act).masterEnabled() ? View.VISIBLE : View.GONE);
             if (!inGame || launchSnapshot == null) {
                 restartBanner.setVisibility(View.GONE);
                 bannerDivider.setVisibility(View.GONE);
@@ -223,9 +232,20 @@ public final class SettingsDialog {
         footer.addView(closeBtn, SettingsPanel.wrap());
         outer.addView(footer, SettingsPanel.matchWrap());
 
-        // Wire single-gate section switching
-        TextView[] sideBtns = new TextView[SettingsPanel.SECTION_COUNT];
-        final int[] activeIdx = new int[] { 0 };
+        // Wire single-gate section switching (Cheats tab is in-game only; System is always last)
+        final int[] visibleSections = inGame
+            ? new int[] {
+                SettingsPanel.SEC_DISPLAY, SettingsPanel.SEC_GRAPHICS, SettingsPanel.SEC_PERFORMANCE,
+                SettingsPanel.SEC_LSFG, SettingsPanel.SEC_AUDIO, SettingsPanel.SEC_CONTROLS,
+                SettingsPanel.SEC_CHEATS, SettingsPanel.SEC_SYSTEM
+              }
+            : new int[] {
+                SettingsPanel.SEC_DISPLAY, SettingsPanel.SEC_GRAPHICS, SettingsPanel.SEC_PERFORMANCE,
+                SettingsPanel.SEC_LSFG, SettingsPanel.SEC_AUDIO, SettingsPanel.SEC_CONTROLS,
+                SettingsPanel.SEC_SYSTEM
+              };
+        TextView[] sideBtns = new TextView[visibleSections.length];
+        final int[] activePos = new int[] { 0 };
 
         SettingsPanel.HostCallbacks hostCb = new SettingsPanel.HostCallbacks() {
             @Override public void onSettingsChanged() {
@@ -252,13 +272,13 @@ public final class SettingsDialog {
             @Override public void run() {
                 final int savedY = bodyScroll.getScrollY();
                 for (int i = 0; i < sideBtns.length; i++) {
-                    boolean sel = (i == activeIdx[0]);
+                    boolean sel = (i == activePos[0]);
                     sideBtns[i].setBackground(sel ? SettingsPanel.roundBox(act, SEL_BG, 10, ACCENT) : null);
                     sideBtns[i].setTextColor(sel ? ACCENT : TEXT);
                     sideBtns[i].setTypeface(sel ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
                 }
                 body.removeAllViews();
-                SettingsPanel.buildSection(act, body, activeIdx[0], settings, inGame, hostCb, this);
+                SettingsPanel.buildSection(act, body, visibleSections[activePos[0]], settings, inGame, hostCb, this);
                 updateRestartBanner.run();
                 if (savedY > 0) {
                     bodyScroll.post(() -> bodyScroll.scrollTo(0, savedY));
@@ -266,18 +286,18 @@ public final class SettingsDialog {
             }
         };
 
-        for (int i = 0; i < SettingsPanel.SECTION_COUNT; i++) {
-            final int idx = i;
-            TextView tv = SettingsPanel.text(act, SettingsPanel.SECTION_TITLES[i], 13.5f, TEXT, false);
-            tv.setPadding(dp(act, 12), dp(act, 10), dp(act, 10), dp(act, 10));
+        for (int i = 0; i < visibleSections.length; i++) {
+            final int pos = i;
+            TextView tv = SettingsPanel.text(act, SettingsPanel.SECTION_TITLES[visibleSections[i]], 12.5f, TEXT, false);
+            tv.setPadding(dp(act, 12), dp(act, 5), dp(act, 10), dp(act, 5));
             tv.setSingleLine(true);
             tv.setOnClickListener(v -> {
-                activeIdx[0] = idx;
+                activePos[0] = pos;
                 bodyScroll.scrollTo(0, 0);
                 rebuildCurrent.run();
             });
             LinearLayout.LayoutParams lp = SettingsPanel.matchWrap();
-            if (i > 0) lp.topMargin = dp(act, 3);
+            if (i > 0) lp.topMargin = dp(act, 1);
             sideList.addView(tv, lp);
             sideBtns[i] = tv;
         }

@@ -3,6 +3,9 @@ package com.shiinobu.ff13;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
@@ -24,16 +27,18 @@ import java.util.List;
  * tagging across every entry point.
  */
 public final class SettingsPanel {
-    public static final int SEC_DISPLAY    = 0;
-    public static final int SEC_EFFECTS    = 1;
-    public static final int SEC_PERF_AUDIO = 2;
-    public static final int SEC_GPU_DXVK   = 3;
-    public static final int SEC_LSFG       = 4;
-    public static final int SEC_CONTROLS   = 5;
-    public static final int SECTION_COUNT  = 6;
+    public static final int SEC_DISPLAY     = 0;
+    public static final int SEC_GRAPHICS    = 1;
+    public static final int SEC_PERFORMANCE = 2;
+    public static final int SEC_LSFG        = 3;
+    public static final int SEC_AUDIO       = 4;
+    public static final int SEC_CONTROLS    = 5;
+    public static final int SEC_CHEATS      = 6;
+    public static final int SEC_SYSTEM      = 7;
+    public static final int SECTION_COUNT   = 8;
 
     public static final String[] SECTION_TITLES = new String[] {
-        "Display", "Effects", "Perf & Audio", "GPU & DXVK", "LSFG", "Controls"
+        "Display", "Graphics", "Performance", "LSFG", "Audio", "Controls", "Cheats", "System"
     };
 
     public interface HostCallbacks {
@@ -66,6 +71,9 @@ public final class SettingsPanel {
     private static final int TOGGLE_OFF_STROKE= 0xFF4C5770;
     private static final int TOGGLE_OFF_KNOB  = 0xFF7D89A3;
 
+    // Persist Advanced DXVK foldout state across UI rebuilds within the session
+    private static boolean sAdvDxvkExpanded = false;
+
     private static final int[] REMAP_DIK_CODES = new int[] {
         0x1C, 0x0E, 0x39, 0x0F, 0x01, 0x10, 0x11, 0x12, 0x13,
         0x1E, 0x1F, 0x20, 0x21, 0x2C, 0x2D, 0x2E, 0x2F,
@@ -82,26 +90,29 @@ public final class SettingsPanel {
 
     private SettingsPanel() {}
 
-    /** Render all 6 sections sequentially (used by portrait LauncherActivity). */
+    /** Render all non-cheat settings sections sequentially (used by portrait LauncherActivity). */
     public static void buildAllSections(Activity act, LinearLayout parent, AppSettings s,
                                         boolean inGame, HostCallbacks cb, Runnable refresh) {
         s.reloadIfChanged();
         for (int i = 0; i < SECTION_COUNT; i++) {
+            if (i == SEC_CHEATS && !inGame) continue;
             buildSection(act, parent, i, s, inGame, cb, refresh);
         }
     }
 
-    /** Render a single section by index (used by both LauncherActivity and SettingsDialog). */
+    /** Render a single section by index (Cheats is strictly in-game only). */
     public static void buildSection(Activity act, LinearLayout parent, int section, AppSettings s,
                                     boolean inGame, HostCallbacks cb, Runnable refresh) {
         s.reloadIfChanged();
         switch (section) {
-            case SEC_DISPLAY:    buildDisplaySection(act, parent, s, inGame, cb, refresh); break;
-            case SEC_EFFECTS:    buildEffectsSection(act, parent, s, inGame, cb, refresh); break;
-            case SEC_PERF_AUDIO: buildPerfAudioSection(act, parent, s, inGame, cb, refresh); break;
-            case SEC_GPU_DXVK:   buildGpuDxvkSection(act, parent, s, inGame, cb, refresh); break;
-            case SEC_LSFG:       buildLsfgSection(act, parent, s, inGame, cb, refresh); break;
-            case SEC_CONTROLS:   buildControlsSection(act, parent, s, inGame, cb, refresh); break;
+            case SEC_DISPLAY:     buildDisplaySection(act, parent, s, inGame, cb, refresh); break;
+            case SEC_GRAPHICS:    buildGraphicsSection(act, parent, s, inGame, cb, refresh); break;
+            case SEC_PERFORMANCE: buildPerformanceSection(act, parent, s, inGame, cb, refresh); break;
+            case SEC_LSFG:        buildLsfgSection(act, parent, s, inGame, cb, refresh); break;
+            case SEC_AUDIO:       buildAudioSection(act, parent, s, inGame, cb, refresh); break;
+            case SEC_CONTROLS:    buildControlsSection(act, parent, s, inGame, cb, refresh); break;
+            case SEC_CHEATS:      if (inGame) buildCheatsSection(act, parent, s, inGame, cb, refresh); break;
+            case SEC_SYSTEM:      buildSystemSection(act, parent, s, inGame, cb, refresh); break;
             default: break;
         }
     }
@@ -123,11 +134,63 @@ public final class SettingsPanel {
     // ---- Section 0: Display & Resolution ----
     private static void buildDisplaySection(Activity act, LinearLayout body, AppSettings s,
                                             boolean inGame, HostCallbacks cb, Runnable refresh) {
-        LinearLayout card = card(act, body, "Display & Resolution",
-            inGame ? "Items tagged RESTART apply after restarting the game; LIVE items apply immediately."
-                   : "Lower resolution or keep MSAA Off for maximum mobile GPU performance.");
+        // Launcher-only 1-Click Device Tier Preset (configures Resolution + Shadow Map + FSR + Effects)
+        if (!inGame) {
+            int activeDev = s.activeDevicePreset();
+            LinearLayout devCard = card(act, body, "Quick Device Preset", null);
+            LinearLayout hdr = new LinearLayout(act);
+            hdr.setOrientation(LinearLayout.HORIZONTAL);
+            hdr.setGravity(Gravity.CENTER_VERTICAL);
+            hdr.setPadding(0, dp(act, 4), 0, dp(act, 6));
+            hdr.addView(badgePill(act,
+                activeDev == 0 ? "ACTIVE: LOW-END" : activeDev == 1 ? "ACTIVE: BALANCED" : activeDev == 2 ? "ACTIVE: HIGH-END" : "CUSTOM",
+                activeDev >= 0 ? OK : WARN), wrap());
+            View spacer = new View(act);
+            hdr.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+            TextView devInfoBox = buildInfoDropdownBox(act,
+                "Low-End: 540p + Shadow 256 + FSR Off + Performance.\n"
+                + "Balanced: 576p FSR Q + Shadow 512 + FSR EASU+RCAS + Balanced.\n"
+                + "High-End: 720p + Shadow 1024 + FSR Off + Default.\n"
+                + "Leaves LSFG, Audio, Driver, and DXVK untouched.");
+            hdr.addView(buildInfoIconBtn(act, devInfoBox), new LinearLayout.LayoutParams(dp(act, 24), dp(act, 24)));
+            devCard.addView(hdr, matchWrap());
+            devCard.addView(devInfoBox, matchWrap());
 
-        sectionLabel(act, card, "Internal Resolution", inGame, true);
+            LinearLayout drow = new LinearLayout(act);
+            drow.setOrientation(LinearLayout.HORIZONTAL);
+            TextView dLow = presetBtn(act, "Low-End", activeDev == 0);
+            dLow.setOnClickListener(v -> {
+                s.applyDevicePreset(0);
+                notifyLive(cb);
+                Toast.makeText(act, "Device Preset: Low-End (540p · Performance)", Toast.LENGTH_SHORT).show();
+                refresh.run();
+            });
+            TextView dBal = presetBtn(act, "Balanced", activeDev == 1);
+            dBal.setOnClickListener(v -> {
+                s.applyDevicePreset(1);
+                notifyLive(cb);
+                Toast.makeText(act, "Device Preset: Balanced (576p FSR)", Toast.LENGTH_SHORT).show();
+                refresh.run();
+            });
+            TextView dHi = presetBtn(act, "High-End", activeDev == 2);
+            dHi.setOnClickListener(v -> {
+                s.applyDevicePreset(2);
+                notifyLive(cb);
+                Toast.makeText(act, "Device Preset: High-End (720p · Default)", Toast.LENGTH_SHORT).show();
+                refresh.run();
+            });
+            drow.addView(dLow, weight1(0));
+            drow.addView(dBal, weight1(dp(act, 6)));
+            drow.addView(dHi, weight1(dp(act, 6)));
+            devCard.addView(drow, matchWrap());
+        }
+
+        LinearLayout card = card(act, body, "Display & Screen",
+            inGame ? "Items tagged RESTART apply after restarting; LIVE items apply immediately." : null);
+
+        sectionLabel(act, card, "Internal Resolution",
+            "Render resolution of the 3D engine. 576p FSR Q gives near-720p sharpness with 36% less GPU load.",
+            inGame, true, false);
         addChipGrid(act, card, new String[] { "240p", "360p", "480p", "540p", "576p FSR Q", "720p", "1080p" },
             s.resPresetIndex(), 3, idx -> {
                 s.setResolution(AppSettings.RES_PRESETS[idx][0], AppSettings.RES_PRESETS[idx][1]);
@@ -135,46 +198,14 @@ public final class SettingsPanel {
                 refresh.run();
             });
 
-        sectionLabel(act, card, "3D MSAA (FF13 default is 4x)", inGame, true);
-        addChipRow(act, card, new String[] { "Off (0x)", "2x MSAA", "4x MSAA" }, s.msaaIndex(), idx -> {
-            s.setMsaaSamples(AppSettings.MSAA_VALUES[idx]);
-            notifyRestart(act, inGame, cb, "MSAA");
-            refresh.run();
-        });
-
-        sectionLabel(act, card, "Shadow Map Size", inGame, true);
-        addChipRow(act, card, new String[] { "256", "512", "1024" }, s.shadowResIndex(), idx -> {
-            s.setShadowRes(AppSettings.SHADOW_RES_VALUES[idx]);
-            notifyRestart(act, inGame, cb, "Shadow Map Size");
-            refresh.run();
-        });
-
-        sectionLabel(act, card, "Aspect Ratio", inGame, false);
+        sectionLabel(act, card, "Aspect Ratio", null, inGame, false, false);
         addChipRow(act, card, new String[] { "16:9 Fit", "Fill / Stretch" }, s.aspectMode(), idx -> {
             s.setAspectMode(idx);
             notifyLive(cb);
             refresh.run();
         });
 
-        sectionLabel(act, card, "AMD FSR 1.0 Upscaling", inGame, false);
-        addChipRow(act, card, new String[] { "Off", "RCAS", "EASU+RCAS" }, s.fsrMode(), idx -> {
-            s.setFsrMode(idx);
-            notifyLive(cb);
-            refresh.run();
-        });
-
-        boolean fsrOn = s.fsrMode() > AppSettings.FSR_OFF;
-        LinearLayout fsrWrap = new LinearLayout(act);
-        fsrWrap.setOrientation(LinearLayout.VERTICAL);
-        addSlider(act, fsrWrap, "FSR Sharpness", inGame, false, 0, 100, 10, s.fsrSharpness(), "%", val -> {
-            if (!fsrOn) return;
-            s.setFsrSharpness(val);
-            notifyLive(cb);
-        });
-        setSectionEnabled(fsrWrap, fsrOn);
-        card.addView(fsrWrap, matchWrap());
-
-        sectionLabel(act, card, "Performance Overlay", inGame, false);
+        sectionLabel(act, card, "Performance Overlay", null, inGame, false, false);
         addChipRow(act, card, new String[] { "Off", "Minimal", "Compact", "Full+Graph" }, s.hudMode(), idx -> {
             s.setHudMode(idx);
             notifyLive(cb);
@@ -182,185 +213,10 @@ public final class SettingsPanel {
         });
     }
 
-    // ---- Section 1: Effects & Raw Performance ----
-    private static void buildEffectsSection(Activity act, LinearLayout body, AppSettings s,
-                                            boolean inGame, HostCallbacks cb, Runnable refresh) {
-        LinearLayout card = card(act, body, "Effects & Raw Performance",
-            "Live reversible engine-level toggles (applies on the next frame with zero restart).");
-
-        int activePreset = s.activeGfxPreset();
-        LinearLayout presetHeader = new LinearLayout(act);
-        presetHeader.setOrientation(LinearLayout.HORIZONTAL);
-        presetHeader.setGravity(Gravity.CENTER_VERTICAL);
-        presetHeader.setPadding(0, dp(act, 8), 0, dp(act, 5));
-        TextView pLbl = text(act, "1-Click Preset", 11.5f, SUB, true);
-        presetHeader.addView(pLbl, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        String activeText = activePreset == 0 ? "ACTIVE: DEFAULT"
-                          : activePreset == 1 ? "ACTIVE: PERFORMANCE"
-                          : activePreset == 2 ? "ACTIVE: ULTRA RAW"
-                          : "CUSTOM";
-        TextView pBadge = badgePill(act, activeText, activePreset >= 0 ? OK : WARN);
-        presetHeader.addView(pBadge, wrap());
-        card.addView(presetHeader, matchWrap());
-
-        LinearLayout prow = new LinearLayout(act);
-        prow.setOrientation(LinearLayout.HORIZONTAL);
-        TextView pDef = presetBtn(act, "Default", activePreset == 0);
-        pDef.setOnClickListener(v -> {
-            int prevShadow = s.shadowRes();
-            s.applyGfxPreset(0);
-            notifyLive(cb);
-            if (inGame && prevShadow != s.shadowRes() && cb != null) {
-                cb.onRestartSettingChanged("Shadow Map Size");
-            }
-            Toast.makeText(act, "Preset: Default Visual applied.", Toast.LENGTH_SHORT).show();
-            refresh.run();
-        });
-        TextView pPerf = presetBtn(act, "Performance", activePreset == 1);
-        pPerf.setOnClickListener(v -> {
-            int prevShadow = s.shadowRes();
-            s.applyGfxPreset(1);
-            notifyLive(cb);
-            if (inGame && prevShadow != s.shadowRes() && cb != null) {
-                cb.onRestartSettingChanged("Shadow Map Size");
-            }
-            Toast.makeText(act, "Preset: Performance applied.", Toast.LENGTH_SHORT).show();
-            refresh.run();
-        });
-        TextView pUltra = presetBtn(act, "Ultra Raw", activePreset == 2);
-        pUltra.setOnClickListener(v -> {
-            int prevShadow = s.shadowRes();
-            s.applyGfxPreset(2);
-            notifyLive(cb);
-            if (inGame && prevShadow != s.shadowRes() && cb != null) {
-                cb.onRestartSettingChanged("Shadow Map Size");
-            }
-            Toast.makeText(act, "Preset: Ultra Raw FPS applied.", Toast.LENGTH_SHORT).show();
-            refresh.run();
-        });
-        prow.addView(pDef, weight1(0));
-        prow.addView(pPerf, weight1(dp(act, 6)));
-        prow.addView(pUltra, weight1(dp(act, 6)));
-        card.addView(prow, matchWrap());
-
-        addToggle(act, card, "PostFX Master (Glare / DOF / Blur)",
-            "Master gate for Bloom, Depth of Field, Blur, and Volumetric Light.",
-            inGame, false, s.gfxPostFx(), v -> {
-                s.setGfxPostFx(v);
-                notifyLive(cb);
-                refresh.run();
-            });
-
-        boolean postFxOn = s.gfxPostFx();
-        if (!postFxOn) {
-            TextView note = text(act, "PostFX Master is OFF \u2014 Bloom, DOF, Blur, and Volumetric Light are all bypassed.",
-                11f, WARN, false);
-            note.setPadding(dp(act, 10), dp(act, 5), dp(act, 10), dp(act, 5));
-            note.setBackground(roundBox(act, 0xFF252017, 8, 0x66FFC15A));
-            LinearLayout.LayoutParams nlp = matchWrap();
-            nlp.topMargin = dp(act, 4);
-            card.addView(note, nlp);
-        }
-
-        LinearLayout postChildren = new LinearLayout(act);
-        postChildren.setOrientation(LinearLayout.VERTICAL);
-        postChildren.setPadding(dp(act, 10), 0, 0, 0);
-        addToggle(act, postChildren, "Bloom / Glare", null, inGame, false, postFxOn && s.gfxBloom(), v -> {
-            if (!postFxOn) return;
-            s.setGfxBloom(v); notifyLive(cb); refresh.run();
-        });
-        addToggle(act, postChildren, "Depth of Field (DOF)", null, inGame, false, postFxOn && s.gfxDof(), v -> {
-            if (!postFxOn) return;
-            s.setGfxDof(v); notifyLive(cb); refresh.run();
-        });
-        addToggle(act, postChildren, "Blur & Radial Blur", null, inGame, false, postFxOn && s.gfxBlur(), v -> {
-            if (!postFxOn) return;
-            s.setGfxBlur(v); notifyLive(cb); refresh.run();
-        });
-        addToggle(act, postChildren, "Volumetric Light", null, inGame, false, postFxOn && s.gfxVolLight(), v -> {
-            if (!postFxOn) return;
-            s.setGfxVolLight(v); notifyLive(cb); refresh.run();
-        });
-        setSectionEnabled(postChildren, postFxOn);
-        card.addView(postChildren, matchWrap());
-
-        sectionLabel(act, card, "Shadows (Half-Rate cuts shadow GPU cost 50%)", inGame, false);
-        int[] shModes = new int[] { 1, 2, 0 };
-        int shIdx = s.gfxShadowsMode() == 1 ? 0 : (s.gfxShadowsMode() == 2 ? 1 : 2);
-        addChipRow(act, card, new String[] { "Full", "Half-Rate", "Off" }, shIdx, idx -> {
-            s.setGfxShadowsMode(shModes[idx]);
-            notifyLive(cb);
-            refresh.run();
-        });
-
-        addToggle(act, card, "VFX Particles", null, inGame, false, s.gfxParticles(), v -> {
-            s.setGfxParticles(v); notifyLive(cb); refresh.run();
-        });
-        addToggle(act, card, "Distance Fog", null, inGame, false, s.gfxFog(), v -> {
-            s.setGfxFog(v); notifyLive(cb); refresh.run();
-        });
-
-        sectionLabel(act, card, "Dynamic Lighting", inGame, false);
-        addChipRow(act, card, new String[] { "Full", "No Point", "Simple" }, s.gfxLightingMode(), idx -> {
-            s.setGfxLightingMode(idx); notifyLive(cb); refresh.run();
-        });
-
-        sectionLabel(act, card, "Texture Filtering", inGame, false);
-        addChipRow(act, card, new String[] { "Default", "Bilinear", "Fastest" }, s.gfxTexFilter(), idx -> {
-            s.setGfxTexFilter(idx); notifyLive(cb); refresh.run();
-        });
-
-        sectionLabel(act, card, "Texture Detail (Mipmap LOD Bias)", inGame, false);
-        addChipRow(act, card, new String[] { "0 (Sharp)", "+1", "+2 (Max Save)" }, s.gfxMipLodBias(), idx -> {
-            s.setGfxMipLodBias(idx); notifyLive(cb); refresh.run();
-        });
-
-        sectionLabel(act, card, "Draw Distance (Safe Prop/Object Culling)", inGame, false);
-        addChipRow(act, card, new String[] { "Full", "High", "Med", "Low", "ULow" }, s.gfxDrawDistance(), idx -> {
-            s.setGfxDrawDistance(idx); notifyLive(cb); refresh.run();
-        });
-    }
-
-    // ---- Section 2: Performance, Pacing & Audio ----
-    private static void buildPerfAudioSection(Activity act, LinearLayout body, AppSettings s,
-                                              boolean inGame, HostCallbacks cb, Runnable refresh) {
-        LinearLayout perfCard = card(act, body, "Performance & Frame Pacing", null);
-
-        addToggle(act, perfCard, "Unlock Engine Frame Pacer",
-            "Breaks Crystal Tools 30/20/15 FPS quantization trap (+54-60% FPS on mid-range SoCs).",
-            inGame, false, s.unlockFramePacer(), v -> {
-                s.setUnlockFramePacer(v); notifyLive(cb); refresh.run();
-            });
-
-        sectionLabel(act, perfCard, "FPS Cap", inGame, false);
-        addChipRow(act, perfCard, new String[] { "Unlimited", "30 FPS", "40 FPS", "60 FPS" }, s.fpsCapIndex(), idx -> {
-            s.setFpsCap(AppSettings.FPS_CAPS[idx]); notifyLive(cb); refresh.run();
-        });
-
-        addToggle(act, perfCard, "Thermal Backoff Control",
-            "Adaptive background worker backoff when device temperature climbs.",
-            inGame, false, s.thermalControl(), v -> {
-                s.setThermalControl(v); notifyLive(cb); refresh.run();
-            });
-
-        LinearLayout audioCard = card(act, body, "Audio", null);
-        addSlider(act, audioCard, "Master Volume", inGame, false, 0, 100, 5, s.masterVolume(), "%", val -> {
-            s.setMasterVolume(val); notifyLive(cb);
-        });
-        addToggle(act, audioCard, "Mute Audio", null, inGame, false, s.audioMuted(), v -> {
-            s.setAudioMuted(v); notifyLive(cb); refresh.run();
-        });
-        sectionLabel(act, audioCard, "Audio CPU Mode", inGame, false);
-        addChipRow(act, audioCard, new String[] { "Normal", "Low-CPU", "Silent" }, s.audioPerfMode(), idx -> {
-            s.setAudioPerfMode(idx); notifyLive(cb); refresh.run();
-        });
-    }
-
-    // ---- Section 3: GPU Driver & DXVK ----
-    private static void buildGpuDxvkSection(Activity act, LinearLayout body, AppSettings s,
-                                            boolean inGame, HostCallbacks cb, Runnable refresh) {
-        LinearLayout gpuCard = card(act, body, "Custom Vulkan Driver",
-            "Driver changes apply on next game launch. Auto crash-guard reverts faulty drivers.");
+    // ---- Section 1: Graphics (GPU Driver, MSAA, Shadows Resolution, FSR) ----
+    private static void buildGraphicsSection(Activity act, LinearLayout body, AppSettings s,
+                                             boolean inGame, HostCallbacks cb, Runnable refresh) {
+        LinearLayout gpuCard = card(act, body, "GPU Vulkan Driver", null);
 
         GpuDrivers.Driver active = GpuDrivers.find(act, s.gpuDriverId());
         TextView drvTxt = text(act, active != null ? ("\u25CF  " + active.label()) : "\u25CB  System Stock Vulkan",
@@ -382,7 +238,9 @@ public final class SettingsPanel {
         } else {
             List<GpuDrivers.Driver> installed = GpuDrivers.installed(act);
             if (!installed.isEmpty()) {
-                sectionLabel(act, gpuCard, "Select Installed Driver", true, true);
+                sectionLabel(act, gpuCard, "Select Installed Driver",
+                    "Snapdragon/Adreno can use custom Turnip drivers (Vulkan 1.3 + hardware BC). MediaTek/Mali use System Stock.",
+                    true, true, false);
                 String[] drvLabels = new String[installed.size() + 1];
                 drvLabels[0] = "System Stock";
                 int selIdx = 0;
@@ -398,15 +256,263 @@ public final class SettingsPanel {
             }
         }
 
-        LinearLayout dxvkCard = card(act, body, "DXVK & Shader Pipeline",
-            inGame ? "All DXVK & Shader tweaks require Restart to take effect."
-                   : "Changes apply on next launch (FP16 / shader flags trigger 1x re-compile).");
+        LinearLayout gfxCard = card(act, body, "Graphics Quality & Upscaling", null);
 
-        addToggle(act, dxvkCard, "Vulkan GPL Fast-Link (Auto Hybrid Fallback)",
-            "Uses VK_EXT_graphics_pipeline_library on Vulkan 1.3 / Turnip; Hybrid Cache on Stock 1.1/1.2.",
-            inGame, true, s.dxvkGpl(), v -> {
-                s.setDxvkGpl(v); notifyRestart(act, inGame, cb, "Vulkan GPL"); refresh.run();
+        sectionLabel(act, gfxCard, "3D MSAA",
+            "Keep Off (0x) on mobile GPUs for a large speedup; FF13 PC originally defaults to 4x MSAA.",
+            inGame, true, false);
+        addChipRow(act, gfxCard, new String[] { "Off (0x)", "2x MSAA", "4x MSAA" }, s.msaaIndex(), idx -> {
+            s.setMsaaSamples(AppSettings.MSAA_VALUES[idx]);
+            notifyRestart(act, inGame, cb, "MSAA");
+            refresh.run();
+        });
+
+        sectionLabel(act, gfxCard, "Shadow Map Size",
+            "Resolution of dynamic shadow maps. 512 is a good balance; 256 is fastest on low-end GPUs.",
+            inGame, true, false);
+        addChipRow(act, gfxCard, new String[] { "256", "512", "1024" }, s.shadowResIndex(), idx -> {
+            s.setShadowRes(AppSettings.SHADOW_RES_VALUES[idx]);
+            notifyRestart(act, inGame, cb, "Shadow Map Size");
+            refresh.run();
+        });
+
+        sectionLabel(act, gfxCard, "AMD FSR 1.0 Upscaling",
+            "Mobile FP16 edge-preserving upscaler & sharpener. Pair EASU+RCAS with 540p/576p for sharp 720p+ output at <1 ms GPU cost.",
+            inGame, false, false);
+        addChipRow(act, gfxCard, new String[] { "Off", "RCAS", "EASU+RCAS" }, s.fsrMode(), idx -> {
+            s.setFsrMode(idx);
+            notifyLive(cb);
+            refresh.run();
+        });
+
+        boolean fsrOn = s.fsrMode() > AppSettings.FSR_OFF;
+        LinearLayout fsrWrap = new LinearLayout(act);
+        fsrWrap.setOrientation(LinearLayout.VERTICAL);
+        addSlider(act, fsrWrap, "FSR Sharpness", inGame, false, 0, 100, 10, s.fsrSharpness(), "%", val -> {
+            if (!fsrOn) return;
+            s.setFsrSharpness(val);
+            notifyLive(cb);
+        });
+        setSectionEnabled(fsrWrap, fsrOn);
+        gfxCard.addView(fsrWrap, matchWrap());
+    }
+
+    // ---- Section 2: Performance (Frame Pacing, Heat & Live Effects) ----
+    private static void buildPerformanceSection(Activity act, LinearLayout body, AppSettings s,
+                                                boolean inGame, HostCallbacks cb, Runnable refresh) {
+        LinearLayout perfCard = card(act, body, "Frame Pacing & Heat", null);
+
+        addToggle(act, perfCard, "Unlock Engine Frame Pacer",
+            "Breaks Crystal Tools 30/20/15 FPS quantization trap (+54-60% smoother FPS on mobile SoCs). Keep ON.",
+            inGame, false, false, s.unlockFramePacer(), v -> {
+                s.setUnlockFramePacer(v); notifyLive(cb); refresh.run();
             });
+
+        sectionLabel(act, perfCard, "FPS Cap",
+            "Caps frame rate to reduce heat & battery drain. Leave Unlimited when using LSFG or chasing max FPS.",
+            inGame, false, false);
+        addChipRow(act, perfCard, new String[] { "Unlimited", "30 FPS", "40 FPS", "60 FPS" }, s.fpsCapIndex(), idx -> {
+            s.setFpsCap(AppSettings.FPS_CAPS[idx]); notifyLive(cb); refresh.run();
+        });
+
+        addToggle(act, perfCard, "Thermal Backoff Control",
+            "Gently backs off background workers when phone temperature rises to avoid severe thermal throttling.",
+            inGame, false, false, s.thermalControl(), v -> {
+                s.setThermalControl(v); notifyLive(cb); refresh.run();
+            });
+
+        LinearLayout card = card(act, body, "Effects & Raw Performance", null);
+
+        int activePreset = s.activeGfxPreset();
+        LinearLayout presetHeader = new LinearLayout(act);
+        presetHeader.setOrientation(LinearLayout.HORIZONTAL);
+        presetHeader.setGravity(Gravity.CENTER_VERTICAL);
+        presetHeader.setPadding(0, dp(act, 6), 0, dp(act, 5));
+        TextView pLbl = text(act, "1-Click Preset (LIVE)", 11.5f, SUB, true);
+        presetHeader.addView(pLbl, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        String activeText = activePreset == 0 ? "ACTIVE: DEFAULT"
+                          : activePreset == 1 ? "ACTIVE: BALANCED"
+                          : activePreset == 2 ? "ACTIVE: PERFORMANCE"
+                          : activePreset == 3 ? "ACTIVE: ULTRA RAW"
+                          : "CUSTOM";
+        TextView pBadge = badgePill(act, activeText, activePreset >= 0 ? OK : WARN);
+        presetHeader.addView(pBadge, wrap());
+        TextView presetInfo = buildInfoDropdownBox(act,
+            "Applies ONLY the 12 LIVE effects below (never turns off LSFG/FSR or requires Restart).\n"
+            + "\u2022 Default: Original PC visuals.\n"
+            + "\u2022 Balanced: Half-Rate Shadows + Bloom ON; disables heavy DOF/Blur/VolLight.\n"
+            + "\u2022 Performance: Half-Rate Shadows, PostFX children OFF, Reduced Lighting, Mip +1.\n"
+            + "\u2022 Ultra Raw: Maximum raw FPS (Shadows/PostFX/Particles/Fog OFF, Ultra Low Draw Distance).");
+        LinearLayout.LayoutParams piLp = new LinearLayout.LayoutParams(dp(act, 24), dp(act, 24));
+        piLp.leftMargin = dp(act, 6);
+        presetHeader.addView(buildInfoIconBtn(act, presetInfo), piLp);
+        card.addView(presetHeader, matchWrap());
+        card.addView(presetInfo, matchWrap());
+
+        LinearLayout prow1 = new LinearLayout(act);
+        prow1.setOrientation(LinearLayout.HORIZONTAL);
+        TextView pDef = presetBtn(act, "Default", activePreset == 0);
+        pDef.setOnClickListener(v -> {
+            s.applyGfxPreset(0);
+            notifyLive(cb);
+            Toast.makeText(act, "Preset: Default Visual applied (LIVE).", Toast.LENGTH_SHORT).show();
+            refresh.run();
+        });
+        TextView pBal = presetBtn(act, "Balanced", activePreset == 1);
+        pBal.setOnClickListener(v -> {
+            s.applyGfxPreset(1);
+            notifyLive(cb);
+            Toast.makeText(act, "Preset: Balanced applied (LIVE).", Toast.LENGTH_SHORT).show();
+            refresh.run();
+        });
+        prow1.addView(pDef, weight1(0));
+        prow1.addView(pBal, weight1(dp(act, 6)));
+        card.addView(prow1, matchWrap());
+
+        LinearLayout prow2 = new LinearLayout(act);
+        prow2.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams p2lp = matchWrap();
+        p2lp.topMargin = dp(act, 6);
+        TextView pPerf = presetBtn(act, "Performance", activePreset == 2);
+        pPerf.setOnClickListener(v -> {
+            s.applyGfxPreset(2);
+            notifyLive(cb);
+            Toast.makeText(act, "Preset: Performance applied (LIVE).", Toast.LENGTH_SHORT).show();
+            refresh.run();
+        });
+        TextView pUltra = presetBtn(act, "Ultra Raw", activePreset == 3);
+        pUltra.setOnClickListener(v -> {
+            s.applyGfxPreset(3);
+            notifyLive(cb);
+            Toast.makeText(act, "Preset: Ultra Raw FPS applied (LIVE).", Toast.LENGTH_SHORT).show();
+            refresh.run();
+        });
+        prow2.addView(pPerf, weight1(0));
+        prow2.addView(pUltra, weight1(dp(act, 6)));
+        card.addView(prow2, p2lp);
+
+        addToggle(act, card, "PostFX Master",
+            "Master switch for Bloom, Depth of Field, Blur, and Volumetric Light. Turning OFF bypasses the entire post-processing pass.",
+            inGame, false, true, s.gfxPostFx(), v -> {
+                s.setGfxPostFx(v);
+                notifyLive(cb);
+                refresh.run();
+            });
+
+        boolean postFxOn = s.gfxPostFx();
+        if (!postFxOn) {
+            TextView note = text(act, "PostFX Master is OFF \u2014 Bloom, DOF, Blur, and Volumetric Light are bypassed.",
+                11f, WARN, false);
+            note.setPadding(dp(act, 10), dp(act, 5), dp(act, 10), dp(act, 5));
+            note.setBackground(roundBox(act, 0xFF252017, 8, 0x66FFC15A));
+            LinearLayout.LayoutParams nlp = matchWrap();
+            nlp.topMargin = dp(act, 4);
+            card.addView(note, nlp);
+        }
+
+        LinearLayout postChildren = new LinearLayout(act);
+        postChildren.setOrientation(LinearLayout.VERTICAL);
+        postChildren.setPadding(dp(act, 10), 0, 0, 0);
+        addToggle(act, postChildren, "Bloom / Glare",
+            "Soft glow around bright lights and magic effects.",
+            inGame, false, false, postFxOn && s.gfxBloom(), v -> {
+                if (!postFxOn) return;
+                s.setGfxBloom(v); notifyLive(cb); refresh.run();
+            });
+        addToggle(act, postChildren, "Depth of Field (DOF)",
+            "Background blur in cutscenes & close-ups; disabling gives a big GPU boost on mobile.",
+            inGame, false, false, postFxOn && s.gfxDof(), v -> {
+                if (!postFxOn) return;
+                s.setGfxDof(v); notifyLive(cb); refresh.run();
+            });
+        addToggle(act, postChildren, "Blur & Radial Blur",
+            "Motion and radial impact blur filters; disabling saves fill-rate during heavy combat.",
+            inGame, false, false, postFxOn && s.gfxBlur(), v -> {
+                if (!postFxOn) return;
+                s.setGfxBlur(v); notifyLive(cb); refresh.run();
+            });
+        addToggle(act, postChildren, "Volumetric Light",
+            "Light shafts / god-ray filter; disabling helps low-end GPUs.",
+            inGame, false, false, postFxOn && s.gfxVolLight(), v -> {
+                if (!postFxOn) return;
+                s.setGfxVolLight(v); notifyLive(cb); refresh.run();
+            });
+        setSectionEnabled(postChildren, postFxOn);
+        card.addView(postChildren, matchWrap());
+
+        sectionLabel(act, card, "Shadows",
+            "Half-Rate updates shadow maps every 2nd frame (flicker-free, cuts shadow GPU cost by 50%).",
+            inGame, false, true);
+        int[] shModes = new int[] { 1, 2, 0 };
+        int shIdx = s.gfxShadowsMode() == 1 ? 0 : (s.gfxShadowsMode() == 2 ? 1 : 2);
+        addChipRow(act, card, new String[] { "Full", "Half-Rate", "Off" }, shIdx, idx -> {
+            s.setGfxShadowsMode(shModes[idx]);
+            notifyLive(cb);
+            refresh.run();
+        });
+
+        addToggle(act, card, "VFX Particles",
+            "Sparks, fire, magic trails, and environmental particles.",
+            inGame, false, false, s.gfxParticles(), v -> {
+                s.setGfxParticles(v); notifyLive(cb); refresh.run();
+            });
+        addToggle(act, card, "Distance Fog",
+            "Atmospheric haze in open corridors and fields.",
+            inGame, false, false, s.gfxFog(), v -> {
+                s.setGfxFog(v); notifyLive(cb); refresh.run();
+            });
+
+        sectionLabel(act, card, "Dynamic Lighting",
+            "No Point disables extra point lights; Simple keeps only base directional lighting for max speed.",
+            inGame, false, false);
+        addChipRow(act, card, new String[] { "Full", "No Point", "Simple" }, s.gfxLightingMode(), idx -> {
+            s.setGfxLightingMode(idx); notifyLive(cb); refresh.run();
+        });
+
+        sectionLabel(act, card, "Texture Filtering",
+            "Bilinear disables anisotropic filtering to reduce GPU texture bandwidth.",
+            inGame, false, false);
+        addChipRow(act, card, new String[] { "Default", "Bilinear", "Fastest" }, s.gfxTexFilter(), idx -> {
+            s.setGfxTexFilter(idx); notifyLive(cb); refresh.run();
+        });
+
+        sectionLabel(act, card, "Texture Detail (Mipmap LOD)",
+            "Positive bias (+1 / +2) picks lower-res mip levels to save VRAM bandwidth on mobile GPUs.",
+            inGame, false, false);
+        addChipRow(act, card, new String[] { "0 (Sharp)", "+1", "+2 (Max Save)" }, s.gfxMipLodBias(), idx -> {
+            s.setGfxMipLodBias(idx); notifyLive(cb); refresh.run();
+        });
+
+        sectionLabel(act, card, "Draw Distance",
+            "Safely culls distant decorative props while keeping floors, walls, skybox, and characters intact.",
+            inGame, false, false);
+        addChipRow(act, card, new String[] { "Full", "High", "Med", "Low", "ULow" }, s.gfxDrawDistance(), idx -> {
+            s.setGfxDrawDistance(idx); notifyLive(cb); refresh.run();
+        });
+    }
+
+    // ---- Section 4: Audio ----
+    private static void buildAudioSection(Activity act, LinearLayout body, AppSettings s,
+                                          boolean inGame, HostCallbacks cb, Runnable refresh) {
+        LinearLayout audioCard = card(act, body, "Audio", null);
+        addSlider(act, audioCard, "Master Volume", inGame, false, 0, 100, 5, s.masterVolume(), "%", val -> {
+            s.setMasterVolume(val); notifyLive(cb);
+        });
+        addToggle(act, audioCard, "Mute Audio", null, inGame, false, false, s.audioMuted(), v -> {
+            s.setAudioMuted(v); notifyLive(cb); refresh.run();
+        });
+        sectionLabel(act, audioCard, "Audio CPU Mode",
+            "Normal = full 48 kHz mixer. Low-CPU reduces mixer wakeups on weak CPUs. Silent drains audio with ~0% CPU.",
+            inGame, false, false);
+        addChipRow(act, audioCard, new String[] { "Normal", "Low-CPU", "Silent" }, s.audioPerfMode(), idx -> {
+            s.setAudioPerfMode(idx); notifyLive(cb); refresh.run();
+        });
+    }
+
+    // ---- Section 7: System (DXVK, Shaders, Diagnostics & Reset — RE4Wii style) ----
+    private static void buildSystemSection(Activity act, LinearLayout body, AppSettings s,
+                                           boolean inGame, HostCallbacks cb, Runnable refresh) {
+        LinearLayout dxvkCard = card(act, body, "DXVK & Shader Pipeline", null);
 
         TextView gplStat = text(act, "Shader Cache: " + s.gplPrecompileStatusLabel(act), 11.5f, SUB, false);
         gplStat.setPadding(0, dp(act, 4), 0, dp(act, 6));
@@ -418,47 +524,91 @@ public final class SettingsPanel {
             dxvkCard.addView(preFull, matchWrap());
         }
 
-        addToggle(act, dxvkCard, "DXVK Async Pipelines (Flicker-Free)",
-            "Offloads blended VFX compiles while keeping characters/world synchronous.",
-            inGame, true, s.dxvkAsync(), v -> {
-                s.setDxvkAsync(v); notifyRestart(act, inGame, cb, "DXVK Async"); refresh.run();
-            });
-        addToggle(act, dxvkCard, "DXVK TBDR RenderPass Opt",
-            "Uses VK_KHR_load_store_op_none to cut mobile tile memory bandwidth.",
-            inGame, true, s.dxvkTbdrOpt(), v -> {
-                s.setDxvkTbdrOpt(v); notifyRestart(act, inGame, cb, "DXVK TBDR"); refresh.run();
-            });
-        addToggle(act, dxvkCard, "FP16 Pixel Shaders (Experimental)",
-            "Relaxes pixel color/lighting ALU to FP16 on Mali/mobile GPUs (UV/depth/EFU stay FP32; triggers 1x re-compile).",
-            inGame, true, s.dxvkFp16(), v -> {
+        addToggle(act, dxvkCard, "FP16 Pixel Shaders",
+            "Computes pixel color/lighting in 16-bit half-precision for higher FPS on Mali/Adreno (UV, depth & math stay FP32). Triggers 1x shader re-compile.",
+            inGame, true, false, s.dxvkFp16(), v -> {
                 s.setDxvkFp16(v); notifyRestart(act, inGame, cb, "FP16 Shaders"); refresh.run();
             });
-        addToggle(act, dxvkCard, "VSync (presentInterval=1)", null, inGame, true, s.dxvkVsync(), v -> {
-            s.setDxvkVsync(v); notifyRestart(act, inGame, cb, "VSync"); refresh.run();
-        });
-        addToggle(act, dxvkCard, "Lenient Clear (faster TBDR clears)", null, inGame, true, s.dxvkLenientClear(), v -> {
-            s.setDxvkLenientClear(v); notifyRestart(act, inGame, cb, "Lenient Clear"); refresh.run();
-        });
-        addToggle(act, dxvkCard, "Strict D3D9 Float Emulation", null, inGame, true, s.dxvkFloatEmu(), v -> {
-            s.setDxvkFloatEmu(v); notifyRestart(act, inGame, cb, "Float Emulation"); refresh.run();
+
+        // Collapsible Advanced DXVK Settings (keeps casual UI clean; defaults are already tuned per-GPU)
+        LinearLayout advHeader = new LinearLayout(act);
+        advHeader.setOrientation(LinearLayout.HORIZONTAL);
+        advHeader.setGravity(Gravity.CENTER_VERTICAL);
+        advHeader.setPadding(dp(act, 10), dp(act, 9), dp(act, 10), dp(act, 9));
+        advHeader.setBackground(roundBox(act, CARD_ALT, 10, LINE));
+        LinearLayout.LayoutParams ahLp = matchWrap();
+        ahLp.topMargin = dp(act, 8);
+
+        TextView advTitle = text(act, (sAdvDxvkExpanded ? "\u25BC  " : "\u25B6  ") + "Advanced DXVK Settings",
+            12.5f, TEXT, true);
+        advHeader.addView(advTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        advHeader.addView(badgePill(act, "Auto-Tuned", SUB), wrap());
+        dxvkCard.addView(advHeader, ahLp);
+
+        LinearLayout advBody = new LinearLayout(act);
+        advBody.setOrientation(LinearLayout.VERTICAL);
+        advBody.setPadding(dp(act, 4), dp(act, 6), dp(act, 4), dp(act, 2));
+        advBody.setVisibility(sAdvDxvkExpanded ? View.VISIBLE : View.GONE);
+
+        advHeader.setOnClickListener(v -> {
+            sAdvDxvkExpanded = !sAdvDxvkExpanded;
+            advBody.setVisibility(sAdvDxvkExpanded ? View.VISIBLE : View.GONE);
+            advTitle.setText((sAdvDxvkExpanded ? "\u25BC  " : "\u25B6  ") + "Advanced DXVK Settings");
         });
 
-        sectionLabel(act, dxvkCard, "Max Frame Latency", inGame, true);
-        addChipRow(act, dxvkCard, new String[] { "1", "2", "3", "4" },
+        addToggle(act, advBody, "Vulkan GPL Fast-Link",
+            "Uses VK_EXT_graphics_pipeline_library on Vulkan 1.3 / Turnip for stutter-free shader linking; automatically uses Hybrid Cache on Stock Vulkan 1.1/1.2.",
+            inGame, true, true, s.dxvkGpl(), v -> {
+                s.setDxvkGpl(v); notifyRestart(act, inGame, cb, "Vulkan GPL"); refresh.run();
+            });
+        addToggle(act, advBody, "DXVK Async Pipelines",
+            "Compiles new transparent VFX/particle shaders in the background without freezing frames, while keeping characters & world synchronous (zero blink-out).",
+            inGame, true, true, s.dxvkAsync(), v -> {
+                s.setDxvkAsync(v); notifyRestart(act, inGame, cb, "DXVK Async"); refresh.run();
+            });
+        addToggle(act, advBody, "DXVK TBDR RenderPass Opt",
+            "Uses VK_KHR_load_store_op_none to save mobile tile-memory bandwidth for higher FPS and lower heat.",
+            inGame, true, true, s.dxvkTbdrOpt(), v -> {
+                s.setDxvkTbdrOpt(v); notifyRestart(act, inGame, cb, "DXVK TBDR"); refresh.run();
+            });
+        addToggle(act, advBody, "Lenient Clear",
+            "Faster screen/depth buffer clears on mobile TBDR GPUs. Keep ON unless visual clear artifacts appear.",
+            inGame, true, true, s.dxvkLenientClear(), v -> {
+                s.setDxvkLenientClear(v); notifyRestart(act, inGame, cb, "Lenient Clear"); refresh.run();
+            });
+        addToggle(act, advBody, "VSync (presentInterval=1)",
+            "Locks frame output to display refresh to stop tearing, but may add input latency or limit FPS. Off is more responsive.",
+            inGame, true, false, s.dxvkVsync(), v -> {
+                s.setDxvkVsync(v); notifyRestart(act, inGame, cb, "VSync"); refresh.run();
+            });
+        addToggle(act, advBody, "Strict D3D9 Float Emulation",
+            "Emulates strict PC DirectX 9 NaN/float rules. Slower on Adreno/Turnip; only enable if shaders glitch (Mali auto-enables it).",
+            inGame, true, false, s.dxvkFloatEmu(), v -> {
+                s.setDxvkFloatEmu(v); notifyRestart(act, inGame, cb, "Float Emulation"); refresh.run();
+            });
+
+        sectionLabel(act, advBody, "Max Frame Latency",
+            "How many frames CPU can queue ahead of GPU. 1-2 = lower latency, 3 = best FPS stability on mobile (default).",
+            inGame, true, false);
+        addChipRow(act, advBody, new String[] { "1", "2", "3", "4" },
             Math.max(0, Math.min(3, s.dxvkMaxLatency() - 1)), idx -> {
                 s.setDxvkMaxLatency(idx + 1);
                 notifyRestart(act, inGame, cb, "Max Frame Latency");
                 refresh.run();
             });
 
-        sectionLabel(act, dxvkCard, "Shader Compiler Threads", inGame, true);
+        sectionLabel(act, advBody, "Shader Compiler Threads",
+            "CPU threads compiling shaders. Higher is faster; on 4 GB RAM devices, 2 threads reduces peak RAM.",
+            inGame, true, false);
         int curThreads = s.dxvkCompilerThreads();
         int thIdx = curThreads <= 1 ? 0 : (curThreads == 2 ? 1 : (curThreads == 3 ? 2 : 3));
-        addChipRow(act, dxvkCard, new String[] { "1", "2", "3", "4" }, thIdx, idx -> {
+        addChipRow(act, advBody, new String[] { "1", "2", "3", "4" }, thIdx, idx -> {
             s.setDxvkCompilerThreads(idx + 1);
             notifyRestart(act, inGame, cb, "Compiler Threads");
             refresh.run();
         });
+
+        dxvkCard.addView(advBody, matchWrap());
 
         LinearLayout cRow = new LinearLayout(act);
         cRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -489,6 +639,32 @@ public final class SettingsPanel {
         cRow.addView(clrDxvk, weight1(0));
         cRow.addView(clrLsfg, weight1(dp(act, 8)));
         dxvkCard.addView(cRow, cLp);
+
+        // System & Diagnostics Card (RE4Wii style: build info, Share Log, Reset Settings)
+        LinearLayout sysCard = card(act, body, "System & Diagnostics", null);
+        TextView buildInfo = text(act,
+            "Build: " + BetaGate.buildTag() + " (" + BuildConfig.APPLICATION_ID + ")\n"
+            + "Workspace: " + s.gameDir(),
+            11.5f, SUB, false);
+        buildInfo.setPadding(0, dp(act, 4), 0, dp(act, 10));
+        sysCard.addView(buildInfo, matchWrap());
+
+        LinearLayout sysBtns = new LinearLayout(act);
+        sysBtns.setOrientation(LinearLayout.HORIZONTAL);
+        TextView shareBtn = pillBtn(act, "Share Log (.zip)", false, ACCENT);
+        shareBtn.setOnClickListener(v -> FF13Log.shareLogZip(act, s));
+        sysBtns.addView(shareBtn, weight1(0));
+
+        TextView resetBtn = pillBtn(act, "Reset Settings", false, ERR);
+        resetBtn.setTextColor(ERR);
+        resetBtn.setOnClickListener(v -> {
+            s.resetAll();
+            notifyRestart(act, inGame, cb, "Reset Settings");
+            Toast.makeText(act, "All settings reset to defaults.", Toast.LENGTH_SHORT).show();
+            refresh.run();
+        });
+        sysBtns.addView(resetBtn, weight1(dp(act, 8)));
+        sysCard.addView(sysBtns, matchWrap());
     }
 
     // ---- Section 4: LSFG ----
@@ -550,16 +726,18 @@ public final class SettingsPanel {
         });
 
         addToggle(act, subWrap, "LSFG Performance Mode (3.1P)",
-            "Recommended on mobile GPUs (~2x lower VRAM & compute cost than 3.1).",
-            inGame, false, s.lsfgPerfMode(), v -> {
+            "Uses ~2x less VRAM & GPU compute than 3.1; strongly recommended on mobile GPUs.",
+            inGame, false, true, s.lsfgPerfMode(), v -> {
                 if (!lsfgActive) return;
                 s.setLsfgPerfMode(v); notifyLive(cb); refresh.run();
             });
 
-        addToggle(act, subWrap, "Auto-Bypass during Bink2 FMV", null, inGame, false, s.lsfgBypassFmv(), v -> {
-            if (!lsfgActive) return;
-            s.setLsfgBypassFmv(v); notifyLive(cb); refresh.run();
-        });
+        addToggle(act, subWrap, "Auto-Bypass during Bink2 FMV",
+            "Automatically pauses frame generation during 60 FPS video cutscenes to avoid artifacts.",
+            inGame, false, true, s.lsfgBypassFmv(), v -> {
+                if (!lsfgActive) return;
+                s.setLsfgBypassFmv(v); notifyLive(cb); refresh.run();
+            });
 
         setSectionEnabled(subWrap, lsfgActive);
         card.addView(subWrap, matchWrap());
@@ -589,25 +767,194 @@ public final class SettingsPanel {
             s.setLeftStickDynamic(v); notifyLive(cb); refresh.run();
         });
 
-        LinearLayout btnRow = new LinearLayout(act);
-        btnRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams brLp = matchWrap();
-        brLp.topMargin = dp(act, 10);
-
         TextView remapBtn = pillBtn(act, "Remap Buttons", false, 0);
         remapBtn.setOnClickListener(v -> showRemapDialog(act, s, cb));
-        btnRow.addView(remapBtn, weight1(0));
+        LinearLayout.LayoutParams rLp = matchWrap();
+        rLp.topMargin = dp(act, 10);
+        touchCard.addView(remapBtn, rLp);
+    }
 
-        TextView resetBtn = pillBtn(act, "Reset Settings", false, ERR);
-        resetBtn.setTextColor(ERR);
-        resetBtn.setOnClickListener(v -> {
-            s.resetAll();
-            notifyRestart(act, inGame, cb, "Reset Settings");
-            Toast.makeText(act, "All settings reset to defaults.", Toast.LENGTH_SHORT).show();
+    // ---- 7. Cheats (Isolated Cheat Gate) ----
+    private static void buildCheatsSection(Activity act, LinearLayout parent, AppSettings s,
+                                           boolean inGame, HostCallbacks cb, Runnable refresh) {
+        CheatGate cg = CheatGate.get(act);
+        boolean gateOn = cg.masterEnabled();
+
+        // Master Cheat Gate Card
+        LinearLayout gateCard = card(act, parent, "Cheat Gate (Isolated)",
+            "All cheats run through a single isolated gate (files/ff13_cheats.properties) and log under [cheat] / Logs/cheats.log for easy bug tracing.");
+        if (gateOn) {
+            gateCard.setBackground(roundBox(act, CARD, 14, WARN));
+        }
+
+        // Status badge row
+        LinearLayout statusRow = new LinearLayout(act);
+        statusRow.setOrientation(LinearLayout.HORIZONTAL);
+        statusRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams srlp = matchWrap();
+        srlp.bottomMargin = dp(act, 6);
+        statusRow.addView(badgePill(act, gateOn ? "GATE ACTIVE" : "GATE OFF", gateOn ? WARN : SUB), wrap());
+        TextView sumTv = text(act, "  " + cg.summary(), 11.5f, gateOn ? WARN : SUB, gateOn);
+        sumTv.setSingleLine(true);
+        statusRow.addView(sumTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        gateCard.addView(statusRow, srlp);
+
+        addToggle(act, gateCard, "Enable Master Cheat Gate",
+            "Master kill-switch. When OFF, zero guest memory is modified and all hooks pass through untouched.",
+            true, false, gateOn, v -> {
+                cg.setMasterEnabled(v);
+                notifyLive(cb);
+                refresh.run();
+            });
+
+        addToggle(act, gateCard, "Verbose Cheat Trace Log",
+            "Records individual cheat hook hits ([cheat:trace]) to Logs/cheats.log & Logs/ff13.log for debugging.",
+            true, false, cg.traceLog(), v -> {
+                cg.setTraceLog(v);
+                notifyLive(cb);
+                refresh.run();
+            });
+
+        TextView warnNote = text(act,
+            "Note: Max Gil / Max CP / Max Stats / Inf TP revert cleanly when turned OFF, but saving the game while Max Gil or Max CP is ON writes those values to your save file.",
+            11f, WARN, false);
+        warnNote.setPadding(0, dp(act, 6), 0, dp(act, 4));
+        gateCard.addView(warnNote, matchWrap());
+
+        // Combat Card
+        LinearLayout combatCard = card(act, parent, "Combat Cheats",
+            "Live battle hooks on verified Steam ffxiiiimg.exe functions.");
+        addToggle(act, combatCard, "God Mode (Party No Damage)",
+            "Blocks incoming HP damage on party members while keeping battle animations & scripts intact.",
+            true, false, cg.godMode(), v -> {
+                cg.setGodMode(v);
+                notifyLive(cb);
+                refresh.run();
+            });
+
+        boolean ohkOn = cg.oneHitKill();
+        addToggle(act, combatCard, "One-Hit Kill (Enemies)",
+            "Any damage drops enemies straight to their HP floor (preserves scripted story/tutorial boss floors).",
+            true, false, ohkOn, v -> {
+                cg.setOneHitKill(v);
+                notifyLive(cb);
+                refresh.run();
+            });
+
+        LinearLayout dmgWrap = new LinearLayout(act);
+        dmgWrap.setOrientation(LinearLayout.VERTICAL);
+        sectionLabel(act, dmgWrap, "Enemy Damage Multiplier (when One-Hit Kill is OFF)", true, false);
+        final int[] dmgVals = new int[] { 1, 2, 5, 10 };
+        String[] dmgLbls = new String[] { "1x", "2x", "5x", "10x" };
+        int dmgSel = 0;
+        for (int i = 0; i < dmgVals.length; i++) if (dmgVals[i] == cg.damageMult()) dmgSel = i;
+        addChipRow(act, dmgWrap, dmgLbls, dmgSel, idx -> {
+            cg.setDamageMult(dmgVals[idx]);
+            notifyLive(cb);
             refresh.run();
         });
-        btnRow.addView(resetBtn, weight1(dp(act, 8)));
-        touchCard.addView(btnRow, brLp);
+        combatCard.addView(dmgWrap, matchWrap());
+        if (ohkOn) setSectionEnabled(dmgWrap, false);
+
+        addToggle(act, combatCard, "Max Battle Stats (99,999 HP \u00B7 9,999 STR/MAG)",
+            "Transient battle-only stat boost; toggles cleanly mid-battle without altering Crystarium stats.",
+            true, false, cg.maxStats(), v -> {
+                cg.setMaxStats(v);
+                notifyLive(cb);
+                refresh.run();
+            });
+
+        addToggle(act, combatCard, "Infinite TP (5/5 Bars)",
+            "Locks Technical Points at full 5/5 for Libra, Quake, Renew, and Summons; restores real TP when OFF.",
+            true, false, cg.infTp(), v -> {
+                cg.setInfTp(v);
+                notifyLive(cb);
+                refresh.run();
+            });
+        if (!gateOn) setSectionEnabled(combatCard, false);
+
+        // Economy & Progression Card
+        LinearLayout ecoCard = card(act, parent, "Economy & Progression",
+            "Reversible Gil/CP locks plus battle reward & item drop overrides.");
+        addToggle(act, ecoCard, "Max Gil (999,999,999)",
+            "Shops & upgrades are free while ON; real Gil is tracked and restored when turned OFF.",
+            true, false, cg.maxGil(), v -> {
+                cg.setMaxGil(v);
+                notifyLive(cb);
+                refresh.run();
+            });
+
+        addToggle(act, ecoCard, "Max CP (999,999 All Characters)",
+            "Crystarium upgrades are free while ON; real per-character CP is tracked and restored when OFF.",
+            true, false, cg.maxCp(), v -> {
+                cg.setMaxCp(v);
+                notifyLive(cb);
+                refresh.run();
+            });
+
+        sectionLabel(act, ecoCard, "Battle CP Reward Multiplier", true, false);
+        final int[] cpVals = new int[] { 1, 2, 4, 8 };
+        String[] cpLbls = new String[] { "1x", "2x", "4x", "8x" };
+        int cpSel = 0;
+        for (int i = 0; i < cpVals.length; i++) if (cpVals[i] == cg.cpMult()) cpSel = i;
+        addChipRow(act, ecoCard, cpLbls, cpSel, idx -> {
+            cg.setCpMult(cpVals[idx]);
+            notifyLive(cb);
+            refresh.run();
+        });
+
+        sectionLabel(act, ecoCard, "Defeated Enemy Item Drops", true, false);
+        String[] dropLbls = new String[] { "Default", "100% Common", "100% Rare" };
+        addChipRow(act, ecoCard, dropLbls, cg.itemDrops(), idx -> {
+            cg.setItemDrops(idx);
+            notifyLive(cb);
+            refresh.run();
+        });
+        if (!gateOn) setSectionEnabled(ecoCard, false);
+
+        // Speed & QoL Card
+        LinearLayout qolCard = card(act, parent, "Game Speed & Quality of Life",
+            "Logic-step turbo (auto-bypasses Bink2 FMV & keeps Play Time real) plus battle/camera QoL.");
+        sectionLabel(act, qolCard, "Game Speed (Turbo)", true, false);
+        final int[] spdVals = new int[] { 100, 150, 200, 300, 400 };
+        String[] spdLbls = new String[] { "1.0x", "1.5x", "2.0x", "3.0x", "4.0x" };
+        int spdSel = 0;
+        int curSpd = cg.gameSpeedPct();
+        for (int i = 0; i < spdVals.length; i++) if (spdVals[i] == curSpd) spdSel = i;
+        addChipRow(act, qolCard, spdLbls, spdSel, idx -> {
+            cg.setGameSpeedPct(spdVals[idx]);
+            notifyLive(cb);
+            refresh.run();
+        });
+
+        addToggle(act, qolCard, "Quick Paradigm Shift",
+            "Uses the fast Paradigm Shift animation even on the first shift of each battle.",
+            true, false, true, cg.quickShift(), v -> {
+                cg.setQuickShift(v);
+                notifyLive(cb);
+                refresh.run();
+            });
+
+        addToggle(act, qolCard, "Better Field Camera",
+            "Centers the party leader horizontally during field exploration (reversible live).",
+            true, false, true, cg.betterCamera(), v -> {
+                cg.setBetterCamera(v);
+                notifyLive(cb);
+                refresh.run();
+            });
+        if (!gateOn) setSectionEnabled(qolCard, false);
+
+        // Reset All Cheats button card
+        LinearLayout resetCard = card(act, parent, null, null);
+        TextView resetBtn = pillBtn(act, "Reset All Cheats", false, ERR);
+        resetBtn.setTextColor(ERR);
+        resetBtn.setOnClickListener(v -> {
+            cg.resetAll();
+            notifyLive(cb);
+            Toast.makeText(act, "All cheats reset & Cheat Gate OFF", Toast.LENGTH_SHORT).show();
+            refresh.run();
+        });
+        resetCard.addView(resetBtn, matchWrap());
     }
 
     private static void showRemapDialog(Activity act, AppSettings s, HostCallbacks cb) {
@@ -668,6 +1015,11 @@ public final class SettingsPanel {
     }
 
     private static void sectionLabel(Context ctx, LinearLayout card, String labelText, boolean showTag, boolean needsRestart) {
+        sectionLabel(ctx, card, labelText, null, showTag, needsRestart, false);
+    }
+
+    private static void sectionLabel(Context ctx, LinearLayout card, String labelText, String infoText,
+                                     boolean showTag, boolean needsRestart, boolean recommended) {
         LinearLayout row = new LinearLayout(ctx);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -677,24 +1029,125 @@ public final class SettingsPanel {
         row.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         if (showTag) {
-            row.addView(badgePill(ctx, needsRestart ? "RESTART" : "LIVE", needsRestart ? WARN : ACCENT), wrap());
+            TextView tag = badgePill(ctx, needsRestart ? "RESTART" : "LIVE", needsRestart ? WARN : ACCENT);
+            LinearLayout.LayoutParams tlp = wrap();
+            tlp.leftMargin = dp(ctx, 5);
+            row.addView(tag, tlp);
         }
+
+        TextView infoBox = null;
+        if (infoText != null && !infoText.isEmpty()) {
+            infoBox = buildInfoDropdownBox(ctx, infoText);
+            View infoBtn = buildInfoIconBtn(ctx, infoBox);
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(ctx, 24), dp(ctx, 24));
+            ilp.leftMargin = dp(ctx, 6);
+            row.addView(infoBtn, ilp);
+        }
+
         card.addView(row, matchWrap());
+        if (infoBox != null) {
+            card.addView(infoBox, matchWrap());
+        }
+    }
+
+    private static TextView buildInfoDropdownBox(Context ctx, String infoText) {
+        TextView box = text(ctx, infoText, 11f, SUB, false);
+        box.setPadding(dp(ctx, 10), dp(ctx, 7), dp(ctx, 10), dp(ctx, 7));
+        box.setBackground(roundBox(ctx, CARD_ALT, 9, LINE));
+        box.setVisibility(View.GONE);
+        LinearLayout.LayoutParams blp = matchWrap();
+        blp.topMargin = dp(ctx, 2);
+        blp.bottomMargin = dp(ctx, 6);
+        box.setLayoutParams(blp);
+        return box;
+    }
+
+    private static View buildInfoIconBtn(Context ctx, TextView infoBox) {
+        InfoIconView btn = new InfoIconView(ctx);
+        int sz = dp(ctx, 24);
+        btn.setLayoutParams(new LinearLayout.LayoutParams(sz, sz));
+        btn.setOnClickListener(v -> {
+            if (!btn.isEnabled()) return;
+            boolean show = (infoBox.getVisibility() != View.VISIBLE);
+            infoBox.setVisibility(show ? View.VISIBLE : View.GONE);
+            btn.setExpanded(show);
+        });
+        return btn;
+    }
+
+    /** Crisp vector-drawn info.circle icon (antialiased ring + top dot + rounded stem). */
+    private static final class InfoIconView extends View {
+        private final Paint fillPaint   = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint glyphPaint  = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF stemRect    = new RectF();
+        private boolean expanded = false;
+
+        InfoIconView(Context ctx) {
+            super(ctx);
+            fillPaint.setStyle(Paint.Style.FILL);
+            strokePaint.setStyle(Paint.Style.STROKE);
+            glyphPaint.setStyle(Paint.Style.FILL);
+            setClickable(true);
+            setFocusable(true);
+        }
+
+        void setExpanded(boolean exp) {
+            if (expanded != exp) {
+                expanded = exp;
+                invalidate();
+            }
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float w = getWidth();
+            float h = getHeight();
+            float cx = w * 0.5f;
+            float cy = h * 0.5f;
+            float d = getResources().getDisplayMetrics().density;
+            float sw = Math.max(1.3f * d, Math.min(w, h) * 0.068f);
+            float r = Math.min(w, h) * 0.5f - sw;
+
+            fillPaint.setColor(expanded ? 0x3338A4FF : 0xFF161C29);
+            strokePaint.setColor(expanded ? ACCENT : 0xFF566682);
+            strokePaint.setStrokeWidth(sw);
+            glyphPaint.setColor(expanded ? 0xFFFFFFFF : ACCENT);
+
+            canvas.drawCircle(cx, cy, r, fillPaint);
+            canvas.drawCircle(cx, cy, r, strokePaint);
+
+            // Top dot of info glyph
+            float dotR = r * 0.135f;
+            canvas.drawCircle(cx, cy - r * 0.36f, dotR, glyphPaint);
+
+            // Rounded vertical stem of info glyph
+            float halfW = r * 0.115f;
+            float topY  = cy - r * 0.09f;
+            float botY  = cy + r * 0.44f;
+            stemRect.set(cx - halfW, topY, cx + halfW, botY);
+            canvas.drawRoundRect(stemRect, halfW, halfW, glyphPaint);
+        }
+    }
+
+    /** Convenience overload without Rekomendasi badge. */
+    private static void addToggle(Context ctx, LinearLayout card, String title, String infoText,
+                                  boolean showTag, boolean needsRestart, boolean checked, BoolPick cb) {
+        addToggle(ctx, card, title, infoText, showTag, needsRestart, false, checked, cb);
     }
 
     /**
-     * Unmistakable high-contrast custom toggle pill ("ON" green/white vs "OFF" dark-slate/grey).
-     * Never relies on OEM-inconsistent android.widget.Switch styling.
+     * Unmistakable high-contrast custom toggle pill ("ON" green/white vs "OFF" dark-slate/grey)
+     * paired with an optional circular (i) dropdown info button and Rekomendasi / LIVE / RESTART pills.
      */
-    private static void addToggle(Context ctx, LinearLayout card, String title, String sub,
-                                  boolean showTag, boolean needsRestart, boolean checked, BoolPick cb) {
+    private static void addToggle(Context ctx, LinearLayout card, String title, String infoText,
+                                  boolean showTag, boolean needsRestart, boolean recommended,
+                                  boolean checked, BoolPick cb) {
         LinearLayout row = new LinearLayout(ctx);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(ctx, 2), dp(ctx, 7), dp(ctx, 2), dp(ctx, 5));
-
-        LinearLayout col = new LinearLayout(ctx);
-        col.setOrientation(LinearLayout.VERTICAL);
 
         LinearLayout titleRow = new LinearLayout(ctx);
         titleRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -707,19 +1160,21 @@ public final class SettingsPanel {
             tlp.leftMargin = dp(ctx, 6);
             titleRow.addView(tag, tlp);
         }
-        col.addView(titleRow, matchWrap());
+        row.addView(titleRow, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        if (sub != null && !sub.isEmpty()) {
-            TextView sv = text(ctx, sub, 11f, SUB, false);
-            sv.setPadding(0, dp(ctx, 1), dp(ctx, 8), 0);
-            col.addView(sv);
+        TextView infoBox = null;
+        if (infoText != null && !infoText.isEmpty()) {
+            infoBox = buildInfoDropdownBox(ctx, infoText);
+            View infoBtn = buildInfoIconBtn(ctx, infoBox);
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(ctx, 24), dp(ctx, 24));
+            ilp.leftMargin = dp(ctx, 8);
+            row.addView(infoBtn, ilp);
         }
-        row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         final boolean[] state = new boolean[] { checked };
         LinearLayout pill = buildTogglePill(ctx, state[0]);
         LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(dp(ctx, 64), dp(ctx, 28));
-        plp.leftMargin = dp(ctx, 10);
+        plp.leftMargin = dp(ctx, 8);
         row.addView(pill, plp);
 
         View.OnClickListener flip = v -> {
@@ -731,6 +1186,9 @@ public final class SettingsPanel {
         row.setOnClickListener(flip);
         pill.setOnClickListener(flip);
         card.addView(row, matchWrap());
+        if (infoBox != null) {
+            card.addView(infoBox, matchWrap());
+        }
     }
 
     private static LinearLayout buildTogglePill(Context ctx, boolean on) {

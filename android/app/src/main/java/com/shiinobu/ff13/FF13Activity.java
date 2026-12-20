@@ -48,6 +48,12 @@ public class FF13Activity extends SDLActivity {
                                                   int drawDistance);
     public static native void    nativeSetAudioPerfMode(int mode);
     public static native void    nativeSetFramePacerUnlock(boolean unlock);
+    public static native void    nativeSetCheatOpts(boolean masterEnabled, boolean traceLog,
+                                                    boolean godMode, boolean oneHitKill, int damageMult,
+                                                    boolean maxStats, boolean maxGil, boolean maxCp,
+                                                    int cpMult, int itemDrops, boolean infTp,
+                                                    int gameSpeedPct, boolean quickShift, boolean betterCamera);
+    public static native void    nativeDumpCheatStats(String reason);
     public static native void    nativeFlushLog();
 
     private AppSettings settings;
@@ -117,6 +123,7 @@ public class FF13Activity extends SDLActivity {
         FF13Log.mergePendingNativeSession(FF13Log.resolveLogDir(this, settings));
         FF13Log.recordProcessExitReasons(this, settings);
         settings.applyEnvToProcess(this);
+        CheatGate.get(this).applyEnvToProcess();
         GpuDrivers.applyToGame(this, settings);
 
         super.onCreate(savedInstanceState);
@@ -401,6 +408,7 @@ public class FF13Activity extends SDLActivity {
                 settings.lsfgPerfMode(),
                 settings.resolveLsfgDll(this)
             );
+            CheatGate.get(this).applyLiveNative();
         } catch (UnsatisfiedLinkError ignored) {
         }
     }
@@ -430,6 +438,7 @@ public class FF13Activity extends SDLActivity {
             }
             @Override public void onRestartGame() {
                 inLayoutEditor = true; // prevent dismiss listener from briefly unpausing before restart
+                try { nativeDumpCheatStats("restart"); } catch (UnsatisfiedLinkError ignored) {}
                 try { nativeFlushLog(); } catch (UnsatisfiedLinkError ignored) {}
                 GpuDrivers.endedOnPurpose(FF13Activity.this);
                 Intent ri = new Intent(FF13Activity.this, LauncherActivity.class);
@@ -442,6 +451,7 @@ public class FF13Activity extends SDLActivity {
             }
             @Override public void onExitGame() {
                 inLayoutEditor = true;
+                try { nativeDumpCheatStats("exit"); } catch (UnsatisfiedLinkError ignored) {}
                 try { nativeFlushLog(); } catch (UnsatisfiedLinkError ignored) {}
                 GpuDrivers.endedOnPurpose(FF13Activity.this);
                 finishAndRemoveTask();

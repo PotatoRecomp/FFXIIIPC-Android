@@ -152,6 +152,7 @@ public final class FF13Log {
               .append(" Async=").append(settings.dxvkAsync() ? 1 : 0)
               .append(" TBDR=").append(settings.dxvkTbdrOpt() ? 1 : 0)
               .append(" LSFG=").append(settings.lsfgMultiplier()).append("x")
+              .append(" Cheats=").append(CheatGate.get(ctx).summary())
               .append(" Cfg=").append(settings.shaderConfigSignature())
               .append(" | GPU: ").append(drv != null ? drv.label() : "System Stock Vulkan");
         }
@@ -300,7 +301,7 @@ public final class FF13Log {
                         for (File f : extras) {
                             if (f != null && f.isFile()) {
                                 String n = f.getName();
-                                if (n.endsWith("_d3d9.log") || n.startsWith("dxvk") || n.equals("lsfg.log")) {
+                                if (n.endsWith("_d3d9.log") || n.startsWith("dxvk") || n.equals("lsfg.log") || n.equals("cheats.log")) {
                                     addFileToZip(zos, f, "Logs/" + n);
                                 }
                             }
