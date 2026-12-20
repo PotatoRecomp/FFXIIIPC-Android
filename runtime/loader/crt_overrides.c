@@ -636,26 +636,97 @@ void rt_gfx_init_from_env(void) {
     rt_set_frame_pacer_unlock(gfx_env_int("FF13_UNLOCK_PACER", 1, 0, 1));
 }
 
+static RtGfxOpts g_rt_gfx_pending = {
+    1, 1, 1, 1, 1, 1, 0, 1, 1, 0, 0, 0
+};
+static volatile int g_rt_gfx_dirty = 0;
+static volatile int g_rt_gfx_latched_once = 0;
+
+void rt_gfx_latch_frame(void) {
+    if (!__atomic_load_n(&g_rt_gfx_dirty, __ATOMIC_ACQUIRE)) {
+        g_rt_gfx_latched_once = 1;
+        return;
+    }
+    RtGfxOpts snap;
+    snap.shadows          = __atomic_load_n(&g_rt_gfx_pending.shadows, __ATOMIC_RELAXED);
+    snap.bloom            = __atomic_load_n(&g_rt_gfx_pending.bloom, __ATOMIC_RELAXED);
+    snap.dof              = __atomic_load_n(&g_rt_gfx_pending.dof, __ATOMIC_RELAXED);
+    snap.blur             = __atomic_load_n(&g_rt_gfx_pending.blur, __ATOMIC_RELAXED);
+    snap.volumetric_light = __atomic_load_n(&g_rt_gfx_pending.volumetric_light, __ATOMIC_RELAXED);
+    snap.postfx           = __atomic_load_n(&g_rt_gfx_pending.postfx, __ATOMIC_RELAXED);
+    snap.lighting_mode    = __atomic_load_n(&g_rt_gfx_pending.lighting_mode, __ATOMIC_RELAXED);
+    snap.particles        = __atomic_load_n(&g_rt_gfx_pending.particles, __ATOMIC_RELAXED);
+    snap.fog              = __atomic_load_n(&g_rt_gfx_pending.fog, __ATOMIC_RELAXED);
+    snap.tex_filter       = __atomic_load_n(&g_rt_gfx_pending.tex_filter, __ATOMIC_RELAXED);
+    snap.mip_lod_bias     = __atomic_load_n(&g_rt_gfx_pending.mip_lod_bias, __ATOMIC_RELAXED);
+    snap.draw_distance    = __atomic_load_n(&g_rt_gfx_pending.draw_distance, __ATOMIC_RELAXED);
+    g_rt_gfx.shadows          = snap.shadows;
+    g_rt_gfx.bloom            = snap.bloom;
+    g_rt_gfx.dof              = snap.dof;
+    g_rt_gfx.blur             = snap.blur;
+    g_rt_gfx.volumetric_light = snap.volumetric_light;
+    g_rt_gfx.postfx           = snap.postfx;
+    g_rt_gfx.lighting_mode    = snap.lighting_mode;
+    g_rt_gfx.particles        = snap.particles;
+    g_rt_gfx.fog              = snap.fog;
+    g_rt_gfx.tex_filter       = snap.tex_filter;
+    g_rt_gfx.mip_lod_bias     = snap.mip_lod_bias;
+    g_rt_gfx.draw_distance    = snap.draw_distance;
+    __atomic_store_n(&g_rt_gfx_dirty, 0, __ATOMIC_RELEASE);
+    g_rt_gfx_latched_once = 1;
+}
+
 void rt_gfx_set_opts(int shadows, int bloom, int dof, int blur, int vol_light,
                      int postfx, int lighting_mode, int particles, int fog,
                      int tex_filter, int mip_lod_bias, int draw_distance) {
-    g_rt_gfx.shadows          = (shadows < 0) ? 0 : (shadows > 2 ? 2 : shadows);
-    g_rt_gfx.bloom            = bloom ? 1 : 0;
-    g_rt_gfx.dof              = dof ? 1 : 0;
-    g_rt_gfx.blur             = blur ? 1 : 0;
-    g_rt_gfx.volumetric_light = vol_light ? 1 : 0;
-    g_rt_gfx.postfx           = postfx ? 1 : 0;
-    g_rt_gfx.lighting_mode    = (lighting_mode < 0) ? 0 : (lighting_mode > 2 ? 2 : lighting_mode);
-    g_rt_gfx.particles        = particles ? 1 : 0;
-    g_rt_gfx.fog              = fog ? 1 : 0;
-    g_rt_gfx.tex_filter       = (tex_filter < 0) ? 0 : (tex_filter > 2 ? 2 : tex_filter);
-    g_rt_gfx.mip_lod_bias     = (mip_lod_bias < 0) ? 0 : (mip_lod_bias > 2 ? 2 : mip_lod_bias);
-    g_rt_gfx.draw_distance    = (draw_distance < 0) ? 0 : (draw_distance > 4 ? 4 : draw_distance);
-    LOG("[gfx] opts: shadows=%d bloom=%d dof=%d blur=%d vol=%d postfx=%d light=%d particles=%d fog=%d filter=%d lod=%d dd=%d",
-        g_rt_gfx.shadows, g_rt_gfx.bloom, g_rt_gfx.dof, g_rt_gfx.blur,
-        g_rt_gfx.volumetric_light, g_rt_gfx.postfx, g_rt_gfx.lighting_mode,
-        g_rt_gfx.particles, g_rt_gfx.fog, g_rt_gfx.tex_filter, g_rt_gfx.mip_lod_bias,
-        g_rt_gfx.draw_distance);
+    RtGfxOpts next;
+    next.shadows          = (shadows < 0) ? 0 : (shadows > 2 ? 2 : shadows);
+    next.bloom            = bloom ? 1 : 0;
+    next.dof              = dof ? 1 : 0;
+    next.blur             = blur ? 1 : 0;
+    next.volumetric_light = vol_light ? 1 : 0;
+    next.postfx           = postfx ? 1 : 0;
+    next.lighting_mode    = (lighting_mode < 0) ? 0 : (lighting_mode > 2 ? 2 : lighting_mode);
+    next.particles        = particles ? 1 : 0;
+    next.fog              = fog ? 1 : 0;
+    next.tex_filter       = (tex_filter < 0) ? 0 : (tex_filter > 2 ? 2 : tex_filter);
+    next.mip_lod_bias     = (mip_lod_bias < 0) ? 0 : (mip_lod_bias > 2 ? 2 : mip_lod_bias);
+    next.draw_distance    = (draw_distance < 0) ? 0 : (draw_distance > 4 ? 4 : draw_distance);
+
+    static int s_logged_once = 0;
+    static RtGfxOpts s_last_logged;
+    int changed = !s_logged_once || (memcmp(&s_last_logged, &next, sizeof(next)) != 0);
+
+    __atomic_store_n(&g_rt_gfx_pending.shadows, next.shadows, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_rt_gfx_pending.bloom, next.bloom, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_rt_gfx_pending.dof, next.dof, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_rt_gfx_pending.blur, next.blur, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_rt_gfx_pending.volumetric_light, next.volumetric_light, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_rt_gfx_pending.postfx, next.postfx, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_rt_gfx_pending.lighting_mode, next.lighting_mode, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_rt_gfx_pending.particles, next.particles, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_rt_gfx_pending.fog, next.fog, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_rt_gfx_pending.tex_filter, next.tex_filter, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_rt_gfx_pending.mip_lod_bias, next.mip_lod_bias, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_rt_gfx_pending.draw_distance, next.draw_distance, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_rt_gfx_dirty, 1, __ATOMIC_RELEASE);
+
+    /* Before the first Present(), apply immediately so boot-time init sees env values.
+     * During live gameplay, T1 latches atomically at frame boundaries (rt_gfx_latch_frame)
+     * so PostEffectManager / RadialBlur / Shadow state can never tear mid-frame. */
+    if (!g_rt_gfx_latched_once) {
+        rt_gfx_latch_frame();
+    }
+
+    if (changed) {
+        s_last_logged = next;
+        s_logged_once = 1;
+        LOG("[gfx] opts: shadows=%d bloom=%d dof=%d blur=%d vol=%d postfx=%d light=%d particles=%d fog=%d filter=%d lod=%d dd=%d",
+            next.shadows, next.bloom, next.dof, next.blur,
+            next.volumetric_light, next.postfx, next.lighting_mode,
+            next.particles, next.fog, next.tex_filter, next.mip_lod_bias,
+            next.draw_distance);
+    }
 }
 
 /* 0x00E51460: PostEffectManager::Draw (thiscall, ret 0).
@@ -697,10 +768,31 @@ void rt_wrap_E51460(CPU *c, void (*orig)(CPU *)) {
     memcpy(MEM + inner + 0x24u, saved, 10u);
 }
 
-/* 0x00CC37A0: RadialBlur::IsActive (cdecl, ret 0 -> eax=0/1). */
+/* 0x00CC37A0: RadialBlur::IsActive (cdecl, ret 0 -> eax=0/1).
+ * Also validates the RadialBlur singleton & its bound stream/shader pointers before letting
+ * PostEffectManager::Draw invoke RadialBlur::Draw (guards against stale/uninitialized pointers
+ * when Blur is re-enabled live after running disabled). */
 void rt_wrap_CC37A0(CPU *c, void (*orig)(CPU *)) {
     if (!g_rt_gfx.postfx || !g_rt_gfx.blur) {
         RETC(0u);
+    }
+    uint32_t rb_va = M32(0x02835408u);
+    if (!rt_mem_is_valid_ptr(rb_va, 0xF4u)) {
+        RETC(0u);
+    }
+    uint32_t vb_va = M32(rb_va + 0xF0u);
+    if (vb_va != 0u && ((vb_va & 3u) != 0u || !rt_mem_is_valid_ptr(vb_va, 0x14u))) {
+        RETC(0u);
+    }
+    uint32_t stream0_va = M32(0x0283E424u);
+    if (stream0_va != 0u) {
+        if ((stream0_va & 3u) != 0u || !rt_mem_is_valid_ptr(stream0_va, 0x14u)) {
+            RETC(0u);
+        }
+        uint32_t d3d_vb = M32(stream0_va + 0x10u);
+        if (d3d_vb != 0u && ((d3d_vb & 3u) != 0u || !rt_mem_is_valid_ptr(d3d_vb, 0x80u))) {
+            RETC(0u);
+        }
     }
     orig(c);
 }

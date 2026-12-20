@@ -304,6 +304,7 @@ void rt_gfx_init_from_env(void);
 void rt_gfx_set_opts(int shadows, int bloom, int dof, int blur, int vol_light,
                      int postfx, int lighting_mode, int particles, int fog,
                      int tex_filter, int mip_lod_bias, int draw_distance);
+void rt_gfx_latch_frame(void);
 
 /* ---- Bink2 FMV state hooks (bink2.c -> LSFG FMV auto-bypass & post-close input guard) ---- */
 int      rt_bink2_is_playing(void);

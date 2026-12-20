@@ -594,8 +594,31 @@ static std::atomic<void *> g_bc_probe_dev{nullptr};
 static std::atomic<int>    g_bc_probe_mode{0}; // 0=unknown, 1=native BC, 2=ETC2/EAC, 3=A8R8G8B8
 
 static int bc_probe_mode_for(IDirect3DDevice9 *d) {
-    return (g_bc_probe_dev.load(std::memory_order_acquire) == d)
-        ? g_bc_probe_mode.load(std::memory_order_relaxed) : 0;
+    if (g_bc_probe_dev.load(std::memory_order_acquire) == d) {
+        return g_bc_probe_mode.load(std::memory_order_relaxed);
+    }
+    /* Probe format support via CheckDeviceFormat first so devices without native BC
+     * (ARM Mali / Adreno Stock) jump straight to ETC2/EAC without emitting a spurious
+     * "err: D3D9: Cannot create texture" log entry on the first CreateCubeTexture/CreateTexture. */
+    IDirect3D9 *d3d = nullptr;
+    if (d && SUCCEEDED(d->GetDirect3D(&d3d)) && d3d) {
+        int detected = 0;
+        if (SUCCEEDED(d3d->CheckDeviceFormat(0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, 0, D3DRTYPE_TEXTURE, D3DFMT_DXT1))) {
+            detected = 1;
+        } else if (allow_etc2_transcode() &&
+                   SUCCEEDED(d3d->CheckDeviceFormat(0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, 0, D3DRTYPE_TEXTURE, FF13_FMT_ETC2_RGB8A1))) {
+            detected = 2;
+        } else {
+            detected = 3;
+        }
+        d3d->Release();
+        if (detected != 0) {
+            g_bc_probe_mode.store(detected, std::memory_order_relaxed);
+            g_bc_probe_dev.store(d, std::memory_order_release);
+            return detected;
+        }
+    }
+    return 0;
 }
 
 static void bc_probe_remember(IDirect3DDevice9 *d, int mode) {
@@ -868,7 +891,10 @@ static std::atomic<int> g_game_paused{0};
 extern "C" void rt_d3d9_set_fps_cap(int fps_cap) {
     if (fps_cap < 0) fps_cap = 0;
     if (fps_cap > 240) fps_cap = 240;
-    g_fps_cap.store(fps_cap, std::memory_order_relaxed);
+    int prev = g_fps_cap.exchange(fps_cap, std::memory_order_relaxed);
+    if (prev != fps_cap) {
+        LOG("[d3d9] fps_cap = %d", fps_cap);
+    }
 }
 
 extern "C" void rt_d3d9_set_game_paused(int paused) {
@@ -965,6 +991,7 @@ static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uin
     static uint32_t s_slow_34 = 0, s_slow_51 = 0, s_slow_100 = 0;
 
     enforce_fps_cap();
+    rt_gfx_latch_frame();
     uint64_t n = g_present_count.fetch_add(1u, std::memory_order_relaxed) + 1u;
     uint32_t now_ms = d3d_now_ms();
     uint64_t now_us = d3d_now_us();
