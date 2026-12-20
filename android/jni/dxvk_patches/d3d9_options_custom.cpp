@@ -105,7 +105,9 @@ namespace dxvk {
 #ifdef __ANDROID__
     const char* envMaliSafe = std::getenv("FF13_MALI_SAFE_PRESET");
     const bool allowMaliSafe = !(envMaliSafe && envMaliSafe[0] == '0');
-    const bool isMaliGpu = g_dxvkIsProprietaryMali || (vendorId == 0x13B5);
+    /* Only apply the proprietary Mali G99-stable safe preset on ARM's proprietary Vulkan blob
+     * (g_dxvkIsProprietaryMali excludes Mesa PanVK, which shares vendorId 0x13B5). */
+    const bool isMaliGpu = g_dxvkIsProprietaryMali;
     if (isMaliGpu && allowMaliSafe) {
       this->strictPow                     = true;
       this->d3d9FloatEmulation            = true;

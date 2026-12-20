@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <mutex>
@@ -32,7 +33,7 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr size_t   kSectorSize     = 0x800u;           /* 2048-byte DVD sector alignment */
-constexpr size_t   kReadChunkBytes = 4u * 1024u * 1024u;
+constexpr size_t   kReadChunkBytes = 8u * 1024u * 1024u;
 constexpr size_t   kMaxCompressed  = 4u * 1024u * 1024u;
 constexpr size_t   kMaxInflated    = 16u * 1024u * 1024u;
 constexpr size_t   kMaxShaderBytes = 256u * 1024u;
@@ -329,15 +330,44 @@ static bool inflate_zlib(const uint8_t *in, size_t in_len,
 } // namespace win_inflate
 #endif
 
+struct FullShaderKey {
+    size_t   len;
+    uint64_t h1;
+    uint64_t h2;
+    bool operator==(const FullShaderKey &o) const {
+        return len == o.len && h1 == o.h1 && h2 == o.h2;
+    }
+};
+
+struct FullShaderKeyHash {
+    size_t operator()(const FullShaderKey &k) const {
+        return static_cast<size_t>(k.h1 ^ (k.h2 * 0x9E3779B97F4A7C15ULL) ^ k.len);
+    }
+};
+
+static inline FullShaderKey hash_full_shader_bytes(const uint8_t *buf, size_t len) {
+    /* Dual-seed 128-bit FNV-1a over the entire SM3.0 bytecode INCLUDING CTAB comments so
+     * shaders with identical instructions but distinct CTAB metadata (distinct DXVK SHA-1
+     * DxvkShaderKeys) are never dropped as duplicates. */
+    uint64_t h1 = 14695981039346656037ULL;
+    uint64_t h2 = 0xCBF29CE484222325ULL ^ 0x9E3779B97F4A7C15ULL;
+    for (size_t i = 0; i < len; ++i) {
+        uint64_t b = buf[i];
+        h1 ^= b; h1 *= 1099511628211ULL;
+        h2 ^= (b + (uint64_t)(i & 0xFFu)); h2 *= 1099511628211ULL;
+    }
+    return FullShaderKey{ len, h1, h2 };
+}
+
 struct ScanCtx {
-    std::mutex                   mtx;
-    std::unordered_set<uint64_t> seen_hashes;
-    FF13ShaderFoundFn            on_shader   = nullptr;
-    FF13ShaderProgressFn         on_progress = nullptr;
-    void                        *user        = nullptr;
-    volatile int                *cancel_flag = nullptr;
-    FF13ShaderScanStats          stats{};
-    std::atomic<int>             stopped{0};
+    std::mutex                                           mtx;
+    std::unordered_set<FullShaderKey, FullShaderKeyHash> seen_hashes;
+    FF13ShaderFoundFn                                    on_shader   = nullptr;
+    FF13ShaderProgressFn                                 on_progress = nullptr;
+    void                                                *user        = nullptr;
+    volatile int                                        *cancel_flag = nullptr;
+    FF13ShaderScanStats                                  stats{};
+    std::atomic<int>                                     stopped{0};
 
     bool cancelled() const {
         return stopped.load(std::memory_order_relaxed) != 0 || (cancel_flag && *cancel_flag != 0);
@@ -357,11 +387,12 @@ struct ScanCtx {
                 uint64_t hash = 0;
                 size_t sh_len = ff13_validate_d3d9_shader(buf + pos, len - pos, &stage, &ver, &hash);
                 if (sh_len > 0u) {
+                    FullShaderKey full_key = hash_full_shader_bytes(buf + pos, sh_len);
                     bool is_new = false;
                     {
                         std::lock_guard<std::mutex> lk(mtx);
                         stats.shaders_seen++;
-                        if (seen_hashes.insert(hash).second) {
+                        if (seen_hashes.insert(full_key).second) {
                             is_new = true;
                             if (stage == FF13_SHADER_STAGE_VS) stats.unique_vs++;
                             else                               stats.unique_ps++;
@@ -447,8 +478,9 @@ struct ScanCtx {
             bool jumped_file = false;
             while (off + 16u <= got && !cancelled()) {
                 if (io_buf[off] == 0x78u && io_buf[off + 1u] == 0xDAu) {
-                    /* Ensure enough lookahead for large compressed packs; reload window if near tail */
-                    if (got - off < 512u * 1024u && (file_off + (int64_t)got) < fsz) {
+                    /* Guarantee full kMaxCompressed (4 MiB) lookahead for large compressed packs
+                     * so multi-megabyte resource packs near the tail of io_buf never truncate. */
+                    if (got - off < kMaxCompressed && (file_off + (int64_t)got) < fsz) {
                         file_off += (int64_t)off;
                         jumped_file = true;
                         break;
@@ -619,6 +651,12 @@ extern "C" int ff13_scan_white_data_shaders(
         if (fs::is_regular_file(imgu)) {
             files.push_back({imgu, "white_imgu.win32.bin", false});
         }
+        /* white_scru.win32.bin holds ~3,783 SM3.0 shaders for enemies, battles, and events
+         * (~36.5% of runtime pipelines). Must be scanned alongside white_imgu for 100% coverage. */
+        fs::path scru = wd / "sys" / "white_scru.win32.bin";
+        if (fs::is_regular_file(scru)) {
+            files.push_back({scru, "white_scru.win32.bin", false});
+        }
     }
 
     if (flags & (FF13_SCAN_ZONES | FF13_SCAN_CH1_ONLY)) {
@@ -655,13 +693,15 @@ extern "C" int ff13_scan_white_data_shaders(
     ctx.user        = user;
     ctx.cancel_flag = cancel_flag;
     ctx.stats.files_total = (uint32_t)files.size();
-    ctx.seen_hashes.reserve(20480u);
+    ctx.seen_hashes.reserve(24576u);
 
     unsigned int nthreads = 1u;
     if ((flags & FF13_SCAN_MULTITHREAD) && files.size() >= 4u) {
         unsigned int hc = std::thread::hardware_concurrency();
         if (hc == 0u) hc = 4u;
-        nthreads = std::min<unsigned int>(4u, std::min<unsigned int>(hc, (unsigned int)files.size()));
+        const char *low_ram_env = std::getenv("FF13_PRECOMPILE_LOW_RAM");
+        const unsigned int max_scan = (low_ram_env && low_ram_env[0] == '1') ? 2u : 4u;
+        nthreads = std::min<unsigned int>(max_scan, std::min<unsigned int>(hc, (unsigned int)files.size()));
     }
 
     if (nthreads <= 1u) {

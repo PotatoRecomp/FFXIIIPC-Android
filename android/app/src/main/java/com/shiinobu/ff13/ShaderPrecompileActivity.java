@@ -1,6 +1,7 @@
 package com.shiinobu.ff13;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -10,6 +11,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
+import android.system.Os;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -99,6 +101,7 @@ public class ShaderPrecompileActivity extends Activity {
         settings = new AppSettings(this);
         settings.ensureWorkspaceDirs(this);
         settings.applyEnvToProcess(this);
+        configurePrecompileMemoryGuard();
         GpuDrivers.applyToGame(this, settings);
 
         gameDir = getIntent().getStringExtra(EXTRA_GAME_DIR);
@@ -124,6 +127,29 @@ public class ShaderPrecompileActivity extends Activity {
         finished = true;
         ui.removeCallbacksAndMessages(null);
         super.onDestroy();
+    }
+
+    private void configurePrecompileMemoryGuard() {
+        boolean lowRam = false;
+        long totalMb = 0L;
+        try {
+            ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+            if (am != null) {
+                ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+                am.getMemoryInfo(mi);
+                totalMb = mi.totalMem / (1024L * 1024L);
+                if (am.isLowRamDevice() || (mi.totalMem > 0L && mi.totalMem <= 4608L * 1024L * 1024L)) {
+                    lowRam = true;
+                }
+            }
+        } catch (Throwable ignored) {}
+        try {
+            Os.setenv("FF13_PRECOMPILE_LOW_RAM", lowRam ? "1" : "0", true);
+        } catch (Throwable ignored) {}
+        if (lowRam) {
+            FF13Log.logEvent(this, settings, "PRECOMPILE",
+                "Low-RAM guard active (totalMem=" + totalMb + " MB): capping compiler threads to 2");
+        }
     }
 
     private void buildUi() {

@@ -340,6 +340,27 @@ AsyncPipelineCompiler& asyncCompiler() {
     // on driver failure to prevent infinite retry loops during gameplay.
     VkPipeline newPipelineHandle = this->createPipeline(state, renderPass);
 
+    // During standalone :precompile (FF13_PRECOMPILE_MODE=1), the process never draws —
+    // its sole purpose is warming VkPipelineCache (vk_pipeline_cache_<driver>.bin).
+    // Destroy the transient VkPipeline immediately after compilation so Hybrid pre-warming
+    // of 6,700+ pipelines does not hold hundreds of MB of live driver pipeline objects in RAM
+    // (critical on 3-4 GB Android Go / Mali devices). Per Vulkan 10.6, destroying a VkPipeline
+    // never removes its compiled entry from VkPipelineCache.
+    static const bool s_inPrecompile = []() {
+      const char* e = std::getenv("FF13_PRECOMPILE_MODE");
+      return (e != nullptr && e[0] == '1');
+    }();
+    if (s_inPrecompile) {
+      if (newPipelineHandle != VK_NULL_HANDLE)
+        this->destroyPipeline(newPipelineHandle);
+      std::lock_guard<sync::Spinlock> lock(m_mutex);
+      if (!this->findInstance(state, renderPass)) {
+        m_pipeMgr->m_numGraphicsPipelines += 1;
+        m_pipelines.emplace_back(state, renderPass, VK_NULL_HANDLE);
+      }
+      return;
+    }
+
     bool duplicate = false;
     {
       std::lock_guard<sync::Spinlock> lock(m_mutex);

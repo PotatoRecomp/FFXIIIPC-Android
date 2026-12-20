@@ -568,18 +568,40 @@ int ff13_dxvk_precompile_white_data(
       : "Scanning all White_Data/ shaders for Hybrid Cache...");
     std::mutex collectMtx;
     std::vector<RawShaderItem> items;
-    items.reserve(16384u);
+    items.reserve(useGpl ? 22528u : 1536u);
+    std::atomic<uint32_t> scanSkippedUnused{0};
 
     struct ScanBridge {
       std::mutex                *mtx;
       std::vector<RawShaderItem>*items;
       FF13PrecompileProgressFn   cb;
       void                      *user;
-    } bridge{ &collectMtx, &items, progress_cb, user };
+      bool                       hybridFilter;
+      std::atomic<uint32_t>     *skippedUnused;
+    } bridge{ &collectMtx, &items, progress_cb, user, !useGpl, &scanSkippedUnused };
 
     auto onFound = [](FF13ShaderStage stage, uint32_t, const uint32_t *bc,
                       size_t sz, uint64_t hash, const char *, void *u) -> int {
       auto *b = static_cast<ScanBridge*>(u);
+      // On the Hybrid (non-GPL) path, filter shaders against DxvkStateCache's needed-shader
+      // set immediately while streaming so we retain only ~900 needed shaders (~3 MB) instead
+      // of buffering all ~21,500 shaders (~75 MB) in RAM on 3-4 GB Android Go phones.
+      if (b->hybridFilter) {
+        const bool isVs = (stage == FF13_SHADER_STAGE_VS);
+        const uint32_t vkStage = isVs
+          ? uint32_t(VK_SHADER_STAGE_VERTEX_BIT) : uint32_t(VK_SHADER_STAGE_FRAGMENT_BIT);
+        dxvk::Sha1Hash sha1 = dxvk::Sha1Hash::compute(
+          reinterpret_cast<const uint8_t*>(bc), sz);
+        const int needMain = ff13_dxvk_state_cache_needs_shader(
+          vkStage, sha1.dword(0), sha1.dword(1), sha1.dword(2), sha1.dword(3), sha1.dword(4));
+        const int needTcs = isVs ? ff13_dxvk_state_cache_needs_shader(
+          uint32_t(VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT),
+          sha1.dword(0), sha1.dword(1), sha1.dword(2), sha1.dword(3), sha1.dword(4)) : 0;
+        if (!needMain && !needTcs) {
+          b->skippedUnused->fetch_add(1, std::memory_order_relaxed);
+          return 0;
+        }
+      }
       RawShaderItem it{};
       it.stage    = stage;
       it.codeHash = hash;
@@ -621,7 +643,9 @@ int ff13_dxvk_precompile_white_data(
       std::atomic<uint32_t> skippedUnused{0};
       unsigned int hc = std::thread::hardware_concurrency();
       if (hc == 0u) hc = 4u;
-      unsigned int regWorkers = std::max(2u, std::min(4u, hc > 2u ? hc - 2u : 2u));
+      const char *lowRamEnv = std::getenv("FF13_PRECOMPILE_LOW_RAM");
+      const unsigned int maxReg = (lowRamEnv && lowRamEnv[0] == '1') ? 2u : 4u;
+      unsigned int regWorkers = std::max(2u, std::min(maxReg, hc > 2u ? hc - 2u : 2u));
 
       auto regFn = [&]() {
         while (!cancel_flag || !(*cancel_flag)) {
@@ -678,8 +702,10 @@ int ff13_dxvk_precompile_white_data(
       ff13_dxvk_state_cache_clear_needed_shaders();
 #ifdef __ANDROID__
       __android_log_print(ANDROID_LOG_INFO, "FF13Precompile",
-        "Hybrid shader filter: registered VS=%u PS=%u, skipped unused=%u",
-        regVs.load(), regPs.load(), skippedUnused.load());
+        "Hybrid shader filter: registered VS=%u PS=%u, skipped unused=%u (stream=%u reg=%u)",
+        regVs.load(), regPs.load(),
+        scanSkippedUnused.load() + skippedUnused.load(),
+        scanSkippedUnused.load(), skippedUnused.load());
 #endif
 
       // Wait for DxvkStateCache multi-core workers to compile all matched seed pipelines
@@ -767,7 +793,9 @@ int ff13_dxvk_precompile_white_data(
 
     unsigned int hc = std::thread::hardware_concurrency();
     if (hc == 0u) hc = 4u;
-    unsigned int workers = std::max(2u, std::min(6u, hc > 2u ? hc - 2u : 2u));
+    const char *lowRamEnv = std::getenv("FF13_PRECOMPILE_LOW_RAM");
+    const unsigned int maxGplWorkers = (lowRamEnv && lowRamEnv[0] == '1') ? 2u : 6u;
+    unsigned int workers = std::max(2u, std::min(maxGplWorkers, hc > 2u ? hc - 2u : 2u));
 
     auto workerFn = [&]() {
 #ifdef __ANDROID__

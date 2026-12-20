@@ -364,13 +364,16 @@ namespace dxvk {
       numWorkers = 0u;
       Logger::info("DXVK: Hybrid VkPipelineCache prewarmed — skipping eager state-cache queue (0 workers, writer active)");
     } else {
-      // Cap Hybrid :precompile workers to 4 (instead of 6) so Mali drivers don't allocate
-      // 6 simultaneous compiler arenas (>1.3 GB RSS) on 4 GB / Android Go devices.
+      // Cap Hybrid :precompile workers to 2 on low-RAM/Android Go devices (<= 4.5 GB)
+      // and 4 on normal devices so Mali drivers never spike compiler heap arenas into LMK.
+      const char *lowRamEnv = std::getenv("FF13_PRECOMPILE_LOW_RAM");
+      const bool lowRam = (lowRamEnv && lowRamEnv[0] == '1');
       const uint32_t maxMobileWorkers = inPrecompile
-        ? 4u
+        ? (lowRam ? 2u : 4u)
         : (detect_cpu_split(nullptr) ? 3u : 2u);
       if (numWorkers > maxMobileWorkers) numWorkers = maxMobileWorkers;
-      Logger::info(str::format("DXVK: Using ", numWorkers, " compiler threads"));
+      Logger::info(str::format("DXVK: Using ", numWorkers, " compiler threads",
+        lowRam ? " (low-RAM mode)" : ""));
     }
 #else
     if (numWorkers > 32) numWorkers = 32;
@@ -461,9 +464,11 @@ namespace dxvk {
     if (key.eq(g_nullShaderKey))
       return;
     
-    // Add the shader so we can look it up by its key
+    // Add the shader so we can look it up by its key; ignore duplicate registrations
+    // so multi-threaded precompile/runtime calls never re-queue pipelines for the same shader.
     std::unique_lock<dxvk::mutex> entryLock(m_entryLock);
-    m_shaderMap.insert({ key, shader });
+    if (!m_shaderMap.insert({ key, shader }).second)
+      return;
 
     // Deferred lock, don't stall workers unless we have to
     std::unique_lock<dxvk::mutex> workerLock;
@@ -480,12 +485,19 @@ namespace dxvk {
        || !getShaderByKey(p->second.fs,  item.gp.fs)
        || !getShaderByKey(p->second.cs,  item.cp.cs))
         continue;
+
+      uint32_t entryCount = 0u;
+      auto entries = m_entryMap.equal_range(p->second);
+      for (auto e = entries.first; e != entries.second; ++e)
+        entryCount += 1u;
+      if (entryCount == 0u)
+        continue;
       
       if (!workerLock)
         workerLock = std::unique_lock<dxvk::mutex>(m_workerLock);
       
       m_workerQueue.push(item);
-      g_ff13_sc_pending.fetch_add(1u, std::memory_order_release);
+      g_ff13_sc_pending.fetch_add(entryCount, std::memory_order_release);
     }
 
     if (workerLock)
@@ -555,23 +567,39 @@ namespace dxvk {
     key.fs  = getShaderKey(item.gp.fs);
     key.cs  = getShaderKey(item.cp.cs);
 
+    auto markEntryDone = []() {
+      uint32_t doneCount = g_ff13_sc_compiled.fetch_add(1u, std::memory_order_relaxed) + 1u;
+      uint32_t prev = g_ff13_sc_pending.load(std::memory_order_relaxed);
+      while (prev > 0 && !g_ff13_sc_pending.compare_exchange_weak(
+               prev, prev - 1u, std::memory_order_release, std::memory_order_relaxed)) {}
+      if ((prev == 1u && doneCount >= 8u) || (doneCount % 256u == 0u)) {
+        ff13_dxvk_flush_pipeline_cache();
+      }
+    };
+
     if (item.cp.cs == nullptr) {
       auto pipeline = m_pipeManager->createGraphicsPipeline(item.gp);
       auto entries = m_entryMap.equal_range(key);
 
       for (auto e = entries.first; e != entries.second; e++) {
+        if (m_stopThreads.load(std::memory_order_relaxed))
+          break;
         const auto& entry = m_entries[e->second];
 
         auto rp = m_passManager->getRenderPass(entry.format);
         pipeline->compilePipeline(entry.gpState, rp);
+        markEntryDone();
       }
     } else {
       auto pipeline = m_pipeManager->createComputePipeline(item.cp);
       auto entries = m_entryMap.equal_range(key);
 
       for (auto e = entries.first; e != entries.second; e++) {
+        if (m_stopThreads.load(std::memory_order_relaxed))
+          break;
         const auto& entry = m_entries[e->second];
         pipeline->compilePipeline(entry.cpState);
+        markEntryDone();
       }
     }
   }
@@ -660,14 +688,20 @@ namespace dxvk {
         size_t entryId = m_entries.size();
         m_entries.push_back(entry);
 
+        /* Map each unique (VS, FS, ...) shader combination into m_pipelineMap ONLY ONCE.
+         * Previously mapping every entry inserted c copies of the same shader pair into
+         * m_pipelineMap, causing O(c^2) duplicate WorkerItems (>1,000,000 redundant lookups). */
+        const bool isNewShaderCombo = (m_entryMap.find(entry.shaders) == m_entryMap.end());
         mapPipelineToEntry(entry.shaders, entryId);
 
-        mapShaderToPipeline(entry.shaders.vs,  entry.shaders);
-        mapShaderToPipeline(entry.shaders.tcs, entry.shaders);
-        mapShaderToPipeline(entry.shaders.tes, entry.shaders);
-        mapShaderToPipeline(entry.shaders.gs,  entry.shaders);
-        mapShaderToPipeline(entry.shaders.fs,  entry.shaders);
-        mapShaderToPipeline(entry.shaders.cs,  entry.shaders);
+        if (isNewShaderCombo) {
+          mapShaderToPipeline(entry.shaders.vs,  entry.shaders);
+          mapShaderToPipeline(entry.shaders.tcs, entry.shaders);
+          mapShaderToPipeline(entry.shaders.tes, entry.shaders);
+          mapShaderToPipeline(entry.shaders.gs,  entry.shaders);
+          mapShaderToPipeline(entry.shaders.fs,  entry.shaders);
+          mapShaderToPipeline(entry.shaders.cs,  entry.shaders);
+        }
 
         recordKey(entry.shaders.vs);
         recordKey(entry.shaders.tcs);
@@ -1183,13 +1217,6 @@ namespace dxvk {
       }
 
       compilePipelines(item);
-      uint32_t doneCount = g_ff13_sc_compiled.fetch_add(1u, std::memory_order_relaxed) + 1u;
-      uint32_t prev = g_ff13_sc_pending.load(std::memory_order_relaxed);
-      while (prev > 0 && !g_ff13_sc_pending.compare_exchange_weak(
-               prev, prev - 1u, std::memory_order_release, std::memory_order_relaxed)) {}
-      if ((prev == 1u && doneCount >= 8u) || (doneCount % 256u == 0u)) {
-        ff13_dxvk_flush_pipeline_cache();
-      }
     }
   }
 

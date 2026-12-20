@@ -102,8 +102,14 @@ void save_cache_locked(bool force) {
     return;
   // Anti-shrink guard: never let FF13's temporary 1x1 D3D9 probe device (empty cache)
   // overwrite a valid warm cache already saved on disk for the same driver UUID.
-  if (g_pc_loaded_ok && g_pc_saved_size >= 64u && sz < g_pc_saved_size)
-    return;
+  // During explicit :precompile (FF13_PRECOMPILE_MODE=1) with force=true, allow saving a
+  // newly compiled cache even if smaller (e.g. compact FP16 shaders or changed config).
+  const char *preMode = std::getenv("FF13_PRECOMPILE_MODE");
+  const bool inPrecompile = (preMode && preMode[0] == '1');
+  if (g_pc_loaded_ok && g_pc_saved_size >= 64u && sz < g_pc_saved_size) {
+    if (!(inPrecompile && force && sz >= 4096u))
+      return;
+  }
   if (!force && g_pc_saved_size > 0 && sz <= g_pc_saved_size + 4096u)
     return;
 
