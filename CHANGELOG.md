@@ -6,7 +6,61 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 
 ---
 
-## [Unreleased] — Beta 5–10 (XRC Overrides, Mali/PanVK Hardening, Vulkan 1.1 LSFG, 1:1 Swapchain Scaling, `VS texldl` SPIR-V Fix, 5,913-Entry Seed Cache & Low-RAM Hybrid Pre-Compile)
+## [Unreleased] — Beta 12 (LSFG `error -2` Pyramid Clamp & Slab Suballocator Hardening + FP16 Pixel Shaders v2 Visual Fix)
+
+> **Scope note:** Covers all changes from the **LSFG hardening pass** through the **FP16 v2 visual fix** packaged into **Beta 12 (`versionCode 12`, `ff13-beta12-android-arm64.apk`)**, verified live on Redmi Note 10 Pro (`2209116AG`, Adreno 618, System Stock Vulkan 1.1).
+
+### Fixed
+- **LSFG `VK_ERROR_OUT_OF_DEVICE_MEMORY (-2)` at `432p`/`480p` + `Flow Scale 25%`, Slab Suballocator & 6 Core `lsfgvk` Bugs ([ff13_lsfg.cpp](android/jni/ff13_lsfg.cpp), [image.cpp](android/jni/third_party/lsfgvk/framegen/src/core/image.cpp), [image.hpp](android/jni/third_party/lsfgvk/framegen/include/core/image.hpp), [buffer.hpp](android/jni/third_party/lsfgvk/framegen/include/core/buffer.hpp), [descriptorpool.cpp](android/jni/third_party/lsfgvk/framegen/src/core/descriptorpool.cpp), [lsfgvk/framegen/src/core/*.cpp](android/jni/third_party/lsfgvk/framegen/src/core/), [v3.1_src](android/jni/third_party/lsfgvk/framegen/v3.1_src/), [v3.1p_src](android/jni/third_party/lsfgvk/framegen/v3.1p_src/)):**
+  - Clamped all LSFG optical-flow pyramid image extents to `>= 1×1` (`(extent.width >> i) ? ... : 1u`) across `image.cpp` and `v3.1`/`v3.1p` `{beta,mipmaps}.cpp`, fixing the root cause of `naaaa_7`'s Beta 10 `error -2` crash where `432p`/`480p` at `25%` flow scale produced `27 >> 5 == 0` / `30 >> 5 == 0` -> zero-sized `vkAllocateMemory(0)`.
+  - Added `findSafeImageMemoryType()` to skip `VK_MEMORY_PROPERTY_PROTECTED_BIT` and `VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT` memory types (with safe fallback) and implemented a `weak_ptr`-tracked `ImageMemorySlab` suballocator (`16 MiB` -> `8 MiB` -> dedicated fallback, `>= 4096 B` alignment) that collapses `150–250` per-image `vkAllocateMemory` kernel BOs down to `1–2` slabs.
+  - Fixed Vulkan destruction ordering in `image.hpp` and `buffer.hpp` (`memory` before `image`/`buffer` before `view` for strict LIFO `vkDestroyImageView -> vkDestroyImage -> vkFreeMemory`), right-sized `DescriptorPool` (`16,384 -> 512` sets, `4,096×4 -> 1,024×4` descriptors), made `v3.1`/`v3.1p` `initialize()`/`finalize()` exception-safe with full rollback (preventing permanent LSFG wedge after a failed init), and fixed missing `delete ptr;` host heap leaks across all 13 `framegen/src/core/*.cpp` `shared_ptr` deleters.
+  - Updated `ff13_lsfg.cpp` to distinguish OOM (`error -2`) from SPIR-V 1.6 incompatibility, auto-fallback `LSFG 3.1 -> 3.1P` on OOM without falsely downgrading SPIR-V version, and log full `(lsfg=WxH mult flow)` context in `Logs/lsfg.log`.
+- **FP16 Pixel Shaders v2 Visual Oversaturation Fix ([dxso_compiler_mali.cpp](android/jni/dxvk_patches/dxso_compiler_mali.cpp), [AppSettings.java](android/app/src/main/java/com/shiinobu/ff13/AppSettings.java)):**
+  - Live Redmi 3D verification of Beta 11's initial `FF13_DXVK_FP16=1` pass exposed oversaturated neon-red hair and neon-green metallic glints on Lightning caused by relaxing transcendental EFU ops and float comparisons to FP16.
+  - Preserved `OpExtInst` transcendentals (`Pow`, `Exp2`, `Log2`, `Sqrt`, `InverseSqrt`, `Sin`, `Cos`, `Normalize`, `Cross`, `Reflect`), all non-safe `OpExtInst` operands, and float comparison operands (`OpFOrd*`/`OpFUnord*`) at highp FP32, and bumped `shaderConfigSignature()`'s FP16 suffix from `:fp16=1` to `:fp16=2` so existing FP16 caches re-compile once without invalidating FP32 caches.
+
+### Verified (Isolated Checks & Live Redmi `2209116AG` Beta 12)
+- **Isolated checks:** 30/30 LSFG pyramid extents (`240p..720p × 25%..100%` all `>= 1×1`), slab suballocator (`150 -> 1` slab, `250 -> 2` slabs), and `findSafeImageMemoryType()` (`exit code 0`).
+- **Build:** `tools/build/build_android.ps1 -LiftedOpt -O2 -ThinLto -PgoProfile ".../ff13_android.profdata" -LiftedJobs 3 -Beta -BetaNumber 12` (`exit code 0`, `ff13-beta12-android-arm64.apk`, `versionCode 12`, v3-signed).
+- **Live on Redmi `2209116AG` (Adreno 618, System Stock Vulkan `1.1`, `1024×576`, `Save Data 01` Hanging Edge 3D):**
+  - **LSFG `2x` · `432p` (`768×432`) · `Flow Scale 25%`:** `LSFG 3.1P` initialized cleanly in `1.56 s` with **`0` `error -2`**, output **`70.4 fps` avg (`LSFG 75` HUD, `lsfg_gpu=20.16 ms`)**, clean interpolated frames, and only **`+23.7 MB` Graphics RAM overhead** (`189.6 MB -> 213.3 MB`).
+  - **FP16 Pixel Shaders v2 (`FF13_DXVK_FP16=1`, `Full-v5[027a4144]`):** `6,709/6,709` pipelines compiled in `130 s` (`0` shader/SPIR-V errors); live 3D Hanging Edge ran at **`37.0–39.6 FPS`** with natural pink Lightning hair and dark metallic gunblade hilt (100% visually identical to FP32).
+
+---
+
+## [Beta 11] — 2026-12-20 (Draw Distance v2, Experimental FP16 Pixel Shaders & 100.00% Shader Pipeline Coverage + Low-RAM `:precompile`)
+
+> **Scope note:** Consolidates **Draw Distance v2**, the initial **Experimental FP16 Pixel Shaders** opt-in toggle, **100.00% SM3.0 shader scanner & `6,709`-entry seed coverage**, **OOM-proof Hybrid `:precompile`**, and the **Mesa PanVK** auto-preset fix.
+
+### Added
+- **Draw Distance v2 Live Prop/Object Culling ([crt_overrides.c](runtime/loader/crt_overrides.c), [rt.h](runtime/loader/rt.h), [platform_sdl.c](runtime/platform/platform_sdl.c), [FF13Activity.java](android/app/src/main/java/com/shiinobu/ff13/FF13Activity.java), [AppSettings.java](android/app/src/main/java/com/shiinobu/ff13/AppSettings.java), [LauncherActivity.java](android/app/src/main/java/com/shiinobu/ff13/LauncherActivity.java), [SettingsDialog.java](android/app/src/main/java/com/shiinobu/ff13/SettingsDialog.java)):**
+  - Implemented `near_dist_sq` safe prop/object culling with 5 live presets (`Full / High / Med / Low / ULow`, no restart required) while preserving floor, walls, skybox, and characters.
+- **Experimental FP16 Pixel Shaders Toggle ([dxso_compiler_mali.cpp](android/jni/dxvk_patches/dxso_compiler_mali.cpp), [AppSettings.java](android/app/src/main/java/com/shiinobu/ff13/AppSettings.java), [FF13Activity.java](android/app/src/main/java/com/shiinobu/ff13/FF13Activity.java), [LauncherActivity.java](android/app/src/main/java/com/shiinobu/ff13/LauncherActivity.java), [SettingsDialog.java](android/app/src/main/java/com/shiinobu/ff13/SettingsDialog.java)):**
+  - Added opt-in `FF13_DXVK_FP16=1` SPIR-V `DecorationRelaxedPrecision` pass with backward highp tainting for UV/dref/depth/FragCoord/`OpFDiv`/`OpPhi`/`OpBitcast`/`OpIsNan`/`OpIsInf` (superseded by Beta 12's FP16 v2 transcendental/comparison fix).
+- **Expanded `6,709`-Pipeline Seed Cache & `Full-v5` Marker ([ff13_seed.dxvk-cache](android/app/src/main/assets/ff13_seed.dxvk-cache), [AppSettings.java](android/app/src/main/java/com/shiinobu/ff13/AppSettings.java)):**
+  - Losslessly merged Rara's Beta 10 state cache (`+796` unique pipelines, `+5 VS`, `+103 PS`) into `assets/ff13_seed.dxvk-cache` -> **`6,709` unique valid DXVK v10 entries (`1,734,523 B`, `0` duplicates, `0` SHA-1 errors)** and bumped `precompileMarkerPrefix()` to `Full-v5[`.
+
+### Fixed
+- **100.00% SM3.0 Shader Coverage in Built-In Scanner ([ff13_shader_scanner.cpp](runtime/graphics/ff13_shader_scanner.cpp)):**
+  - Added `sys/white_scru.win32.bin` (`730 MB`, `3,783` battle/enemy/event SM3.0 shaders previously skipped) under `FF13_SCAN_SYS`.
+  - Replaced comment-stripped 64-bit hash dedup with 128-bit full-bytecode `FullShaderKey` (preserving distinct DXVK SHA-1 keys that differ only in `CTAB` comments).
+  - Increased zlib read window from `4 MiB` (reload `< 512 KiB`) to `8 MiB` (reload `< 4 MiB`), eliminating truncation of `3,453` compressed packs (including `95` real gameplay pixel shaders) and lifting seed coverage from `63.5%` to **`100.00%` (`47/47 VS`, `858/858 PS`, `6,709/6,709` pipelines)**.
+- **Low-RAM `:precompile` OOM Elimination & `O(c²)` Dedup ([dxvk_state_cache_custom.cpp](android/jni/dxvk_patches/dxvk_state_cache_custom.cpp), [dxvk_graphics_async.cpp](android/jni/dxvk_patches/dxvk_graphics_async.cpp), [dxvk_precompile.cpp](android/jni/dxvk_patches/dxvk_precompile.cpp), [dxvk_pipecache_custom.cpp](android/jni/dxvk_patches/dxvk_pipecache_custom.cpp), [ShaderPrecompileActivity.java](android/app/src/main/java/com/shiinobu/ff13/ShaderPrecompileActivity.java)):**
+  - Deduplicated `m_pipelineMap` in `readCacheFile()` (`6,709 -> 891` shader combos, eliminating `1,034,061` redundant `compilePipeline` calls), added duplicate-registration guard in `registerShader()`, switched progress counters to actual pipeline entries (`0 -> 6,709`) with periodic `VkPipelineCache` flush every `256` entries, immediately destroyed transient driver `VkPipeline` handles during `FF13_PRECOMPILE_MODE=1` (keeping lightweight tombstones while retaining compiled binaries in `VkPipelineCache`), streamed the Hybrid `onFound` shader filter (`~75 MB -> ~3 MB`), bypassed the anti-shrink guard during `:precompile` (`sz >= 4096`), and added `FF13_PRECOMPILE_LOW_RAM=1` (2 scanner/compiler threads on `ActivityManager.isLowRamDevice()` or `<= 4,608 MB` RAM).
+- **Mesa PanVK Forced Into Proprietary Mali Safe Preset ([d3d9_options_custom.cpp](android/jni/dxvk_patches/d3d9_options_custom.cpp)):**
+  - Removed `|| (vendorId == 0x13B5)` from `isMaliGpu` so open-source Mesa **PanVK** (`Mali-G615 MC2`) is no longer forced into the slow proprietary ARM Mali safe preset (`floatEmulation=1, strictPow=1, lenientClear=0, invariantPosition=1, forceSamplerTypeSpecConstants=1`).
+
+### Verified (Isolated Checks & Live Redmi `2209116AG`)
+- **Isolated checks:** C++ `ff13_shader_scanner.cpp` vs all 56 `white_data` archives + `ff13_seed.dxvk-cache`: `files=56, packs=21,716, seen=72,651, uniq_vs=183, uniq_ps=21,314`, **`VS=47/47, PS=858/858, entries=6,709/6,709 (100.00%)`** (`exit code 0`); Windows x64 host build (`exit code 0`).
+- **Live on Redmi `2209116AG` (Adreno 618, System Stock Vulkan `1.1`, `1024×576`):**
+  - Lossless seed auto-merge: `1,541,640 B -> 1,734,523 B` (`6,709` valid entries).
+  - Hybrid `Full-v5[b6f9af70]` `:precompile`: `registered VS=47 PS=858, skipped unused=20,592`, **`6,709/6,709` pipelines compiled in `108 s`** (`vk_pipeline_cache_7152dad1.bin` `44.3 MB`), scan peak `229.5 MB PSS` and **compile-phase peak only `167.6 MB PSS` (`214.1 MB RSS`)** (vs Beta 10 `289.3 MB PSS` for `3,567` pipelines).
+  - Live `Save Data 01` Hanging Edge 3D: **`37.8–39.4 FPS`** (`Full` draw distance, `665 MB` PSS, `37°C`) -> **`38.5–41.7 FPS`** (`ULow` live toggle `dd=4`, zero missing floor/skybox/characters).
+
+---
+
+## [Beta 5–10] — 2026-12-20 (XRC Overrides, Mali/PanVK Hardening, Vulkan 1.1 LSFG, 1:1 Swapchain Scaling, `VS texldl` SPIR-V Fix, 5,913-Entry Seed Cache & Low-RAM Hybrid Pre-Compile)
 
 > **Scope note:** Consolidates field fixes and optimizations across **Beta 5 through Beta 10 (`versionCode 10`, `ff13-beta10-android-arm64.apk`)** driven by real-device ARM Mali (`Mali-G57 MP1` UNISOC T606 / `Mali-G57 MC2` Helio G99, Android 13–16) and Adreno 618 tester logs.
 
