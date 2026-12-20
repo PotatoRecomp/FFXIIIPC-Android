@@ -342,7 +342,7 @@ public final class SettingsPanel {
             + "\u2022 Default: Original PC visuals.\n"
             + "\u2022 Balanced: Half-Rate Shadows + Bloom ON; disables heavy DOF/Blur/VolLight.\n"
             + "\u2022 Performance: Half-Rate Shadows, PostFX children OFF, Reduced Lighting, Mip +1.\n"
-            + "\u2022 Ultra Raw: Maximum raw FPS (Shadows/PostFX/Particles/Fog OFF, Ultra Low Draw Distance).");
+            + "\u2022 Ultra Raw: Maximum raw FPS (Shadows/PostFX/Particles/Fog OFF, Simple Lighting, Ultra Low Draw Distance). Note: dark caves/ruins (e.g. Lake Bresha) may appear pitch black without dynamic lighting — switch to Performance/Balanced there.");
         LinearLayout.LayoutParams piLp = new LinearLayout.LayoutParams(dp(act, 24), dp(act, 24));
         piLp.leftMargin = dp(act, 6);
         presetHeader.addView(buildInfoIconBtn(act, presetInfo), piLp);
@@ -463,7 +463,7 @@ public final class SettingsPanel {
             });
 
         sectionLabel(act, card, "Dynamic Lighting",
-            "No Point disables extra point lights; Simple keeps only base directional lighting for max speed.",
+            "No Point disables extra point lights; Simple keeps only base directional lighting for max speed (dark caves/ruins like Lake Bresha may look pitch black — use Full or No Point there).",
             inGame, false, false);
         addChipRow(act, card, new String[] { "Full", "No Point", "Simple" }, s.gfxLightingMode(), idx -> {
             s.setGfxLightingMode(idx); notifyLive(cb); refresh.run();

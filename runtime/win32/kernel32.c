@@ -967,6 +967,7 @@ SHIM(GetSystemInfo) {
 
 /* ---- Big-core / LITTLE-core CPU affinity for Android big.LITTLE SoCs ---- */
 #ifdef __ANDROID__
+#include "android_cpu_topology.h"
 static cpu_set_t g_big_cpus;
 static cpu_set_t g_little_cpus;
 static cpu_set_t g_all_cpus;
@@ -974,40 +975,27 @@ static int g_affinity_ready = 0;
 
 void rt_affinity_init(void) {
     if (g_affinity_ready) return;
-    long khz[32] = {0};
-    long max_khz = -1;
     int ncpu = (int)sysconf(_SC_NPROCESSORS_CONF);
     if (ncpu <= 0) ncpu = 1;
-    if (ncpu > 32) ncpu = 32;
+    if (ncpu > FF13_TOPO_MAX_CPUS) ncpu = FF13_TOPO_MAX_CPUS;
+
     CPU_ZERO(&g_all_cpus);
-    CPU_ZERO(&g_big_cpus);
-    CPU_ZERO(&g_little_cpus);
-    for (int i = 0; i < ncpu; ++i) {
-        CPU_SET(i, &g_all_cpus);
-        char path[128];
-        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", i);
-        FILE *f = fopen(path, "r");
-        if (f) {
-            if (fscanf(f, "%ld", &khz[i]) == 1 && khz[i] > max_khz) max_khz = khz[i];
-            fclose(f);
-        }
-    }
-    int nbig = 0, nlittle = 0;
-    if (max_khz > 0) {
-        for (int i = 0; i < ncpu; ++i) {
-            if (khz[i] >= max_khz) { CPU_SET(i, &g_big_cpus); nbig++; }
-            else { CPU_SET(i, &g_little_cpus); nlittle++; }
-        }
-    }
-    if (nbig == 0 || nbig >= ncpu || nlittle == 0) {
+    for (int i = 0; i < ncpu; ++i) CPU_SET(i, &g_all_cpus);
+
+    FF13CpuTopologyResult topo;
+    ff13_detect_android_cpu_topology(&topo);
+    if (!topo.has_split) {
         g_big_cpus = g_all_cpus;
         g_little_cpus = g_all_cpus;
         g_affinity_ready = 1;
-        LOG("[affinity] all %d CPUs uniform (no big-core split)", ncpu);
+        LOG("[affinity] all %d CPUs uniform (no big-core split, max_cap=%ld max_khz=%ld)",
+            ncpu, topo.max_cap, topo.max_khz);
     } else {
+        ff13_mask_to_cpuset(topo.big_mask, ncpu, &g_big_cpus);
+        ff13_mask_to_cpuset(topo.little_mask, ncpu, &g_little_cpus);
         g_affinity_ready = 2;
-        LOG("[affinity] detected %d big cores @ %ld kHz + %d LITTLE cores out of %d total CPUs",
-            nbig, max_khz, nlittle, ncpu);
+        LOG("[affinity] detected %d big cores + %d LITTLE cores out of %d total CPUs (method=%s max_cap=%ld max_khz=%ld)",
+            topo.nbig, topo.nlittle, ncpu, topo.method, topo.max_cap, topo.max_khz);
     }
 }
 

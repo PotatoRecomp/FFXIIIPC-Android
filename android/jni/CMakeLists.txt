@@ -128,6 +128,7 @@ target_include_directories(dxvk_d3d9 PRIVATE
     "${FF13_REFS_SKYRIM}/android/app/jni/dxvk/src/vulkan"
     "${FF13_ROOT}/android/jni"
     "${FF13_ROOT}/runtime/graphics"
+    "${FF13_ROOT}/runtime/platform"
 )
 target_compile_options(dxvk_d3d9 PRIVATE -march=armv8.2-a)
 target_link_libraries(dxvk_d3d9 PRIVATE ff13_gpu_lsfg z log android)
@@ -205,6 +206,7 @@ target_include_directories(main PRIVATE
     "${FF13_ROOT}/runtime/loader"
     "${FF13_ROOT}/runtime/cheats"
     "${FF13_ROOT}/runtime/graphics"
+    "${FF13_ROOT}/runtime/platform"
     "${FF13_LIFTED_DIR}"
     "${FF13_REFS_SKYRIM}/android/app/jni/sdlinc"
     "${FF13_REFS_SKYRIM}/android/app/jni/dxvk/include/native/directx"

@@ -20,6 +20,7 @@
 #include <sched.h>
 #include <sys/resource.h>
 #include <unistd.h>
+#include "android_cpu_topology.h"
 #endif
 
 #include "../util/util_time.h"
@@ -134,34 +135,27 @@ private:
   void workerLoop() {
 #ifdef __ANDROID__
     // Pin async VFX compiler workers to LITTLE cores + nice +8 so mid-combat compiles
-    // never preempt T1 on big cores.
+    // never preempt T1 on big cores (uses 3-tier cpu_capacity/max_freq/cpu_part detection).
     setpriority(PRIO_PROCESS, 0, 8);
     {
-      long khz[32] = {0};
-      long max_khz = -1;
-      int ncpu = (int)sysconf(_SC_NPROCESSORS_CONF);
-      if (ncpu < 1) ncpu = 1;
-      if (ncpu > 32) ncpu = 32;
-      cpu_set_t little;
-      CPU_ZERO(&little);
-      for (int i = 0; i < ncpu; ++i) {
-        char path[128];
-        std::snprintf(path, sizeof(path),
-                      "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", i);
-        FILE *f = std::fopen(path, "r");
-        if (f) {
-          if (std::fscanf(f, "%ld", &khz[i]) == 1 && khz[i] > max_khz) max_khz = khz[i];
-          std::fclose(f);
+      static std::once_flag s_topo_once;
+      static int s_has_split = 0;
+      static cpu_set_t s_little;
+      std::call_once(s_topo_once, []() {
+        FF13CpuTopologyResult topo;
+        ff13_detect_android_cpu_topology(&topo);
+        if (topo.has_split) {
+          int ncpu = (int)sysconf(_SC_NPROCESSORS_CONF);
+          if (ncpu < 1) ncpu = 1;
+          if (ncpu > FF13_TOPO_MAX_CPUS) ncpu = FF13_TOPO_MAX_CPUS;
+          ff13_mask_to_cpuset(topo.little_mask, ncpu, &s_little);
+          s_has_split = 1;
         }
-      }
-      int nlittle = 0;
-      if (max_khz > 0) {
-        for (int i = 0; i < ncpu; ++i) {
-          if (khz[i] > 0 && khz[i] < max_khz) { CPU_SET(i, &little); nlittle++; }
-        }
-      }
-      if (nlittle > 0 && nlittle < ncpu) {
-        (void)sched_setaffinity(0, sizeof(little), &little);
+      });
+      if (s_has_split) {
+        (void)sched_setaffinity(0, sizeof(s_little), &s_little);
+      } else {
+        setpriority(PRIO_PROCESS, 0, 15);
       }
     }
 #endif
