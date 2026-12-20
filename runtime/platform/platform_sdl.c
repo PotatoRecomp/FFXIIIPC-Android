@@ -2,6 +2,7 @@
  * event pump, GameController + Keyboard + Multi-Touch input mapping to FF13 DIK keys).
  */
 #include "rt.h"
+#include "ff13_cheats.h"
 
 #ifdef FF13_USE_SDL2
 #include "touch_layout.h"
@@ -273,6 +274,41 @@ JNIEXPORT void JNICALL
 Java_com_shiinobu_ff13_FF13Activity_nativeSetFramePacerUnlock(JNIEnv *env, jclass cls, jboolean unlock) {
     (void)env; (void)cls;
     rt_set_frame_pacer_unlock(unlock ? 1 : 0);
+}
+
+JNIEXPORT void JNICALL
+Java_com_shiinobu_ff13_FF13Activity_nativeSetCheatOpts(
+        JNIEnv *env, jclass cls,
+        jboolean master_enabled, jboolean trace_log,
+        jboolean god_mode, jboolean one_hit_kill, jint damage_mult,
+        jboolean max_stats, jboolean max_gil, jboolean max_cp,
+        jint cp_mult, jint item_drops, jboolean inf_tp,
+        jint game_speed_pct, jboolean quick_shift, jboolean better_camera) {
+    (void)env; (void)cls;
+    RtCheatOpts o;
+    o.master_enabled = master_enabled ? 1 : 0;
+    o.trace_log      = trace_log ? 1 : 0;
+    o.god_mode       = god_mode ? 1 : 0;
+    o.one_hit_kill   = one_hit_kill ? 1 : 0;
+    o.damage_mult    = (int)damage_mult;
+    o.max_stats      = max_stats ? 1 : 0;
+    o.max_gil        = max_gil ? 1 : 0;
+    o.max_cp         = max_cp ? 1 : 0;
+    o.cp_mult        = (int)cp_mult;
+    o.item_drops     = (int)item_drops;
+    o.inf_tp         = inf_tp ? 1 : 0;
+    o.game_speed_pct = (int)game_speed_pct;
+    o.quick_shift    = quick_shift ? 1 : 0;
+    o.better_camera  = better_camera ? 1 : 0;
+    rt_cheat_set_opts(&o);
+}
+
+JNIEXPORT void JNICALL
+Java_com_shiinobu_ff13_FF13Activity_nativeDumpCheatStats(JNIEnv *env, jclass cls, jstring reason) {
+    (void)cls;
+    const char *r = (env && reason) ? (*env)->GetStringUTFChars(env, reason, NULL) : NULL;
+    rt_cheat_dump_stats(r ? r : "jni");
+    if (r) (*env)->ReleaseStringUTFChars(env, reason, r);
 }
 #endif
 

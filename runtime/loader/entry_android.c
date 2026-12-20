@@ -18,6 +18,7 @@
  * before SDL loads native libraries / starts SDL_main.
  */
 #include "rt.h"
+#include "ff13_cheats.h"
 
 #ifdef __ANDROID__
 #include <SDL2/SDL.h>
@@ -120,6 +121,12 @@ int SDL_main(int argc, char *argv[]) {
     rt_xaudio2_set_perf_mode(env_int("FF13_AUDIO_PERF", 0, 0, 2));
     rt_k32_set_thermal_level(0, env_int("FF13_THERMAL_CTRL", 1, 0, 1));
     rt_gfx_init_from_env();
+    {
+        char cheats_log_path[1024];
+        snprintf(cheats_log_path, sizeof(cheats_log_path), "%s/cheats.log", log_dir);
+        rt_cheat_set_log_path(cheats_log_path);
+    }
+    rt_cheat_init_from_env();
 
     /* Persist DXVK Vulkan pipeline state cache under <game_root>/Cache/Dxvk and logs under <game_root>/Logs. */
     setenv("DXVK_STATE_CACHE_PATH", dxvk_cache_dir, 1);

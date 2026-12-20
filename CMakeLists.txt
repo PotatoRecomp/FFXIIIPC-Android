@@ -82,6 +82,7 @@ set(FF13_RUNTIME_SOURCES
     runtime/loader/crt_overrides.c
     runtime/loader/xrc_crt_zlib_overrides.c
     runtime/loader/xrc_bvh_simd_overrides.c
+    runtime/cheats/ff13_cheats.c
     runtime/loader/main.c
     runtime/win32/kernel32.c
     runtime/win32/user32.c
@@ -108,6 +109,7 @@ target_include_directories(ff13_runtime PUBLIC
     "${CMAKE_SOURCE_DIR}/runtime"
     "${CMAKE_SOURCE_DIR}/runtime/cpu"
     "${CMAKE_SOURCE_DIR}/runtime/loader"
+    "${CMAKE_SOURCE_DIR}/runtime/cheats"
     "${FF13_GENERATED_LIFTED_DIR}"
 )
 

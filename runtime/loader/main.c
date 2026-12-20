@@ -6,6 +6,7 @@
  * GetCommandLineA.
  */
 #include "rt.h"
+#include "ff13_cheats.h"
 #include "funcs_ff13.h"
 #include <string.h>
 
@@ -211,6 +212,7 @@ int rt_main(int argc, char **argv) {
     LOG("[main] guest_cmdline = %s", g_rt_cfg.guest_cmdline);
     LOG("[main] stop_at_d3d9  = %d, max_presents = %d", g_rt_cfg.stop_at_d3d9, g_rt_cfg.max_presents);
     rt_gfx_init_from_env();
+    rt_cheat_init_from_env();
 
     rt_mem_init();
 

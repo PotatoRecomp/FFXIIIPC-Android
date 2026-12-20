@@ -583,6 +583,58 @@
     "0x00F061E0": {
       "symbol": "AabbTreeScene_BuildVisibleList",
       "reason": "Near-camera octree culling guard (ps4star/XRC Public Domain ovr_game.c m_tree_visible, default 80.0 world units via FF13_NEAR_DIST): prevents characters/objects from blinking/vanishing during cutscenes and multi-tick mobile frames, and notifies Half-Rate Shadows on camera hard cuts."
+    },
+    "0x00E8B910": {
+      "symbol": "Engine_UpdatePhases_CheatGate",
+      "reason": "Isolated Cheat Gate (runtime/cheats/ff13_cheats.c): frame-boundary atomic latch on T1 @ 0x00E8A657, Game Speed step scaler (FMV auto-bypass + real Play Time preserved at [G+0x2580]), reversible Gil/CP/TP frame hold, Quick Paradigm Shift & Better Camera refresh."
+    },
+    "0x0046E6B0": {
+      "symbol": "BattleChara_AddHP_CheatGate",
+      "reason": "Isolated Cheat Gate (runtime/cheats/ff13_cheats.c): God Mode (party delta<0 -> 0), One-Hit Kill (enemy delta -> -0x3FFFFFFF preserving scripted boss floor +0x29C), and Enemy Damage Multiplier (2x/5x/10x)."
+    },
+    "0x004B8270": {
+      "symbol": "BattleParam_Recompute_CheatGate",
+      "reason": "Isolated Cheat Gate (runtime/cheats/ff13_cheats.c): transient live-reversible Battle Max Stats (99,999 HP, 9,999 STR/MAG) with proportional HP rescaling."
+    },
+    "0x00B6C620": {
+      "symbol": "Party_AddGil_CheatGate",
+      "reason": "Isolated Cheat Gate (runtime/cheats/ff13_cheats.c): preserves real Gil while reversible Max Gil (999,999,999) is active."
+    },
+    "0x00B6C5C0": {
+      "symbol": "Party_SetGil_CheatGate",
+      "reason": "Isolated Cheat Gate (runtime/cheats/ff13_cheats.c): updates real Gil mirror on scripted Gil writes while reversible Max Gil is active."
+    },
+    "0x00B6FFD0": {
+      "symbol": "CharRecord_AddCP_CheatGate",
+      "reason": "Isolated Cheat Gate (runtime/cheats/ff13_cheats.c): preserves real per-character CP while reversible Max CP (999,999) is active."
+    },
+    "0x00B694E0": {
+      "symbol": "Crystarium_SpendCP_CheatGate",
+      "reason": "Isolated Cheat Gate (runtime/cheats/ff13_cheats.c): makes Crystarium CP spend free and relocks 999,999 while reversible Max CP is active."
+    },
+    "0x00B6A170": {
+      "symbol": "Party_AddTP_CheatGate",
+      "reason": "Isolated Cheat Gate (runtime/cheats/ff13_cheats.c): preserves real TP ([G+0x2588], cap 10000 = 5/5 bars) while reversible Infinite TP is active."
+    },
+    "0x00B6E600": {
+      "symbol": "PartyData_LoadFromSave_CheatGate",
+      "reason": "Isolated Cheat Gate (runtime/cheats/ff13_cheats.c): clears cached real Gil/CP/TP mirrors whenever a save file is loaded."
+    },
+    "0x00B40E90": {
+      "symbol": "BattleRewards_Sum_CheatGate",
+      "reason": "Isolated Cheat Gate (runtime/cheats/ff13_cheats.c): multiplies summed battle CP rewards ([out+0x24]) by 2x/4x/8x."
+    },
+    "0x004F9E80": {
+      "symbol": "BattleDrops_Roll_CheatGate",
+      "reason": "Isolated Cheat Gate (runtime/cheats/ff13_cheats.c): thread-local drop-roll guard around end-of-battle drop resolution."
+    },
+    "0x00B34E90": {
+      "symbol": "EnemySpec_GetDropEntry_CheatGate",
+      "reason": "Isolated Cheat Gate (runtime/cheats/ff13_cheats.c): overrides enemy drop chance ([out+0x10]) to 100% Common or 100% Rare strictly during 0x004F9E80."
+    },
+    "0x00636090": {
+      "symbol": "FieldCamera_SelectRecord_CheatGate",
+      "reason": "Isolated Cheat Gate (runtime/cheats/ff13_cheats.c): records original fieldcamera.wdb word 3 angle offsets for reversible Better Camera centering."
     }
   }
 }

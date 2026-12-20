@@ -180,6 +180,7 @@ add_library(main SHARED
     "${FF13_ROOT}/runtime/loader/crt_overrides.c"
     "${FF13_ROOT}/runtime/loader/xrc_crt_zlib_overrides.c"
     "${FF13_ROOT}/runtime/loader/xrc_bvh_simd_overrides.c"
+    "${FF13_ROOT}/runtime/cheats/ff13_cheats.c"
     "${FF13_ROOT}/runtime/loader/main.c"
     "${FF13_ROOT}/runtime/loader/entry_android.c"
     "${FF13_ROOT}/runtime/platform/platform_sdl.c"
@@ -202,6 +203,7 @@ add_library(main SHARED
 target_include_directories(main PRIVATE
     "${FF13_ROOT}/runtime/cpu"
     "${FF13_ROOT}/runtime/loader"
+    "${FF13_ROOT}/runtime/cheats"
     "${FF13_ROOT}/runtime/graphics"
     "${FF13_LIFTED_DIR}"
     "${FF13_REFS_SKYRIM}/android/app/jni/sdlinc"
