@@ -12,17 +12,18 @@
 using namespace LSFG::Core;
 
 DescriptorPool::DescriptorPool(const Core::Device& device) {
-    // create descriptor pool
-    const std::array<VkDescriptorPoolSize, 4> pools{{ // arbitrary limits
-        { .type = VK_DESCRIPTOR_TYPE_SAMPLER, .descriptorCount = 4096 },
-        { .type = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, .descriptorCount = 4096 },
-        { .type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .descriptorCount = 4096 },
-        { .type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = 4096 }
+    // LSFG 3.1 / 3.1P allocates ~80-130 descriptor sets total; 512 sets / 1024 descriptors
+    // gives >4x headroom without wasting megabytes of PanVK/Mali descriptor ring VRAM.
+    const std::array<VkDescriptorPoolSize, 4> pools{{
+        { .type = VK_DESCRIPTOR_TYPE_SAMPLER, .descriptorCount = 1024 },
+        { .type = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, .descriptorCount = 1024 },
+        { .type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .descriptorCount = 1024 },
+        { .type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = 1024 }
     }};
     const VkDescriptorPoolCreateInfo desc{
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
         .flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
-        .maxSets = 16384,
+        .maxSets = 512,
         .poolSizeCount = static_cast<uint32_t>(pools.size()),
         .pPoolSizes = pools.data()
     };
@@ -36,6 +37,7 @@ DescriptorPool::DescriptorPool(const Core::Device& device) {
         new VkDescriptorPool(poolHandle),
         [dev = device.handle()](VkDescriptorPool* poolHandle) {
             vkDestroyDescriptorPool(dev, *poolHandle, nullptr);
+            delete poolHandle;
         }
     );
 }

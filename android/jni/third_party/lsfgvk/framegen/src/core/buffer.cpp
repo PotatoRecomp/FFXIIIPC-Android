@@ -71,16 +71,18 @@ void Buffer::construct(const Core::Device& device, const void* data, VkBufferUsa
     vkUnmapMemory(device.handle(), memoryHandle);
 
     // store buffer and memory in shared ptr
-    this->buffer = std::shared_ptr<VkBuffer>(
-        new VkBuffer(bufferHandle),
-        [dev = device.handle()](VkBuffer* img) {
-            vkDestroyBuffer(dev, *img, nullptr);
-        }
-    );
     this->memory = std::shared_ptr<VkDeviceMemory>(
         new VkDeviceMemory(memoryHandle),
         [dev = device.handle()](VkDeviceMemory* mem) {
             vkFreeMemory(dev, *mem, nullptr);
+            delete mem;
+        }
+    );
+    this->buffer = std::shared_ptr<VkBuffer>(
+        new VkBuffer(bufferHandle),
+        [dev = device.handle()](VkBuffer* img) {
+            vkDestroyBuffer(dev, *img, nullptr);
+            delete img;
         }
     );
 }

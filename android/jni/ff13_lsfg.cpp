@@ -1049,8 +1049,23 @@ bool init_chain_locked(const FF13LsfgPresentArgs *args, int mult, int flow, int 
 
     bool extracted = false;
     size_t hits = 0, translated = 0;
+    bool actualPerf = perf;
 
-    auto tryInitBackend = [&](uint32_t spvVer, bool useVmm) {
+    auto finalizeBackend = [](bool isPerf) {
+        try {
+            if (isPerf) LSFG_3_1P::finalize();
+            else        LSFG_3_1::finalize();
+        } catch (...) {}
+    };
+
+    auto isOomError = [](const std::string &msg) -> bool {
+        return msg.find("error -2") != std::string::npos
+            || msg.find("allocate memory") != std::string::npos
+            || msg.find("OUT_OF_DEVICE_MEMORY") != std::string::npos
+            || msg.find("OUT_OF_HOST_MEMORY") != std::string::npos;
+    };
+
+    auto tryInitBackend = [&](uint32_t spvVer, bool useVmm, bool usePerfMode) {
         std::filesystem::path cacheDir;
         if (!cacheRoot.empty()) {
             char tag[32];
@@ -1088,7 +1103,7 @@ bool init_chain_locked(const FF13LsfgPresentArgs *args, int mult, int flow, int 
 
         float flowInvScale = 100.0f / (float)std::clamp(flow, 25, 100);
         VkExtent2D ext{ lsfgW, lsfgH };
-        if (perf) {
+        if (usePerfMode) {
             LSFG_3_1P::initialize(S.deviceUuid, false, flowInvScale, (uint64_t)genCount, shaderLoader);
             S.ctxId = LSFG_3_1P::createContextFromAHB(S.inputs[0].ahb, S.inputs[1].ahb, outAhbs, ext, VK_FORMAT_R8G8B8A8_UNORM);
         } else {
@@ -1097,54 +1112,86 @@ bool init_chain_locked(const FF13LsfgPresentArgs *args, int mult, int flow, int 
         }
     };
 
+    bool initOk = false;
+    std::string lastErr;
     try {
-        tryInitBackend(S.spirvVersion, S.useVmm);
-        if (extracted) Extract::clearShaders();
+        tryInitBackend(S.spirvVersion, S.useVmm, actualPerf);
+        initOk = true;
     } catch (const std::exception &e) {
-        /* If SPIR-V 1.5/1.6 + VulkanMemoryModel failed pipeline creation on a mobile driver
-         * (e.g. Mali / PanVK returning VK_ERROR_INITIALIZATION_FAILED), retry once with
-         * Vulkan 1.1-compliant SPIR-V 1.3 + Logical GLSL450 before giving up. */
-        if (S.useVmm || S.spirvVersion > 0x00010300u) {
-            LSFG_LOGW("LSFG init failed with spv=%u.%u vmm=%d (%s) — retrying with SPIR-V 1.3 GLSL450",
-                      (S.spirvVersion >> 16) & 0xFFu,
-                      (S.spirvVersion >> 8) & 0xFFu,
-                      (int)S.useVmm, e.what());
-            try {
-                if (perf) LSFG_3_1P::finalize();
-                else      LSFG_3_1::finalize();
-            } catch (...) {}
-            S.ctxId = -1;
+        lastErr = e.what();
+        finalizeBackend(actualPerf);
+        S.ctxId = -1;
+
+        if (isOomError(lastErr) && !actualPerf) {
+            /* LSFG 3.1 allocates ~2x more pyramid VkImages/VkDeviceMemory objects than 3.1P,
+             * which can exceed mobile Vulkan driver memory/allocation limits (e.g. PanVK Mali).
+             * Auto-fallback to LSFG 3.1P without falsely downgrading SPIR-V version. */
+            LSFG_LOGW("LSFG 3.1 hit Vulkan memory limit (lsfg=%ux%u %dx flow=%d%%: %s) — auto-falling back to LSFG 3.1P",
+                      lsfgW, lsfgH, mult, flow, lastErr.c_str());
+            actualPerf = true;
             hits = 0;
             translated = 0;
             try {
-                S.spirvVersion = 0x00010300u;
-                S.useVmm = false;
-                tryInitBackend(S.spirvVersion, S.useVmm);
-                if (extracted) Extract::clearShaders();
-            } catch (const std::exception &e2) {
-                try {
-                    if (perf) LSFG_3_1P::finalize();
-                    else      LSFG_3_1::finalize();
-                } catch (...) {}
-                if (extracted) Extract::clearShaders();
-                why = std::string("LSFG init failed: ") + e2.what();
-                teardown_locked();
-                return false;
+                tryInitBackend(S.spirvVersion, S.useVmm, true);
+                initOk = true;
+            } catch (const std::exception &eOom) {
+                lastErr = eOom.what();
+                finalizeBackend(true);
+                S.ctxId = -1;
             }
-        } else {
+        }
+
+        /* If SPIR-V 1.5/1.6 + VulkanMemoryModel failed pipeline/shader creation on a mobile driver
+         * (e.g. Mali / PanVK returning VK_ERROR_INITIALIZATION_FAILED), retry once with
+         * Vulkan 1.1-compliant SPIR-V 1.3 + Logical GLSL450 before giving up. */
+        if (!initOk && !isOomError(lastErr) && (S.useVmm || S.spirvVersion > 0x00010300u)) {
+            LSFG_LOGW("LSFG %s init failed with spv=%u.%u vmm=%d (%s) — retrying with SPIR-V 1.3 GLSL450",
+                      actualPerf ? "3.1P" : "3.1",
+                      (S.spirvVersion >> 16) & 0xFFu,
+                      (S.spirvVersion >> 8) & 0xFFu,
+                      (int)S.useVmm, lastErr.c_str());
+            hits = 0;
+            translated = 0;
+            S.spirvVersion = 0x00010300u;
+            S.useVmm = false;
             try {
-                if (perf) LSFG_3_1P::finalize();
-                else      LSFG_3_1::finalize();
-            } catch (...) {}
-            if (extracted) Extract::clearShaders();
-            why = std::string("LSFG init failed: ") + e.what();
-            teardown_locked();
-            return false;
+                tryInitBackend(S.spirvVersion, S.useVmm, actualPerf);
+                initOk = true;
+            } catch (const std::exception &e2) {
+                lastErr = e2.what();
+                finalizeBackend(actualPerf);
+                S.ctxId = -1;
+                if (isOomError(lastErr) && !actualPerf) {
+                    LSFG_LOGW("LSFG 3.1 (spv=1.3) hit Vulkan memory limit (%s) — auto-falling back to LSFG 3.1P",
+                              lastErr.c_str());
+                    actualPerf = true;
+                    hits = 0;
+                    translated = 0;
+                    try {
+                        tryInitBackend(S.spirvVersion, S.useVmm, true);
+                        initOk = true;
+                    } catch (const std::exception &e3) {
+                        lastErr = e3.what();
+                        finalizeBackend(true);
+                        S.ctxId = -1;
+                    }
+                }
+            }
         }
     }
 
+    if (extracted) Extract::clearShaders();
+    if (!initOk) {
+        char ctxBuf[160];
+        std::snprintf(ctxBuf, sizeof(ctxBuf), "LSFG %s init failed (lsfg=%ux%u %dx flow=%d%%): ",
+                      actualPerf ? "3.1P" : "3.1", lsfgW, lsfgH, mult, flow);
+        why = std::string(ctxBuf) + lastErr;
+        teardown_locked();
+        return false;
+    }
+
     S.active        = true;
-    S.usePerf       = perf;
+    S.usePerf       = actualPerf;
     S.genCount      = genCount;
     S.width         = lsfgW;
     S.height        = lsfgH;
@@ -1157,7 +1204,7 @@ bool init_chain_locked(const FF13LsfgPresentArgs *args, int mult, int flow, int 
     S.slotCursor    = 0;
     start_worker_locked();
     LSFG_LOGI("LSFG %s active [async-worker, spv=%u.%u %s r8Storage=%d] (lsfg=%ux%u, native=%ux%u%s -> swap=%ux%u, %dx, flow=%d%%, spv_cache_hits=%zu, translated=%zu)",
-              perf ? "3.1P" : "3.1",
+              actualPerf ? "3.1P" : "3.1",
               (S.spirvVersion >> 16) & 0xFFu,
               (S.spirvVersion >> 8) & 0xFFu,
               S.useVmm ? "VMM" : "GLSL450",
@@ -1165,7 +1212,7 @@ bool init_chain_locked(const FF13LsfgPresentArgs *args, int mult, int flow, int 
               lsfgW, lsfgH, natW, natH,
               wantNativeCopy ? " [crisp-native-copy]" : "",
               args->width, args->height, mult, flow, hits, translated);
-    set_status(std::string("Active (") + std::to_string(mult) + "x " + (perf ? "3.1P" : "3.1") + ")");
+    set_status(std::string("Active (") + std::to_string(mult) + "x " + (actualPerf ? "3.1P" : "3.1") + ")");
     return true;
 }
 

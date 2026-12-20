@@ -73,6 +73,7 @@ Instance::Instance() {
         new VkInstance(instanceHandle),
         [](VkInstance* instance) {
             vkDestroyInstance(*instance, nullptr);
+            delete instance;
         }
     );
 }

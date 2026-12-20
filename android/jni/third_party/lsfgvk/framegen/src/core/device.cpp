@@ -553,6 +553,7 @@ Device::Device(const Instance& instance, uint64_t deviceUUID) {
         new VkDevice(deviceHandle),
         [](VkDevice* device) {
             vkDestroyDevice(*device, nullptr);
+            delete device;
         }
     );
     if (!this->nullDescriptorSupported) {

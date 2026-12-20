@@ -37,6 +37,7 @@ DescriptorSet::DescriptorSet(const Core::Device& device,
         new VkDescriptorSet(descriptorSetHandle),
         [dev = device.handle(), pool = pool](VkDescriptorSet* setHandle) {
             vkFreeDescriptorSets(dev, pool.handle(), 1, setHandle);
+            delete setHandle;
         }
     );
 }

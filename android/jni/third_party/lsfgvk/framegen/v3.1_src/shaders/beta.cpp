@@ -64,7 +64,8 @@ Beta::Beta(Vulkan& vk, std::array<std::array<Core::Image, 4>, 3> inImgs)
 
     for (size_t i = 0; i < 6; i++)
         this->outImgs.at(i) = Core::Image(vk.device,
-            { extent.width >> i, extent.height >> i },
+            { (extent.width >> i) ? (extent.width >> i) : 1u,
+              (extent.height >> i) ? (extent.height >> i) : 1u },
             VK_FORMAT_R8_UNORM);
 
     // hook up shaders

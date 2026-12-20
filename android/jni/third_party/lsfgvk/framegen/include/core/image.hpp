@@ -104,8 +104,10 @@ namespace LSFG::Core {
         Image& operator=(Image&&) noexcept = default;
         ~Image() = default;
     private:
-        std::shared_ptr<VkImage> image;
+        // Strict Vulkan LIFO destruction order (reverse of declaration):
+        // view (vkDestroyImageView) -> image (vkDestroyImage) -> memory (vkFreeMemory / slab release).
         std::shared_ptr<VkDeviceMemory> memory;
+        std::shared_ptr<VkImage> image;
         std::shared_ptr<VkImageView> view;
 
         std::shared_ptr<VkImageLayout> layout;

@@ -36,7 +36,8 @@ Mipmaps::Mipmaps(Vulkan& vk,
     };
     for (size_t i = 0; i < 7; i++)
         this->outImgs.at(i) = Core::Image(vk.device,
-            { flowExtent.width >> i, flowExtent.height >> i },
+            { (flowExtent.width >> i) ? (flowExtent.width >> i) : 1u,
+              (flowExtent.height >> i) ? (flowExtent.height >> i) : 1u },
             VK_FORMAT_R8_UNORM);
 
     // hook up shaders

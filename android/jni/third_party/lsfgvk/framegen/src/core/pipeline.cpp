@@ -52,12 +52,14 @@ Pipeline::Pipeline(const Core::Device& device, const ShaderModule& shader,
         new VkPipelineLayout(layoutHandle),
         [dev = device.handle()](VkPipelineLayout* layout) {
             vkDestroyPipelineLayout(dev, *layout, nullptr);
+            delete layout;
         }
     );
     this->pipeline = std::shared_ptr<VkPipeline>(
         new VkPipeline(pipelineHandle),
         [dev = device.handle()](VkPipeline* pipeline) {
             vkDestroyPipeline(dev, *pipeline, nullptr);
+            delete pipeline;
         }
     );
 }

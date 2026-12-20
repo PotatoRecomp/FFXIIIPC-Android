@@ -62,8 +62,9 @@ namespace LSFG::Core {
     private:
         void construct(const Core::Device& device, const void* data, VkBufferUsageFlags usage);
 
-        std::shared_ptr<VkBuffer> buffer;
+        // Strict Vulkan LIFO destruction order: buffer destroyed before memory freed.
         std::shared_ptr<VkDeviceMemory> memory;
+        std::shared_ptr<VkBuffer> buffer;
 
         size_t size{};
     };

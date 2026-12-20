@@ -5,9 +5,13 @@
 #include "core/device.hpp"
 #include "common/exception.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <string>
+#include <vector>
 
 #ifdef __ANDROID__
 #include <android/hardware_buffer.h>
@@ -15,15 +19,150 @@
 
 using namespace LSFG::Core;
 
+namespace {
+
+std::optional<uint32_t> findSafeImageMemoryType(
+        const VkPhysicalDeviceMemoryProperties& memProps,
+        uint32_t typeBits) {
+    constexpr VkMemoryPropertyFlags kDisallowed =
+        VK_MEMORY_PROPERTY_PROTECTED_BIT | VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT;
+    for (uint32_t i = 0; i < memProps.memoryTypeCount; ++i) {
+        if ((typeBits & (1u << i)) == 0u) continue;
+        const VkMemoryPropertyFlags flags = memProps.memoryTypes[i].propertyFlags;
+        if ((flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0u && (flags & kDisallowed) == 0u)
+            return i;
+    }
+    for (uint32_t i = 0; i < memProps.memoryTypeCount; ++i) {
+        if ((typeBits & (1u << i)) == 0u) continue;
+        const VkMemoryPropertyFlags flags = memProps.memoryTypes[i].propertyFlags;
+        if ((flags & kDisallowed) == 0u)
+            return i;
+    }
+    for (uint32_t i = 0; i < memProps.memoryTypeCount; ++i) {
+        if ((typeBits & (1u << i)) != 0u)
+            return i;
+    }
+    return std::nullopt;
+}
+
+/* Lightweight Vulkan slab suballocator for LSFG's 150-250 internal pyramid images.
+ * Packs all internal images for a (VkDevice, memoryTypeIndex) into 1-2 VkDeviceMemory slabs
+ * (16 MiB default), reducing mali_kbase / PanVK kernel BO allocations by ~99%.
+ * Tracked via weak_ptr so each slab calls vkFreeMemory automatically as soon as the last
+ * Image referencing it is destroyed (always strictly before vkDestroyDevice). */
+struct ImageMemorySlab {
+    VkDevice       dev{VK_NULL_HANDLE};
+    uint32_t       memType{0};
+    VkDeviceMemory memory{VK_NULL_HANDLE};
+    VkDeviceSize   capacity{0};
+    VkDeviceSize   cursor{0};
+
+    ~ImageMemorySlab() {
+        if (dev != VK_NULL_HANDLE && memory != VK_NULL_HANDLE)
+            vkFreeMemory(dev, memory, nullptr);
+    }
+};
+
+struct SlabPool {
+    std::mutex mtx;
+    std::vector<std::weak_ptr<ImageMemorySlab>> slabs;
+};
+
+SlabPool& imageSlabPool() {
+    static SlabPool s_pool;
+    return s_pool;
+}
+
+VkDeviceSize alignUpSize(VkDeviceSize value, VkDeviceSize align) {
+    if (align <= 1u) return value;
+    const VkDeviceSize rem = value % align;
+    return rem == 0u ? value : (value + (align - rem));
+}
+
+VkResult allocFromSlabOrDedicated(
+        VkDevice device,
+        uint32_t memType,
+        const VkMemoryRequirements& memReqs,
+        std::shared_ptr<VkDeviceMemory>& outMemory,
+        VkDeviceSize& outOffset) {
+    const VkDeviceSize reqSize = std::max<VkDeviceSize>(memReqs.size, 1u);
+    const VkDeviceSize reqAlign = std::max<VkDeviceSize>(memReqs.alignment, 4096u);
+
+    auto& pool = imageSlabPool();
+    std::lock_guard<std::mutex> lk(pool.mtx);
+
+    // Purge expired slabs and look for an existing slab on this device & memory type with space.
+    for (auto it = pool.slabs.begin(); it != pool.slabs.end(); ) {
+        auto slab = it->lock();
+        if (!slab) {
+            it = pool.slabs.erase(it);
+            continue;
+        }
+        if (slab->dev == device && slab->memType == memType) {
+            const VkDeviceSize aligned = alignUpSize(slab->cursor, reqAlign);
+            if (aligned <= slab->capacity && reqSize <= (slab->capacity - aligned)) {
+                slab->cursor = aligned + reqSize;
+                outOffset = aligned;
+                outMemory = std::shared_ptr<VkDeviceMemory>(slab, &slab->memory);
+                return VK_SUCCESS;
+            }
+        }
+        ++it;
+    }
+
+    // Allocate a new slab (16 MiB default -> 8 MiB fallback -> exact dedicated size fallback).
+    constexpr VkDeviceSize kDefaultSlab = 16u << 20;
+    constexpr VkDeviceSize kSmallSlab   =  8u << 20;
+    VkDeviceSize candidates[3] = {
+        std::max<VkDeviceSize>(kDefaultSlab, reqSize),
+        std::max<VkDeviceSize>(kSmallSlab, reqSize),
+        reqSize
+    };
+    VkDeviceMemory memHandle = VK_NULL_HANDLE;
+    VkDeviceSize   allocCap  = 0u;
+    VkResult       lastRes   = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    for (int i = 0; i < 3; ++i) {
+        if (i > 0 && candidates[i] == candidates[i - 1]) continue;
+        const VkMemoryAllocateInfo ai{
+            .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+            .allocationSize = candidates[i],
+            .memoryTypeIndex = memType
+        };
+        lastRes = vkAllocateMemory(device, &ai, nullptr, &memHandle);
+        if (lastRes == VK_SUCCESS && memHandle != VK_NULL_HANDLE) {
+            allocCap = candidates[i];
+            break;
+        }
+        memHandle = VK_NULL_HANDLE;
+    }
+    if (lastRes != VK_SUCCESS || memHandle == VK_NULL_HANDLE)
+        return lastRes;
+
+    auto slab = std::make_shared<ImageMemorySlab>();
+    slab->dev      = device;
+    slab->memType  = memType;
+    slab->memory   = memHandle;
+    slab->capacity = allocCap;
+    slab->cursor   = reqSize;
+    pool.slabs.push_back(slab);
+
+    outOffset = 0u;
+    outMemory = std::shared_ptr<VkDeviceMemory>(slab, &slab->memory);
+    return VK_SUCCESS;
+}
+
+} // namespace
+
 Image::Image(const Core::Device& device, VkExtent2D extent, VkFormat format,
         VkImageUsageFlags usage, VkImageAspectFlags aspectFlags)
-        : extent(extent),
+        : extent{ std::max<uint32_t>(1u, extent.width), std::max<uint32_t>(1u, extent.height) },
           format((format == VK_FORMAT_R8_UNORM &&
                   (usage & VK_IMAGE_USAGE_STORAGE_BIT) != 0 &&
                   !device.supportsR8StorageImage())
                  ? VK_FORMAT_R8G8B8A8_UNORM
                  : format),
           aspectFlags(aspectFlags) {
+    extent = this->extent;
     format = this->format;
     // create image
     const VkImageCreateInfo desc{
@@ -46,41 +185,36 @@ Image::Image(const Core::Device& device, VkExtent2D extent, VkFormat format,
     if (res != VK_SUCCESS || imageHandle == VK_NULL_HANDLE)
         throw LSFG::vulkan_error(res, "Failed to create Vulkan image");
 
-    // find memory type
+    // find memory type (excluding PROTECTED and LAZILY_ALLOCATED on mobile Mali/Adreno)
     VkPhysicalDeviceMemoryProperties memProps;
     vkGetPhysicalDeviceMemoryProperties(device.getPhysicalDevice(), &memProps);
 
     VkMemoryRequirements memReqs;
     vkGetImageMemoryRequirements(device.handle(), imageHandle, &memReqs);
 
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wunsafe-buffer-usage"
-    std::optional<uint32_t> memType{};
-    for (uint32_t i = 0; i < memProps.memoryTypeCount; ++i) {
-        if ((memReqs.memoryTypeBits & (1 << i)) && // NOLINTBEGIN
-            (memProps.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
-            memType.emplace(i);
-            break;
-        } // NOLINTEND
-    }
-    if (!memType.has_value())
+    std::optional<uint32_t> memType = findSafeImageMemoryType(memProps, memReqs.memoryTypeBits);
+    if (!memType.has_value()) {
+        vkDestroyImage(device.handle(), imageHandle, nullptr);
         throw LSFG::vulkan_error(VK_ERROR_UNKNOWN, "Unable to find memory type for image");
-#pragma clang diagnostic pop
+    }
 
-    // allocate and bind memory
-    const VkMemoryAllocateInfo allocInfo{
-        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .allocationSize = memReqs.size,
-        .memoryTypeIndex = memType.value()
-    };
-    VkDeviceMemory memoryHandle{};
-    res = vkAllocateMemory(device.handle(), &allocInfo, nullptr, &memoryHandle);
-    if (res != VK_SUCCESS || memoryHandle == VK_NULL_HANDLE)
-        throw LSFG::vulkan_error(res, "Failed to allocate memory for Vulkan image");
+    // Suballocate from shared device slab (1-2 BOs instead of 150-250 dedicated allocations)
+    std::shared_ptr<VkDeviceMemory> slabMem;
+    VkDeviceSize memOffset = 0u;
+    res = allocFromSlabOrDedicated(device.handle(), memType.value(), memReqs, slabMem, memOffset);
+    if (res != VK_SUCCESS || !slabMem || *slabMem == VK_NULL_HANDLE) {
+        vkDestroyImage(device.handle(), imageHandle, nullptr);
+        throw LSFG::vulkan_error(res, "Failed to allocate memory for Vulkan image ("
+            + std::to_string(extent.width) + "x" + std::to_string(extent.height)
+            + " fmt=" + std::to_string(static_cast<uint32_t>(format))
+            + " bytes=" + std::to_string(memReqs.size) + ")");
+    }
 
-    res = vkBindImageMemory(device.handle(), imageHandle, memoryHandle, 0);
-    if (res != VK_SUCCESS)
+    res = vkBindImageMemory(device.handle(), imageHandle, *slabMem, memOffset);
+    if (res != VK_SUCCESS) {
+        vkDestroyImage(device.handle(), imageHandle, nullptr);
         throw LSFG::vulkan_error(res, "Failed to bind memory to Vulkan image");
+    }
 
     // create image view
     const VkImageViewCreateInfo viewDesc{
@@ -103,27 +237,26 @@ Image::Image(const Core::Device& device, VkExtent2D extent, VkFormat format,
 
     VkImageView viewHandle{};
     res = vkCreateImageView(device.handle(), &viewDesc, nullptr, &viewHandle);
-    if (res != VK_SUCCESS || viewHandle == VK_NULL_HANDLE)
+    if (res != VK_SUCCESS || viewHandle == VK_NULL_HANDLE) {
+        vkDestroyImage(device.handle(), imageHandle, nullptr);
         throw LSFG::vulkan_error(res, "Failed to create image view");
+    }
 
-    // store objects in shared ptr
+    // store objects in shared ptr (LIFO order in image.hpp destroys view -> image -> memory/slab)
     this->layout = std::make_shared<VkImageLayout>(VK_IMAGE_LAYOUT_UNDEFINED);
+    this->memory = std::move(slabMem);
     this->image = std::shared_ptr<VkImage>(
         new VkImage(imageHandle),
         [dev = device.handle()](VkImage* img) {
             vkDestroyImage(dev, *img, nullptr);
-        }
-    );
-    this->memory = std::shared_ptr<VkDeviceMemory>(
-        new VkDeviceMemory(memoryHandle),
-        [dev = device.handle()](VkDeviceMemory* mem) {
-            vkFreeMemory(dev, *mem, nullptr);
+            delete img;
         }
     );
     this->view = std::shared_ptr<VkImageView>(
         new VkImageView(viewHandle),
         [dev = device.handle()](VkImageView* imgView) {
             vkDestroyImageView(dev, *imgView, nullptr);
+            delete imgView;
         }
     );
 }
@@ -232,22 +365,25 @@ Image::Image(const Core::Device& device, VkExtent2D extent, VkFormat format,
 
     // store objects in shared ptr
     this->layout = std::make_shared<VkImageLayout>(VK_IMAGE_LAYOUT_UNDEFINED);
-    this->image = std::shared_ptr<VkImage>(
-        new VkImage(imageHandle),
-        [dev = device.handle()](VkImage* img) {
-            vkDestroyImage(dev, *img, nullptr);
-        }
-    );
     this->memory = std::shared_ptr<VkDeviceMemory>(
         new VkDeviceMemory(memoryHandle),
         [dev = device.handle()](VkDeviceMemory* mem) {
             vkFreeMemory(dev, *mem, nullptr);
+            delete mem;
+        }
+    );
+    this->image = std::shared_ptr<VkImage>(
+        new VkImage(imageHandle),
+        [dev = device.handle()](VkImage* img) {
+            vkDestroyImage(dev, *img, nullptr);
+            delete img;
         }
     );
     this->view = std::shared_ptr<VkImageView>(
         new VkImageView(viewHandle),
         [dev = device.handle()](VkImageView* imgView) {
             vkDestroyImageView(dev, *imgView, nullptr);
+            delete imgView;
         }
     );
 }
@@ -366,22 +502,25 @@ Image::Image(const Core::Device& device, VkExtent2D extent, VkFormat format,
     // The Android side hands AHB-backed images back and forth in GENERAL layout.
     // Track that here so queue-family acquire/release barriers use the same layout.
     this->layout = std::make_shared<VkImageLayout>(VK_IMAGE_LAYOUT_GENERAL);
-    this->image = std::shared_ptr<VkImage>(
-        new VkImage(imageHandle),
-        [dev = device.handle()](VkImage* img) {
-            vkDestroyImage(dev, *img, nullptr);
-        }
-    );
     this->memory = std::shared_ptr<VkDeviceMemory>(
         new VkDeviceMemory(memoryHandle),
         [dev = device.handle()](VkDeviceMemory* mem) {
             vkFreeMemory(dev, *mem, nullptr);
+            delete mem;
+        }
+    );
+    this->image = std::shared_ptr<VkImage>(
+        new VkImage(imageHandle),
+        [dev = device.handle()](VkImage* img) {
+            vkDestroyImage(dev, *img, nullptr);
+            delete img;
         }
     );
     this->view = std::shared_ptr<VkImageView>(
         new VkImageView(viewHandleAhb),
         [dev = device.handle()](VkImageView* imgView) {
             vkDestroyImageView(dev, *imgView, nullptr);
+            delete imgView;
         }
     );
 }

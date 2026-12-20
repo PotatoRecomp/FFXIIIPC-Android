@@ -31,25 +31,34 @@ namespace {
 void LSFG_3_1P::initialize(uint64_t deviceUUID,
         bool isHdr, float flowScale, uint64_t generationCount,
         const std::function<std::vector<uint8_t>(const std::string&)>& loader) {
-    if (instance.has_value() || device.has_value())
+    if (instance.has_value() && device.has_value())
         return;
+    if (instance.has_value() || device.has_value())
+        LSFG_3_1P::finalize();
 
-    instance.emplace();
-    device.emplace(Vulkan {
-        .device{*instance, deviceUUID},
-        .generationCount = generationCount,
-        .flowScale = flowScale,
-        .isHdr = isHdr
-    });
-    contexts = std::unordered_map<int32_t, Context>();
+    try {
+        instance.emplace();
+        device.emplace(Vulkan {
+            .device{*instance, deviceUUID},
+            .generationCount = generationCount,
+            .flowScale = flowScale,
+            .isHdr = isHdr
+        });
+        contexts = std::unordered_map<int32_t, Context>();
 
-    device->commandPool = Core::CommandPool(device->device);
-    device->descriptorPool = Core::DescriptorPool(device->device);
+        device->commandPool = Core::CommandPool(device->device);
+        device->descriptorPool = Core::DescriptorPool(device->device);
 
-    device->resources = Pool::ResourcePool(device->isHdr, device->flowScale);
-    device->shaders = Pool::ShaderPool(loader);
+        device->resources = Pool::ResourcePool(device->isHdr, device->flowScale);
+        device->shaders = Pool::ShaderPool(loader);
 
-    std::srand(static_cast<uint32_t>(std::time(nullptr)));
+        std::srand(static_cast<uint32_t>(std::time(nullptr)));
+    } catch (...) {
+        contexts.clear();
+        device.reset();
+        instance.reset();
+        throw;
+    }
 }
 
 int32_t LSFG_3_1P::createContext(
@@ -87,10 +96,8 @@ void LSFG_3_1P::deleteContext(int32_t id) {
 }
 
 void LSFG_3_1P::finalize() {
-    if (!instance.has_value() || !device.has_value())
-        return;
-
-    vkDeviceWaitIdle(device->device.handle());
+    if (device.has_value())
+        vkDeviceWaitIdle(device->device.handle());
     contexts.clear();
     device.reset();
     instance.reset();
