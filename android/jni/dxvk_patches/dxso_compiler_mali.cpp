@@ -17,10 +17,501 @@
 #include "dxvk/dxvk_spec_const.h"
 
 #include <cfloat>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+#include <atomic>
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 
 namespace dxvk {
 
   extern bool g_dxvkHasShaderClipDistance;
+
+  static bool isRelaxedPrecisionPsEnabled() {
+    static const bool enabled = []() {
+      const char* env = std::getenv("FF13_DXVK_FP16");
+      const bool on = (env != nullptr && env[0] == '1');
+      if (on) {
+        Logger::info("DxsoCompiler: Experimental FP16 RelaxedPrecision Pixel Shaders ENABLED "
+                     "(UV/dref/depth/FragCoord/FDiv/Pow/Exp/Log/Rsq/Cmp preserved as highp FP32)");
+#ifdef __ANDROID__
+        __android_log_print(ANDROID_LOG_INFO, "FF13Vk",
+          "DXSO FP16 RelaxedPrecision Pixel Shaders ENABLED (UV/dref/depth/FragCoord/FDiv/Pow/Exp/Log/Rsq/Cmp kept highp)");
+#endif
+      }
+      return on;
+    }();
+    return enabled;
+  }
+
+  static bool isSafeRelaxedGlslExtInst(uint32_t extOp) {
+    // Keep Pow/Exp2/Log2/Sqrt/InverseSqrt/Sin/Cos/Normalize/Cross/Reflect at FP32:
+    // FF13's hair/skin/specular shaders overflow or flush subnormals in FP16 EFU ops,
+    // causing oversaturated neon-red hair / neon-green metallic highlights on Adreno/Mali.
+    switch (static_cast<spv::GLSLstd450>(extOp)) {
+      case spv::GLSLstd450FAbs:
+      case spv::GLSLstd450FSign:
+      case spv::GLSLstd450Floor:
+      case spv::GLSLstd450Ceil:
+      case spv::GLSLstd450Fract:
+      case spv::GLSLstd450Round:
+      case spv::GLSLstd450RoundEven:
+      case spv::GLSLstd450Trunc:
+      case spv::GLSLstd450FMin:
+      case spv::GLSLstd450FMax:
+      case spv::GLSLstd450NMin:
+      case spv::GLSLstd450NMax:
+      case spv::GLSLstd450FClamp:
+      case spv::GLSLstd450NClamp:
+      case spv::GLSLstd450FMix:
+      case spv::GLSLstd450Fma:
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  /* Backward-taint SPIR-V pass that applies spv::DecorationRelaxedPrecision (FP16)
+   * to safe pixel-shader color/lighting ALU, texel sample results, and color outputs
+   * while strictly preserving FP32 (highp) for texture coordinates, shadow dref,
+   * derivatives, FragCoord, integer conversions, and divisions.
+   * Standard SPIR-V 1.0+ decoration — works on Vulkan 1.1..1.3 (Mali, Adreno, Turnip).
+   */
+  static void applyRelaxedPrecisionPs(SpirvModule& mod) {
+    SpirvCodeBuffer spv = mod.compile();
+    if (spv.dwords() < 5u)
+      return;
+
+    const uint32_t idBound = spv.data()[3];
+    if (idBound == 0u || idBound > 65536u)
+      return;
+
+    std::vector<uint8_t>  isFloatType(idBound, 0u);
+    std::vector<uint8_t>  ptrToFloat(idBound, 0u);
+    std::vector<uint8_t>  isPrivateFloatVar(idBound, 0u);
+    std::vector<uint8_t>  isOutputFloatVar(idBound, 0u);
+    std::vector<uint8_t>  isBuiltIn(idBound, 0u);
+    std::vector<uint8_t>  highpTaint(idBound, 0u);
+    std::vector<uint32_t> baseVarOf(idBound, 0u);
+
+    struct InsRec {
+      spv::Op  op;
+      uint32_t resId;
+      uint32_t loadPtr;
+      uint32_t storePtr;
+      uint32_t storeVal;
+      uint32_t inIds[4];
+      uint32_t extraStart;
+      uint16_t extraCount;
+      uint8_t  inCount;
+      uint8_t  canRelax;
+    };
+
+    std::vector<InsRec> recs;
+    recs.reserve(512u);
+    std::vector<uint32_t> extraInIds;
+    extraInIds.reserve(64u);
+
+    uint32_t glslStd450Id = 0u;
+    bool hasLoop = false;
+
+    auto markTaint = [&](uint32_t id) {
+      if (id != 0u && id < idBound)
+        highpTaint[id] = 1u;
+    };
+
+    for (auto ins : spv) {
+      const spv::Op op = ins.opCode();
+      const uint32_t len = ins.length();
+      if (len == 0u)
+        break;
+
+      switch (op) {
+        case spv::OpExtInstImport: {
+          const uint32_t id = ins.arg(1);
+          const char* name = ins.chr(2);
+          if (name && std::strcmp(name, "GLSL.std.450") == 0)
+            glslStd450Id = id;
+          break;
+        }
+        case spv::OpDecorate: {
+          const uint32_t target = ins.arg(1);
+          const uint32_t dec = ins.arg(2);
+          if (dec == spv::DecorationBuiltIn && target < idBound) {
+            isBuiltIn[target] = 1u;
+            highpTaint[target] = 1u;
+          }
+          break;
+        }
+        case spv::OpTypeFloat: {
+          const uint32_t id = ins.arg(1);
+          const uint32_t width = ins.arg(2);
+          if (id < idBound && width == 32u)
+            isFloatType[id] = 1u;
+          break;
+        }
+        case spv::OpTypeVector: {
+          const uint32_t id = ins.arg(1);
+          const uint32_t comp = ins.arg(2);
+          if (id < idBound && comp < idBound && isFloatType[comp])
+            isFloatType[id] = 1u;
+          break;
+        }
+        case spv::OpTypePointer: {
+          const uint32_t id = ins.arg(1);
+          const uint32_t pointee = ins.arg(3);
+          if (id < idBound && pointee < idBound && isFloatType[pointee])
+            ptrToFloat[id] = 1u;
+          break;
+        }
+        case spv::OpVariable: {
+          const uint32_t resType = ins.arg(1);
+          const uint32_t resId   = ins.arg(2);
+          const uint32_t sc      = ins.arg(3);
+          if (resId < idBound) {
+            baseVarOf[resId] = resId;
+            if (resType < idBound && ptrToFloat[resType]) {
+              if (sc == spv::StorageClassPrivate || sc == spv::StorageClassFunction)
+                isPrivateFloatVar[resId] = 1u;
+              else if (sc == spv::StorageClassOutput)
+                isOutputFloatVar[resId] = 1u;
+            }
+          }
+          break;
+        }
+        case spv::OpAccessChain:
+        case spv::OpInBoundsAccessChain: {
+          const uint32_t resId = ins.arg(2);
+          const uint32_t base  = ins.arg(3);
+          if (resId < idBound && base < idBound)
+            baseVarOf[resId] = baseVarOf[base] ? baseVarOf[base] : base;
+          break;
+        }
+        case spv::OpLoopMerge: {
+          hasLoop = true;
+          break;
+        }
+        case spv::OpLoad: {
+          const uint32_t resType = ins.arg(1);
+          const uint32_t resId   = ins.arg(2);
+          const uint32_t ptr     = ins.arg(3);
+          const uint32_t bvar    = (ptr < idBound && baseVarOf[ptr]) ? baseVarOf[ptr] : ptr;
+          if (bvar < idBound && isBuiltIn[bvar])
+            markTaint(resId);
+          InsRec r = {};
+          r.op       = op;
+          r.resId    = resId;
+          r.loadPtr  = bvar;
+          r.canRelax = (resType < idBound && isFloatType[resType]) ? 1u : 0u;
+          recs.push_back(r);
+          break;
+        }
+        case spv::OpStore: {
+          const uint32_t ptr  = ins.arg(1);
+          const uint32_t val  = ins.arg(2);
+          const uint32_t bvar = (ptr < idBound && baseVarOf[ptr]) ? baseVarOf[ptr] : ptr;
+          if (bvar < idBound && isBuiltIn[bvar])
+            markTaint(val);
+          InsRec r = {};
+          r.op       = op;
+          r.storePtr = bvar;
+          r.storeVal = val;
+          recs.push_back(r);
+          break;
+        }
+        case spv::OpImageSampleImplicitLod:
+        case spv::OpImageSampleExplicitLod:
+        case spv::OpImageSampleProjImplicitLod:
+        case spv::OpImageSampleProjExplicitLod: {
+          const uint32_t resType = ins.arg(1);
+          const uint32_t resId   = ins.arg(2);
+          markTaint(ins.arg(4)); // coordinate MUST stay highp FP32
+          for (uint32_t k = 6u; k < len; ++k)
+            markTaint(ins.arg(k)); // explicit Bias/Lod/Grad operands
+          InsRec r = {};
+          r.op       = op;
+          r.resId    = resId;
+          r.canRelax = (resType < idBound && isFloatType[resType]) ? 1u : 0u;
+          recs.push_back(r);
+          break;
+        }
+        case spv::OpImageSampleDrefImplicitLod:
+        case spv::OpImageSampleDrefExplicitLod:
+        case spv::OpImageSampleProjDrefImplicitLod:
+        case spv::OpImageSampleProjDrefExplicitLod: {
+          const uint32_t resType = ins.arg(1);
+          const uint32_t resId   = ins.arg(2);
+          markTaint(ins.arg(4)); // coordinate MUST stay highp FP32
+          markTaint(ins.arg(5)); // shadow Dref MUST stay highp FP32
+          for (uint32_t k = 7u; k < len; ++k)
+            markTaint(ins.arg(k));
+          InsRec r = {};
+          r.op       = op;
+          r.resId    = resId;
+          r.canRelax = (resType < idBound && isFloatType[resType]) ? 1u : 0u;
+          recs.push_back(r);
+          break;
+        }
+        case spv::OpImageFetch: {
+          markTaint(ins.arg(4));
+          for (uint32_t k = 6u; k < len; ++k)
+            markTaint(ins.arg(k));
+          break;
+        }
+        case spv::OpImageGather:
+        case spv::OpImageDrefGather: {
+          markTaint(ins.arg(4));
+          markTaint(ins.arg(5));
+          for (uint32_t k = 7u; k < len; ++k)
+            markTaint(ins.arg(k));
+          break;
+        }
+        case spv::OpDPdx:
+        case spv::OpDPdy:
+        case spv::OpDPdxFine:
+        case spv::OpDPdyFine:
+        case spv::OpDPdxCoarse:
+        case spv::OpDPdyCoarse:
+        case spv::OpFwidth:
+        case spv::OpConvertFToS:
+        case spv::OpConvertFToU:
+        case spv::OpBitcast:
+        case spv::OpIsNan:
+        case spv::OpIsInf: {
+          markTaint(ins.arg(3));
+          break;
+        }
+        case spv::OpFOrdEqual:
+        case spv::OpFUnordEqual:
+        case spv::OpFOrdNotEqual:
+        case spv::OpFUnordNotEqual:
+        case spv::OpFOrdLessThan:
+        case spv::OpFUnordLessThan:
+        case spv::OpFOrdGreaterThan:
+        case spv::OpFUnordGreaterThan:
+        case spv::OpFOrdLessThanEqual:
+        case spv::OpFUnordLessThanEqual:
+        case spv::OpFOrdGreaterThanEqual:
+        case spv::OpFUnordGreaterThanEqual: {
+          // Keep float comparison operands at FP32 so DX9 cmp/slt/sge material masks
+          // never flip when small positive values flush to 0 in FP16.
+          markTaint(ins.arg(3));
+          markTaint(ins.arg(4));
+          break;
+        }
+        case spv::OpPhi: {
+          const uint32_t resType = ins.arg(1);
+          InsRec r = {};
+          r.op         = op;
+          r.resId      = ins.arg(2);
+          r.extraStart = static_cast<uint32_t>(extraInIds.size());
+          for (uint32_t k = 3u; k + 1u < len; k += 2u) {
+            uint32_t valId = ins.arg(k);
+            if (r.inCount < 4u)
+              r.inIds[r.inCount++] = valId;
+            else {
+              extraInIds.push_back(valId);
+              r.extraCount++;
+            }
+          }
+          r.canRelax = (resType < idBound && isFloatType[resType]) ? 1u : 0u;
+          recs.push_back(r);
+          break;
+        }
+        case spv::OpFNegate: {
+          const uint32_t resType = ins.arg(1);
+          InsRec r = {};
+          r.op       = op;
+          r.resId    = ins.arg(2);
+          r.inIds[0] = ins.arg(3);
+          r.inCount  = 1u;
+          r.canRelax = (resType < idBound && isFloatType[resType]) ? 1u : 0u;
+          recs.push_back(r);
+          break;
+        }
+        case spv::OpFAdd:
+        case spv::OpFSub:
+        case spv::OpFMul:
+        case spv::OpFDiv:
+        case spv::OpFRem:
+        case spv::OpFMod:
+        case spv::OpDot:
+        case spv::OpVectorTimesScalar:
+        case spv::OpMatrixTimesScalar:
+        case spv::OpVectorTimesMatrix:
+        case spv::OpMatrixTimesVector: {
+          const uint32_t resType = ins.arg(1);
+          InsRec r = {};
+          r.op       = op;
+          r.resId    = ins.arg(2);
+          r.inIds[0] = ins.arg(3);
+          r.inIds[1] = ins.arg(4);
+          r.inCount  = 2u;
+          // Keep OpFDiv result AND operands at FP32 so small denominators never flush
+          // to 0.0 in FP16 before dividing (prevents +Inf/NaN black pixels on shadows/lighting).
+          if (op == spv::OpFDiv) {
+            markTaint(r.resId);
+            markTaint(r.inIds[0]);
+            markTaint(r.inIds[1]);
+          }
+          r.canRelax = (op != spv::OpFDiv && resType < idBound && isFloatType[resType]) ? 1u : 0u;
+          recs.push_back(r);
+          break;
+        }
+        case spv::OpExtInst: {
+          const uint32_t resType = ins.arg(1);
+          const uint32_t resId   = ins.arg(2);
+          const uint32_t extSet  = ins.arg(3);
+          const uint32_t extOp   = ins.arg(4);
+          const bool safe = (extSet == glslStd450Id && isSafeRelaxedGlslExtInst(extOp));
+          if (safe) {
+            InsRec r = {};
+            r.op    = op;
+            r.resId = resId;
+            for (uint32_t k = 5u; k < len && r.inCount < 4u; ++k)
+              r.inIds[r.inCount++] = ins.arg(k);
+            r.canRelax = (resType < idBound && isFloatType[resType]) ? 1u : 0u;
+            recs.push_back(r);
+          } else {
+            // Non-relaxed transcendentals (Pow/Exp2/Log2/InverseSqrt/Sin/Cos/Normalize)
+            // MUST keep both their result AND all operands at FP32.
+            markTaint(resId);
+            for (uint32_t k = 5u; k < len; ++k)
+              markTaint(ins.arg(k));
+          }
+          break;
+        }
+        case spv::OpCompositeConstruct: {
+          const uint32_t resType = ins.arg(1);
+          InsRec r = {};
+          r.op    = op;
+          r.resId = ins.arg(2);
+          for (uint32_t k = 3u; k < len && r.inCount < 4u; ++k)
+            r.inIds[r.inCount++] = ins.arg(k);
+          r.canRelax = (resType < idBound && isFloatType[resType]) ? 1u : 0u;
+          recs.push_back(r);
+          break;
+        }
+        case spv::OpCompositeExtract: {
+          const uint32_t resType = ins.arg(1);
+          InsRec r = {};
+          r.op       = op;
+          r.resId    = ins.arg(2);
+          r.inIds[0] = ins.arg(3);
+          r.inCount  = 1u;
+          r.canRelax = (resType < idBound && isFloatType[resType]) ? 1u : 0u;
+          recs.push_back(r);
+          break;
+        }
+        case spv::OpCompositeInsert:
+        case spv::OpVectorShuffle: {
+          const uint32_t resType = ins.arg(1);
+          InsRec r = {};
+          r.op       = op;
+          r.resId    = ins.arg(2);
+          r.inIds[0] = ins.arg(3);
+          r.inIds[1] = ins.arg(4);
+          r.inCount  = 2u;
+          r.canRelax = (resType < idBound && isFloatType[resType]) ? 1u : 0u;
+          recs.push_back(r);
+          break;
+        }
+        case spv::OpSelect: {
+          const uint32_t resType = ins.arg(1);
+          InsRec r = {};
+          r.op       = op;
+          r.resId    = ins.arg(2);
+          r.inIds[0] = ins.arg(4);
+          r.inIds[1] = ins.arg(5);
+          r.inCount  = 2u;
+          r.canRelax = (resType < idBound && isFloatType[resType]) ? 1u : 0u;
+          recs.push_back(r);
+          break;
+        }
+        default:
+          break;
+      }
+    }
+
+    const int nRecs = static_cast<int>(recs.size());
+    std::vector<uint8_t> varHighpLoad(idBound, 0u);
+    std::vector<int>     maxHighpLoadIdx(idBound, -1);
+
+    for (int iter = 0; iter < 6; ++iter) {
+      bool changed = false;
+      for (int i = nRecs - 1; i >= 0; --i) {
+        const InsRec& r = recs[i];
+        if (r.resId != 0u && r.resId < idBound && highpTaint[r.resId]) {
+          for (uint8_t k = 0u; k < r.inCount; ++k) {
+            const uint32_t src = r.inIds[k];
+            if (src != 0u && src < idBound && !highpTaint[src]) {
+              highpTaint[src] = 1u;
+              changed = true;
+            }
+          }
+          for (uint16_t k = 0u; k < r.extraCount; ++k) {
+            const uint32_t src = extraInIds[r.extraStart + k];
+            if (src != 0u && src < idBound && !highpTaint[src]) {
+              highpTaint[src] = 1u;
+              changed = true;
+            }
+          }
+          if (r.op == spv::OpLoad && r.loadPtr != 0u && r.loadPtr < idBound) {
+            const int targetIdx = hasLoop ? nRecs : i;
+            if (!varHighpLoad[r.loadPtr] || maxHighpLoadIdx[r.loadPtr] < targetIdx) {
+              varHighpLoad[r.loadPtr] = 1u;
+              maxHighpLoadIdx[r.loadPtr] = targetIdx;
+              changed = true;
+            }
+          }
+        }
+        if (r.op == spv::OpStore && r.storePtr != 0u && r.storePtr < idBound) {
+          if (varHighpLoad[r.storePtr] && i < maxHighpLoadIdx[r.storePtr]) {
+            if (r.storeVal != 0u && r.storeVal < idBound && !highpTaint[r.storeVal]) {
+              highpTaint[r.storeVal] = 1u;
+              changed = true;
+            }
+          }
+        }
+      }
+      if (!changed)
+        break;
+    }
+
+    std::vector<uint8_t> decorated(idBound, 0u);
+    uint32_t relaxedCount = 0u;
+    auto emitRelaxed = [&](uint32_t id) {
+      if (id != 0u && id < idBound && !decorated[id] && !highpTaint[id] && !isBuiltIn[id]) {
+        decorated[id] = 1u;
+        mod.decorate(id, spv::DecorationRelaxedPrecision);
+        relaxedCount++;
+      }
+    };
+
+    for (uint32_t id = 1u; id < idBound; ++id) {
+      if (isOutputFloatVar[id])
+        emitRelaxed(id);
+      else if (isPrivateFloatVar[id] && !varHighpLoad[id])
+        emitRelaxed(id);
+    }
+
+    for (int i = 0; i < nRecs; ++i) {
+      const InsRec& r = recs[i];
+      if (r.canRelax && r.resId != 0u)
+        emitRelaxed(r.resId);
+    }
+
+    static std::atomic<uint32_t> s_loggedCount{0};
+    if (relaxedCount > 0u) {
+      uint32_t n = s_loggedCount.fetch_add(1u, std::memory_order_relaxed);
+      if (n < 3u) {
+        Logger::info(str::format("DxsoCompiler: FP16 RelaxedPrecision applied to PS (",
+          relaxedCount, " IDs relaxed, idBound=", idBound, ")"));
+      }
+    }
+  }
 
   DxsoCompiler::DxsoCompiler(
     const std::string&        fileName,
@@ -227,6 +718,16 @@ namespace dxvk {
       m_entryPointInterfaces.size(),
       m_entryPointInterfaces.data());
     m_module.setDebugName(m_entryPointId, "main");
+
+    // Optional experimental FP16 (RelaxedPrecision) pass for mobile Pixel Shaders.
+    // Skips Vertex Shaders, depth-writing shaders (oDepth), and untextured shaders
+    // (shadow-map / depth-only / solid fills).
+    if (m_programInfo.type() == DxsoProgramTypes::PixelShader
+     && isRelaxedPrecisionPsEnabled()
+     && m_ps.oDepth.id == 0
+     && m_usedSamplers != 0) {
+      applyRelaxedPrecisionPs(m_module);
+    }
   }
 
 
