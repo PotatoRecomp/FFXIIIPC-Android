@@ -93,12 +93,21 @@ Context::Context(Vulkan& vk,
         VK_IMAGE_ASPECT_COLOR_BIT, in1);
 
     // prepare render data
+    // prepare render data (pre-allocate per-slot CommandPool, CommandBuffers, Semaphores & Fences
+    // once so present() performs zero per-frame Vulkan allocations and recycles pool memory via vkResetCommandPool)
     for (size_t i = 0; i < 8; i++) {
         auto& data = this->data.at(i);
+        data.commandPool = Core::CommandPool(vk.device);
+        data.cmdBuffer1 = Core::CommandBuffer(vk.device, data.commandPool);
         data.internalSemaphores.resize(vk.generationCount);
         data.outSemaphores.resize(vk.generationCount);
         data.completionFences.resize(vk.generationCount);
         data.cmdBuffers2.resize(vk.generationCount);
+        for (size_t pass = 0; pass < vk.generationCount; pass++) {
+            data.internalSemaphores.at(pass) = Core::Semaphore(vk.device);
+            data.completionFences.at(pass) = Core::Fence(vk.device);
+            data.cmdBuffers2.at(pass) = Core::CommandBuffer(vk.device, data.commandPool);
+        }
     }
 
     // create shader chains
@@ -132,19 +141,21 @@ void Context::present(Vulkan& vk,
         int inSem, const std::vector<int>& outSem) {
     auto& data = this->data.at(this->frameIdx % 8);
 
-    // 3. wait for completion of previous frame in this slot
-    if (data.shouldWait)
-        for (auto& fence : data.completionFences)
+    // 3. wait for completion of previous frame in this slot, reset fences & reset command pool
+    if (data.shouldWait) {
+        for (auto& fence : data.completionFences) {
             if (!fence.wait(vk.device, UINT64_MAX))
                 throw LSFG::vulkan_error(VK_TIMEOUT, "Fence wait timed out");
-    data.shouldWait = true;
+            fence.reset(vk.device);
+        }
+        data.shouldWait = false;
+    }
+    data.commandPool.reset(vk.device);
 
     // 1. create mipmaps and process input image
     if (inSem >= 0) data.inSemaphore = Core::Semaphore(vk.device, inSem);
-    for (size_t i = 0; i < vk.generationCount; i++)
-        data.internalSemaphores.at(i) = Core::Semaphore(vk.device);
 
-    data.cmdBuffer1 = Core::CommandBuffer(vk.device, vk.commandPool);
+    data.cmdBuffer1.resetState();
     data.cmdBuffer1.begin();
 
 #ifdef __ANDROID__
@@ -175,10 +186,9 @@ void Context::present(Vulkan& vk,
         auto& outSemaphore = data.outSemaphores.at(pass);
         if (inSem >= 0) outSemaphore = Core::Semaphore(vk.device, outSem.empty() ? -1 : outSem.at(pass));
         auto& completionFence = data.completionFences.at(pass);
-        completionFence = Core::Fence(vk.device);
 
         auto& buf2 = data.cmdBuffers2.at(pass);
-        buf2 = Core::CommandBuffer(vk.device, vk.commandPool);
+        buf2.resetState();
         buf2.begin();
 
 #ifdef __ANDROID__
@@ -218,6 +228,7 @@ void Context::present(Vulkan& vk,
         buf2.submit(vk.device.getComputeQueue(), completionFence,
             { internalSemaphore }, std::nullopt,
             signals, std::nullopt);
+        data.shouldWait = true;
     }
 
     this->frameIdx++;
@@ -246,12 +257,21 @@ Context::Context(Vulkan& vk,
             VK_IMAGE_ASPECT_COLOR_BIT, ahb);
     }
 
+    // prepare render data (pre-allocate per-slot CommandPool, CommandBuffers, Semaphores & Fences
+    // once so present() performs zero per-frame Vulkan allocations and recycles pool memory via vkResetCommandPool)
     for (size_t i = 0; i < 8; i++) {
         auto& data = this->data.at(i);
+        data.commandPool = Core::CommandPool(vk.device);
+        data.cmdBuffer1 = Core::CommandBuffer(vk.device, data.commandPool);
         data.internalSemaphores.resize(vk.generationCount);
         data.outSemaphores.resize(vk.generationCount);
         data.completionFences.resize(vk.generationCount);
         data.cmdBuffers2.resize(vk.generationCount);
+        for (size_t pass = 0; pass < vk.generationCount; pass++) {
+            data.internalSemaphores.at(pass) = Core::Semaphore(vk.device);
+            data.completionFences.at(pass) = Core::Fence(vk.device);
+            data.cmdBuffers2.at(pass) = Core::CommandBuffer(vk.device, data.commandPool);
+        }
     }
 
     this->mipmaps = Shaders::Mipmaps(vk, this->inImg_0, this->inImg_1);

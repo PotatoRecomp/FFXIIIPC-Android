@@ -10,7 +10,8 @@
 using namespace LSFG::Core;
 
 CommandPool::CommandPool(const Core::Device& device) {
-    // create command pool
+    // create command pool (recycled per-slot via vkResetCommandPool without TRANSIENT_BIT
+    // so older Adreno/Mali Vulkan 1.1 drivers avoid transient-pool quirks)
     const VkCommandPoolCreateInfo desc{
         .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
         .queueFamilyIndex = device.getComputeFamilyIdx()
@@ -28,4 +29,12 @@ CommandPool::CommandPool(const Core::Device& device) {
             delete commandPoolHandle;
         }
     );
+}
+
+void CommandPool::reset(const Core::Device& device) const {
+    if (!this->commandPool || *this->commandPool == VK_NULL_HANDLE)
+        return;
+    auto res = vkResetCommandPool(device.handle(), *this->commandPool, 0);
+    if (res != VK_SUCCESS)
+        throw LSFG::vulkan_error(res, "Unable to reset command pool");
 }

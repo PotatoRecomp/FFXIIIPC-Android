@@ -26,6 +26,9 @@ namespace LSFG::Core {
         ///
         CommandPool(const Core::Device& device);
 
+        /// Reset the command pool, recycling all command buffer memory back to the pool.
+        void reset(const Core::Device& device) const;
+
         /// Get the Vulkan handle.
         [[nodiscard]] auto handle() const { return *this->commandPool; }
 

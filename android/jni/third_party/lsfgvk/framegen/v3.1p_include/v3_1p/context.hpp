@@ -3,6 +3,7 @@
 #include "core/image.hpp"
 #include "core/semaphore.hpp"
 #include "core/fence.hpp"
+#include "core/commandpool.hpp"
 #include "core/commandbuffer.hpp"
 #include "shaders/alpha.hpp"
 #include "shaders/beta.hpp"
@@ -78,6 +79,7 @@ namespace LSFG_3_1P {
             std::vector<Core::Semaphore> outSemaphores; // signaled when each pass is done
             std::vector<Core::Fence> completionFences; // fence for completion of each pass
 
+            Core::CommandPool commandPool; // per-slot pool reset each cycle (destroyed AFTER cmd buffers)
             Core::CommandBuffer cmdBuffer1;
             std::vector<Core::CommandBuffer> cmdBuffers2; // command buffers for second step
 

@@ -93,6 +93,11 @@ namespace LSFG::Core {
             const std::vector<Semaphore>& signalSemaphores = {},
             std::optional<std::vector<uint64_t>> signalSemaphoreValues = std::nullopt);
 
+        /// Mark command buffer back to Empty after its owning CommandPool was reset.
+        void resetState() {
+            if (this->state) *this->state = CommandBufferState::Empty;
+        }
+
         /// Get the state of the command buffer.
         [[nodiscard]] CommandBufferState getState() const { return *this->state; }
         /// Get the Vulkan handle.

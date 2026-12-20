@@ -1845,10 +1845,11 @@ int ff13_lsfg_present(const FF13LsfgPresentArgs *args) {
     int64_t workOutsideNs = (S.lastReturnNs > 0) ? std::max<int64_t>(0, tStart - S.lastReturnNs) : 33333333ll;
     if (S.lastNativeNs > 0) {
         double dt = (double)(tStart - S.lastNativeNs);
-        /* Only update smoothIntervalNs when the game/DXVK had breathing room outside
-         * ff13_lsfg_present (>= 4 ms) so pacing can never create a positive feedback loop. */
-        if (workOutsideNs >= 4000000ll && dt >= 8e6 && dt <= 100e6) {
-            S.smoothIntervalNs = S.smoothIntervalNs * 0.85 + dt * 0.15;
+        if (dt >= 8e6 && dt <= 100e6) {
+            /* Track real frame interval smoothly every frame (faster when not back-pressured,
+             * gentler under heavy GPU load) so pacing stays continuous without stale cliffs. */
+            double alpha = (workOutsideNs >= 4000000ll) ? 0.15 : 0.05;
+            S.smoothIntervalNs = S.smoothIntervalNs * (1.0 - alpha) + dt * alpha;
         }
     }
     S.lastNativeNs = tStart;
@@ -1938,15 +1939,20 @@ int ff13_lsfg_present(const FF13LsfgPresentArgs *args) {
                          args->presentMode == (uint32_t)VK_PRESENT_MODE_FIFO_RELAXED_KHR);
     int64_t spacingNs = 0;
     /* In FIFO VSync mode, SurfaceFlinger hardware-paces every present to display VSync (16.67 ms),
-     * so sleeping on dxvk-submit is pure waste. In MAILBOX/IMMEDIATE mode, pace only when DXVK
-     * is not back-pressured (workOutsideNs >= 4 ms) and cap strictly so T1 is never throttled. */
-    if (!isFifo && workOutsideNs >= 4000000ll) {
+     * so sleeping on dxvk-submit is pure waste. In MAILBOX/IMMEDIATE mode, compute a smooth
+     * continuous gap (no binary 0ms <-> 13ms cliff) trimmed by worker wait time so generated
+     * and native frames stay evenly separated without double-stalling dxvk-submit. */
+    if (!isFifo) {
+        int64_t workerWaitNs = std::max<int64_t>(0, tAfterWorkerWait - tStart);
         double targetGap = S.smoothIntervalNs / (double)totalOutputs;
-        if (S.smoothIntervalNs < 20e6) {
-            spacingNs = std::clamp<int64_t>((int64_t)(targetGap * 0.7), 1000000ll, 7000000ll);
-        } else {
-            spacingNs = std::clamp<int64_t>((int64_t)(targetGap * 0.85), 2000000ll, 13000000ll);
-        }
+        double capNs = (S.smoothIntervalNs < 20e6) ? 7.0e6 : 13.0e6;
+        double baseGap = std::clamp(targetGap * ((S.smoothIntervalNs < 20e6) ? 0.70 : 0.85), 2.0e6, capNs);
+        double headroom = std::clamp((double)workOutsideNs / 6.0e6, 0.0, 1.0);
+        double budgetNs = std::max(0.0, S.smoothIntervalNs * 0.80 - (double)workerWaitNs);
+        double desiredNs = std::min(baseGap * (0.25 + 0.75 * headroom),
+                                    budgetNs / (double)std::max<size_t>(1, S.genCount));
+        double minSepNs = std::min(3.5e6, baseGap);
+        spacingNs = (int64_t)std::max(desiredNs, minSepNs);
     }
 
     VkFence  jobFences[kMaxJobFences]{};
