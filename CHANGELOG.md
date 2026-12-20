@@ -6,7 +6,31 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 
 ---
 
-## [Unreleased] — Beta 13 (LSFG Zero-Leak Per-Slot Pool & Smooth Pacing, Isolated Cheat Gate, 8-Tab RE4Wii Settings Layout, LIVE Presets & `RadialBlur` Fix)
+## [Unreleased] — Beta 14 (Audio Mixer Unpin & 200 ms Cushion, 1-Tap Dummy FMV `SKIP`, Non-Blocking Deduplicated Cheat Trace)
+
+> **Scope note:** Addresses the three Beta 13 Discord field issues (audio crackling on 2-big-core Android SoCs, Lite Edition dummy FMV `SKIP` UX, and synchronous `fflush()` spam when `Verbose Cheat Trace Log` is enabled) packaged into **Beta 14 (`versionCode 14`, `ff13-beta14-android-arm64.apk`)**.
+
+### Fixed
+- **Android Audio Crackling / Underrun on 2-Big-Core SoCs ([xaudio2.c](runtime/com/xaudio2.c)):**
+  - Root cause: `CreateMasteringVoice` runs on `T1` (pinned to big cores), so `pthread_create` inherited `T1`'s big-core affinity mask onto `xa_engine_thread_sdl` on Linux/Android, locking the audio mixer to compete with `T1` + `DxvkCsThread` on 2-big-core devices (such as Helio G85 `mt6768` / Unisoc T606) while 6 LITTLE cores sat idle, with only a `100 ms` `SDL_QueueAudio` cushion that emptied during `150–400 ms` shader/battle spikes.
+  - Called `rt_affinity_allow_all_cores()` at the start of `xa_engine_thread_sdl()` so the `-10` nice audio mixer can run on any free core, and doubled the AAudio/SDL2 lookahead buffer from `100 ms` (`10 × 10 ms`) to `200 ms` (`20 × 10 ms`, logged as `queue=200ms`).
+- **1-Tap `SKIP` for Lite Edition Dummy FMV & Clickable Hint Pill ([TouchOverlayView.java](android/app/src/main/java/com/shiinobu/ff13/TouchOverlayView.java)):**
+  - Root cause: FF13 requires `PAUSE` (`BIT_START`) followed by `SKIP` (`BIT_SELECT`) to skip an FMV, so tapping `SKIP` directly during a missing-FMV dummy stream (despite the `"Lite Edition (No FMV) · Tap SKIP"` hint) had no effect until the player manually pressed `PAUSE` first.
+  - Added a self-cancelling one-shot `triggerDummyFmvSkipMacro()` (`BIT_START` `90 ms` -> `160 ms` gap -> `BIT_SELECT` `90 ms`, OR'd into `recomputeAndPush()` via `macroBtnMask`, cancelled on `clearAllPointers()` / `onDetachedFromWindow()` / dummy FMV exit) triggered by tapping either `SKIP` or the `"Lite Edition (No FMV) · Tap SKIP"` pill while a dummy Bink2 stream is active (`nativeIsBinkDummy() != 0`), while preserving manual `PAUSE -> SKIP` and normal gameplay Navi-Map (`BIT_SELECT`) behavior untouched.
+- **Deduplicated & Non-Blocking `Verbose Cheat Trace Log` ([ff13_cheats.c](runtime/cheats/ff13_cheats.c)):**
+  - Root cause: `cheat_trace()` routed through `cheat_log()` with a synchronous `fflush(g_cheat_log_fp)` on every line, and `rt_wrap_4B8270` (`max_stats`) logged `max_stats ... eff=99999 (was=99999)` on every re-clamp (`32–50` synchronous SD-card flushes in a single battle frame on `T1`).
+  - Split `cheat_log_v(is_trace, ...)` so control/gate/latch/stats events flush immediately while `cheat_trace()` batches file flushes to at most once per second, suppressed redundant `max_stats` trace lines when `now == was`, and skipped zero-delta `cp_add` / `gil_add` / `tp_add` trace noise.
+
+### Verified (Isolated Checks & Builds — Live Device Verification Pending)
+- **Isolated checks:** `python tools/verify/difftest.py` (`46/46 PASSED`, `exit code 0`) and isolated `ff13_cheats.c` trace dedup/flush C unit test (`test_cheat_trace.exe`, `5/5 PASSED`, `0` warnings, `exit code 0`).
+- **Builds:**
+  - Windows x64: `tools/build/build_win.ps1 -OptLevel -O2 -ThinLto -PgoProfile ".../ff13_final_win.profdata" -LiftedJobs 4` (`exit code 0`).
+  - Android ARM64: `tools/build/build_android.ps1 -LiftedOpt -O2 -ThinLto -PgoProfile ".../ff13_android.profdata" -LiftedJobs 3 -Beta -BetaNumber 14` (`exit code 0`, `ff13-beta14-android-arm64.apk`, `137.58 MB`, `versionCode 14`, v3-signed).
+- **Live on device:** Pending (no ADB device connected during Beta 14 build; field verification needed on Helio G85 `mt6768` audio stability, Helio G99 `mt6789` 1-tap dummy FMV `SKIP` & combat trace log, and Redmi `2209116AG`).
+
+---
+
+## [Beta 13] — 2026-12-20 (LSFG Zero-Leak Per-Slot Pool & Smooth Pacing, Isolated Cheat Gate, 8-Tab RE4Wii Settings Layout, LIVE Presets & `RadialBlur` Fix)
 
 > **Scope note:** Addresses all Beta 10–12 field reports plus the isolated Cheat Gate and 8-tab settings reorganization packaged into **Beta 13 (`versionCode 13`, `ff13-beta13-android-arm64.apk`)**, verified live on Windows x64 (`ff13_host.exe`) and Redmi Note 10 Pro (`2209116AG`, Adreno 618, System Stock Vulkan 1.1).
 

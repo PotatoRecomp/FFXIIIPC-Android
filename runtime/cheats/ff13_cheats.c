@@ -165,15 +165,18 @@ static void cheat_ensure_log_lock(void) {
     }
 }
 
-static void cheat_log(const char *fmt, ...) {
+static time_t g_cheat_last_flush_sec = 0;
+
+static void cheat_log_v(int is_trace, const char *fmt, va_list ap) {
     char msg[512];
-    va_list ap;
-    va_start(ap, fmt);
     vsnprintf(msg, sizeof(msg), fmt, ap);
-    va_end(ap);
 
     uint64_t frame = rt_d3d9_get_present_count();
-    rt_log("[cheat] [f=%llu] %s", (unsigned long long)frame, msg);
+    if (is_trace) {
+        rt_log("[cheat] [f=%llu] trace: %s", (unsigned long long)frame, msg);
+    } else {
+        rt_log("[cheat] [f=%llu] %s", (unsigned long long)frame, msg);
+    }
 
     cheat_ensure_log_lock();
     rt_mutex_lock(&g_cheat_log_lock);
@@ -188,22 +191,32 @@ static void cheat_log(const char *fmt, ...) {
 #else
         localtime_r(&now, &tmbuf);
 #endif
-        fprintf(g_cheat_log_fp, "%02d:%02d:%02d [f=%llu] %s\n",
+        fprintf(g_cheat_log_fp, "%02d:%02d:%02d [f=%llu] %s%s\n",
                 tmbuf.tm_hour, tmbuf.tm_min, tmbuf.tm_sec,
-                (unsigned long long)frame, msg);
-        fflush(g_cheat_log_fp);
+                (unsigned long long)frame, is_trace ? "trace: " : "", msg);
+        /* Control/gate/stats events flush immediately; high-frequency trace lines batch
+         * at most 1 flush/sec so verbose tracing never stalls T1 on SD-card I/O. */
+        if (!is_trace || now != g_cheat_last_flush_sec) {
+            fflush(g_cheat_log_fp);
+            g_cheat_last_flush_sec = now;
+        }
     }
     rt_mutex_unlock(&g_cheat_log_lock);
 }
 
-static void cheat_trace(const char *fmt, ...) {
-    if (!g_cheat_active.trace_log) return;
-    char msg[512];
+static void cheat_log(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(msg, sizeof(msg), fmt, ap);
+    cheat_log_v(0, fmt, ap);
     va_end(ap);
-    cheat_log("trace: %s", msg);
+}
+
+static void cheat_trace(const char *fmt, ...) {
+    if (!g_cheat_active.trace_log) return;
+    va_list ap;
+    va_start(ap, fmt);
+    cheat_log_v(1, fmt, ap);
+    va_end(ap);
 }
 
 static RtCheatOpts cheat_default_opts(void) {
@@ -931,7 +944,7 @@ void rt_wrap_4B8270(CPU *c, void (*orig)(CPU *)) {
         }
     }
 
-    if (boosted) {
+    if (boosted && now != was) {
         cheat_trace("max_stats ch=0x%08X idx=%u eff=%u (was=%u)", ch, idx, now, was);
     }
 }
@@ -954,7 +967,9 @@ void rt_wrap_B6C620(CPU *c, void (*orig)(CPU *)) {
     g_real_gil = (uint32_t)v;
     g_real_gil_have = 1;
     g_cheat_stats.gil_ops++;
-    cheat_trace("gil_add delta=%+d -> real=%u (locked %u)", delta, g_real_gil, FF13_CAP_GIL);
+    if (delta != 0) {
+        cheat_trace("gil_add delta=%+d -> real=%u (locked %u)", delta, g_real_gil, FF13_CAP_GIL);
+    }
 
     orig(c);
     g = cheat_get_global_party();
@@ -1000,7 +1015,9 @@ void rt_wrap_B6FFD0(CPU *c, void (*orig)(CPU *)) {
     g_real_cp[idx] = (uint32_t)v;
     g_real_cp_have[idx] = 1;
     g_cheat_stats.cp_ops++;
-    cheat_trace("cp_add char=%d delta=%+d -> real=%u (locked %u)", idx, delta, g_real_cp[idx], FF13_CAP_CP);
+    if (delta != 0) {
+        cheat_trace("cp_add char=%d delta=%+d -> real=%u (locked %u)", idx, delta, g_real_cp[idx], FF13_CAP_CP);
+    }
 
     orig(c);
     M32(r + FF13_OFF_CHAR_CP) = FF13_CAP_CP;
@@ -1037,7 +1054,9 @@ void rt_wrap_B6A170(CPU *c, void (*orig)(CPU *)) {
     if (v > FF13_CAP_TP) v = FF13_CAP_TP;
     g_real_tp = v;
     g_cheat_stats.tp_ops++;
-    cheat_trace("tp_add delta=+%u -> real=%u (locked %u)", (unsigned)delta, g_real_tp, FF13_CAP_TP);
+    if (delta != 0u) {
+        cheat_trace("tp_add delta=+%u -> real=%u (locked %u)", (unsigned)delta, g_real_tp, FF13_CAP_TP);
+    }
 
     orig(c);
     if (g) M32(g + FF13_OFF_G_TP) = FF13_CAP_TP;
