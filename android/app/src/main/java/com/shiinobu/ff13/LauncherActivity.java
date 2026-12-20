@@ -169,17 +169,13 @@ public class LauncherActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (getIntent().getBooleanExtra(EXTRA_RESTART, false)) return;
+        settings.reloadIfChanged();
         if (hasStoragePermission()) {
             settings.ensureWorkspaceDirs(this);
         }
         FF13Log.mergePendingNativeSession(FF13Log.resolveLogDir(this, settings));
         FF13Log.recordProcessExitReasons(this, settings);
-        if (permCard != null) {
-            permCard.setVisibility(hasStoragePermission() ? View.GONE : View.VISIBLE);
-        }
-        if (gplStatView != null) {
-            gplStatView.setText("Shader Cache: " + settings.gplPrecompileStatusLabel(this));
-        }
+        buildPage();
         refreshVerify();
     }
 
@@ -297,20 +293,8 @@ public class LauncherActivity extends Activity {
         // 6. Card: Game Data & CLEAN Build Verification
         buildGameDataCard(pageList);
 
-        // 7. Card: Graphics & Resolution
-        buildGraphicsCard(pageList);
-
-        // 8. Card: Effects & Raw Performance
-        buildEffectsCard(pageList);
-
-        // 9. Card: Performance & Audio
-        buildPerfAudioCard(pageList);
-
-        // 10. Card: GPU Driver & DXVK
-        buildGpuDxvkCard(pageList);
-
-        // 11. Card: Frame Generation (LSFG 3.1)
-        buildLsfgCard(pageList);
+        // 7..12. Unified Single-Gate Settings Cards (exact same controls & storage as In-Game Quick Menu)
+        SettingsPanel.buildAllSections(this, pageList, settings, false, launcherSettingsCb, this::buildPage);
 
         // 12. Centered footer utility buttons (DOAX3S style)
         LinearLayout utilRow = new LinearLayout(this);
@@ -407,295 +391,25 @@ public class LauncherActivity extends Activity {
         card.addView(btnRow, brLp);
     }
 
-    private void buildGraphicsCard(LinearLayout parent) {
-        LinearLayout card = makeCard(parent, "Graphics & Display",
-            "Resolution, MSAA, and shadow map size apply on launch. Lowering resolution or disabling MSAA gives huge TBDR gains.");
-
-        sectionLabel(card, "Internal Resolution");
-        String[] resShort = new String[] { "240p", "360p", "480p", "540p", "576p FSR Q", "720p", "1080p" };
-        addChipGrid(card, resShort, settings.resPresetIndex(), 3, idx -> {
-            settings.setResolution(AppSettings.RES_PRESETS[idx][0], AppSettings.RES_PRESETS[idx][1]);
-            buildPage();
-        });
-
-        sectionLabel(card, "3D MSAA (FF13 default is 4x)");
-        addChipRow(card, new String[] { "Off (0x)", "2x MSAA", "4x MSAA" }, settings.msaaIndex(), idx -> {
-            settings.setMsaaSamples(AppSettings.MSAA_VALUES[idx]);
-            buildPage();
-        });
-
-        sectionLabel(card, "Shadow Map Size");
-        addChipRow(card, new String[] { "256", "512", "1024" }, settings.shadowResIndex(), idx -> {
-            settings.setShadowRes(AppSettings.SHADOW_RES_VALUES[idx]);
-            buildPage();
-        });
-
-        sectionLabel(card, "Aspect Ratio");
-        addChipRow(card, new String[] { "16:9 Fit", "Fill / Stretch" }, settings.aspectMode(), idx -> {
-            settings.setAspectMode(idx);
-            buildPage();
-        });
-
-        sectionLabel(card, "AMD FSR 1.0 Upscaling");
-        addChipRow(card, new String[] { "Off", "RCAS", "EASU+RCAS" }, settings.fsrMode(), idx -> {
-            settings.setFsrMode(idx);
-            buildPage();
-        });
-    }
-
-    private void buildEffectsCard(LinearLayout parent) {
-        LinearLayout card = makeCard(parent, "Effects & Raw Performance",
-            "Live reversible engine-level effect toggles (also editable in-game via \u2699).");
-
-        sectionLabel(card, "1-Click Preset");
-        LinearLayout presetRow = new LinearLayout(this);
-        presetRow.setOrientation(LinearLayout.HORIZONTAL);
-        TextView pDef = pillButton("Default", false);
-        pDef.setTextSize(12.5f); pDef.setSingleLine(true); pDef.setPadding(dp(8), dp(10), dp(8), dp(10));
-        pDef.setOnClickListener(v -> { settings.applyGfxPreset(0); buildPage(); });
-        TextView pPerf = pillButton("Performance", false);
-        pPerf.setTextSize(12.5f); pPerf.setSingleLine(true); pPerf.setPadding(dp(8), dp(10), dp(8), dp(10));
-        pPerf.setOnClickListener(v -> { settings.applyGfxPreset(1); buildPage(); });
-        TextView pUltra = pillButton("Ultra Raw", false);
-        pUltra.setTextSize(12.5f); pUltra.setSingleLine(true); pUltra.setPadding(dp(8), dp(10), dp(8), dp(10));
-        pUltra.setOnClickListener(v -> { settings.applyGfxPreset(2); buildPage(); });
-        presetRow.addView(pDef, weight1(0));
-        presetRow.addView(pPerf, weight1(dp(6)));
-        presetRow.addView(pUltra, weight1(dp(6)));
-        card.addView(presetRow, matchWrap());
-
-        addSwitchRow(card, "PostFX Master (Glare / DOF / Blur)", null, settings.gfxPostFx(), v -> settings.setGfxPostFx(v));
-        sectionLabel(card, "Shadows (Half-Rate cuts shadow GPU cost 50%)");
-        int[] shModes = new int[] { 1, 2, 0 };
-        int shIdx = settings.gfxShadowsMode() == 1 ? 0 : (settings.gfxShadowsMode() == 2 ? 1 : 2);
-        addChipRow(card, new String[] { "Full", "Half-Rate", "Off" }, shIdx, idx -> {
-            settings.setGfxShadowsMode(shModes[idx]);
-            buildPage();
-        });
-        addSwitchRow(card, "Bloom / Glare", null, settings.gfxBloom(), v -> settings.setGfxBloom(v));
-        addSwitchRow(card, "Depth of Field (DOF)", null, settings.gfxDof(), v -> settings.setGfxDof(v));
-        addSwitchRow(card, "Blur & Radial Blur", null, settings.gfxBlur(), v -> settings.setGfxBlur(v));
-        addSwitchRow(card, "Volumetric Light", null, settings.gfxVolLight(), v -> settings.setGfxVolLight(v));
-        addSwitchRow(card, "VFX Particles", null, settings.gfxParticles(), v -> settings.setGfxParticles(v));
-        addSwitchRow(card, "Distance Fog", null, settings.gfxFog(), v -> settings.setGfxFog(v));
-
-        sectionLabel(card, "Dynamic Lighting");
-        addChipRow(card, new String[] { "Full", "No Point", "Simple" }, settings.gfxLightingMode(), idx -> {
-            settings.setGfxLightingMode(idx);
-            buildPage();
-        });
-
-        sectionLabel(card, "Texture Filtering");
-        addChipRow(card, new String[] { "Default", "Bilinear", "Fastest" }, settings.gfxTexFilter(), idx -> {
-            settings.setGfxTexFilter(idx);
-            buildPage();
-        });
-
-        sectionLabel(card, "Texture Detail (Mipmap LOD Bias)");
-        addChipRow(card, new String[] { "0 (Sharp)", "+1", "+2 (Max Save)" }, settings.gfxMipLodBias(), idx -> {
-            settings.setGfxMipLodBias(idx);
-            buildPage();
-        });
-
-        sectionLabel(card, "Draw Distance (Safe Prop/Object Culling)");
-        addChipRow(card, new String[] { "Full", "High", "Med", "Low", "ULow" }, settings.gfxDrawDistance(), idx -> {
-            settings.setGfxDrawDistance(idx);
-            buildPage();
-        });
-    }
-
-    private void buildPerfAudioCard(LinearLayout parent) {
-        LinearLayout card = makeCard(parent, "Performance, Pacing & Audio", null);
-
-        addSwitchRow(card, "Unlock Engine Frame Pacer",
-            "Breaks Crystal Tools 30/20/15 FPS quantization trap (+54-60% FPS on mid-range SoCs).",
-            settings.unlockFramePacer(), v -> settings.setUnlockFramePacer(v));
-
-        sectionLabel(card, "FPS Cap");
-        addChipRow(card, new String[] { "Unlimited", "30", "40", "60" }, settings.fpsCapIndex(), idx -> {
-            settings.setFpsCap(AppSettings.FPS_CAPS[idx]);
-            buildPage();
-        });
-
-        sectionLabel(card, "Performance Overlay");
-        addChipRow(card, new String[] { "Off", "Minimal", "Compact", "Full+Graph" }, settings.hudMode(), idx -> {
-            settings.setHudMode(idx);
-            buildPage();
-        });
-        addSwitchRow(card, "Thermal Backoff Control", "Adaptive worker backoff when device heats up.",
-            settings.thermalControl(), v -> settings.setThermalControl(v));
-
-        sectionLabel(card, "Audio CPU Mode");
-        addChipRow(card, new String[] { "Normal", "Low-CPU", "Silent" }, settings.audioPerfMode(), idx -> {
-            settings.setAudioPerfMode(idx);
-            buildPage();
-        });
-    }
-
-    private void buildGpuDxvkCard(LinearLayout parent) {
-        LinearLayout card = makeCard(parent, "GPU Driver & DXVK", null);
-
-        GpuDrivers.Driver active = GpuDrivers.find(this, settings.gpuDriverId());
-        String drvLabel = active != null ? ("\u25CF  " + active.label()) : "\u25CB  System Stock Vulkan";
-        TextView drvTxt = text(drvLabel, 13.5f, active != null ? OK : TEXT, true);
-        drvTxt.setPadding(0, dp(4), 0, dp(8));
-        card.addView(drvTxt);
-
-        LinearLayout drvBtns = new LinearLayout(this);
-        drvBtns.setOrientation(LinearLayout.HORIZONTAL);
-        TextView pickDrv = pillButton("Import Turnip .zip", false);
-        pickDrv.setOnClickListener(v -> {
+    private final SettingsPanel.HostCallbacks launcherSettingsCb = new SettingsPanel.HostCallbacks() {
+        @Override public void onSettingsChanged() {}
+        @Override public void onRestartSettingChanged(String label) {}
+        @Override public void onRequestSwitchDriver() { openDriverChooser(); }
+        @Override public void onRequestPickDriverZip() {
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             i.addCategory(Intent.CATEGORY_OPENABLE);
             i.setType("*/*");
             startActivityForResult(i, REQ_PICK_DRIVER);
-        });
-        drvBtns.addView(pickDrv, weight1(0));
-
-        TextView switchDrv = pillButton("Switch Driver", false);
-        switchDrv.setOnClickListener(v -> openDriverChooser());
-        drvBtns.addView(switchDrv, weight1(dp(8)));
-        card.addView(drvBtns, matchWrap());
-
-        addSwitchRow(card, "Vulkan GPL Fast-Link (Auto Hybrid Fallback)",
-            "Uses VK_EXT_graphics_pipeline_library on Vulkan 1.3 / custom Turnip drivers; falls back to Hybrid Cache on Stock 1.1/1.2.",
-            settings.dxvkGpl(), v -> { settings.setDxvkGpl(v); buildPage(); });
-
-        gplStatView = text("Shader Cache: " + settings.gplPrecompileStatusLabel(this), 11.5f, SUB, false);
-        gplStatView.setPadding(0, dp(4), 0, dp(6));
-        card.addView(gplStatView);
-
-        TextView preFull = pillButton("Pre-compile Shaders (Full)", false);
-        preFull.setOnClickListener(v -> launchPrecompile(false));
-        card.addView(preFull, matchWrap());
-
-        addSwitchRow(card, "DXVK Async Pipelines (Flicker-Free)",
-            "Compiles blended VFX pipelines off-thread while keeping 3D characters/world synchronous.",
-            settings.dxvkAsync(), v -> settings.setDxvkAsync(v));
-        addSwitchRow(card, "DXVK TBDR RenderPass Opt",
-            "Uses VK_KHR_load_store_op_none on tile-based mobile GPUs.",
-            settings.dxvkTbdrOpt(), v -> settings.setDxvkTbdrOpt(v));
-        addSwitchRow(card, "FP16 Pixel Shaders (Experimental Mali Boost)",
-            "Relaxes pixel color/lighting math to FP16 (UV/depth stay FP32). Triggers 1x shader re-compile.",
-            settings.dxvkFp16(), v -> { settings.setDxvkFp16(v); buildPage(); });
-        addSwitchRow(card, "VSync (presentInterval=1)", null, settings.dxvkVsync(), v -> settings.setDxvkVsync(v));
-
-        LinearLayout cacheRow = new LinearLayout(this);
-        cacheRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams crLp = matchWrap();
-        crLp.topMargin = dp(8);
-        TextView clrDxvk = pillButton("Clear DXVK Cache", false);
-        clrDxvk.setOnClickListener(v -> {
-            File d = settings.dxvkCacheDir();
-            AppSettings.deleteRecursively(d);
-            d.mkdirs();
-            if (getCacheDir() != null) {
-                AppSettings.deleteRecursively(new File(getCacheDir(), "mesa_shader_cache"));
-                AppSettings.deleteRecursively(new File(getCacheDir(), "xdg_cache"));
-            }
-            buildPage();
-            Toast.makeText(this, "DXVK, GPL & Mesa shader caches cleared.", Toast.LENGTH_SHORT).show();
-        });
-        TextView clrLsfg = pillButton("Clear LSFG Cache", false);
-        clrLsfg.setOnClickListener(v -> {
-            File d = settings.lsfgCacheDir();
-            AppSettings.deleteRecursively(d);
-            d.mkdirs();
-            Toast.makeText(this, "LSFG SPIR-V cache cleared.", Toast.LENGTH_SHORT).show();
-        });
-        cacheRow.addView(clrDxvk, weight1(0));
-        cacheRow.addView(clrLsfg, weight1(dp(8)));
-        card.addView(cacheRow, crLp);
-    }
-
-    private void buildLsfgCard(LinearLayout parent) {
-        LinearLayout card = makeCard(parent, "Frame Generation (Lossless)",
-            "Requires Lossless.dll from your own copy of Lossless Scaling.");
-
-        String dll = settings.resolveLsfgDll(this);
-        boolean hasDll = !dll.isEmpty();
-        TextView dllTxt = text(hasDll ? "\u25CF  Lossless.dll ready" : "\u25CB  Lossless.dll missing",
-            13f, hasDll ? OK : WARN, true);
-        dllTxt.setPadding(0, dp(4), 0, dp(8));
-        card.addView(dllTxt);
-
-        TextView pickDll = pillButton(hasDll ? "Change Lossless.dll" : "Pick Lossless.dll", false);
-        pickDll.setOnClickListener(v -> {
+        }
+        @Override public void onRequestPrecompileFull() { launchPrecompile(false); }
+        @Override public void onRequestPickLsfgDll() {
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             i.addCategory(Intent.CATEGORY_OPENABLE);
             i.setType("*/*");
             startActivityForResult(i, REQ_PICK_LSFG);
-        });
-        card.addView(pickDll, wrap());
-
-        // Multiplier row: disabled & dimmed when Lossless.dll is missing
-        LinearLayout multWrap = new LinearLayout(this);
-        multWrap.setOrientation(LinearLayout.VERTICAL);
-        sectionLabel(multWrap, "Multiplier");
-        int multIdx = hasDll ? Math.max(0, Math.min(3, settings.lsfgMultiplier() - 1)) : 0;
-        addChipRow(multWrap, new String[] { "Off", "2x", "3x", "4x" }, multIdx, idx -> {
-            if (!hasDll) return;
-            settings.setLsfgMultiplier(idx + 1);
-            buildPage();
-        });
-        setSectionEnabled(multWrap, hasDll);
-        card.addView(multWrap, matchWrap());
-
-        // Sub-options below Multiplier: disabled & dimmed when Lossless.dll is missing OR Multiplier is Off
-        boolean lsfgActive = hasDll && settings.lsfgMultiplier() > 1;
-        LinearLayout subWrap = new LinearLayout(this);
-        subWrap.setOrientation(LinearLayout.VERTICAL);
-        sectionLabel(subWrap, "Flow Scale (25-35% recommended for mobile GPU)");
-        int[] flowVals = new int[] { 25, 35, 50, 75, 100 };
-        int curFlow = settings.lsfgFlowScale();
-        int flowIdx = curFlow <= 30 ? 0 : (curFlow <= 42 ? 1 : (curFlow <= 62 ? 2 : (curFlow <= 85 ? 3 : 4)));
-        addChipRow(subWrap, new String[] { "25%", "35%", "50%", "75%", "100%" }, flowIdx, idx -> {
-            if (!lsfgActive) return;
-            settings.setLsfgFlowScale(flowVals[idx]);
-            buildPage();
-        });
-        sectionLabel(subWrap, "LSFG Compute Resolution (keeps native frames crisp)");
-        int[] maxHVals = new int[] { 432, 480, 540, 0 };
-        int curMaxH = settings.lsfgMaxHeight();
-        int maxHIdx = (curMaxH == 0) ? 3 : (curMaxH <= 448 ? 0 : (curMaxH <= 500 ? 1 : 2));
-        addChipRow(subWrap, new String[] { "432p", "480p", "540p", "Native" }, maxHIdx, idx -> {
-            if (!lsfgActive) return;
-            settings.setLsfgMaxHeight(maxHVals[idx]);
-            buildPage();
-        });
-        addSwitchRow(subWrap, "Auto-Bypass during Bink2 FMV", null, settings.lsfgBypassFmv(), v -> {
-            if (lsfgActive) settings.setLsfgBypassFmv(v);
-        });
-        setSectionEnabled(subWrap, lsfgActive);
-        card.addView(subWrap, matchWrap());
-    }
-
-    private static void setSectionEnabled(View v, boolean enabled) {
-        v.setEnabled(enabled);
-        v.setAlpha(enabled ? 1.0f : 0.35f);
-        if (v instanceof ViewGroup) {
-            ViewGroup vg = (ViewGroup) v;
-            for (int i = 0; i < vg.getChildCount(); i++) {
-                View child = vg.getChildAt(i);
-                child.setEnabled(enabled);
-                child.setClickable(enabled);
-                if (child instanceof ViewGroup) {
-                    setChildEnabledDeep((ViewGroup) child, enabled);
-                }
-            }
         }
-    }
-
-    private static void setChildEnabledDeep(ViewGroup vg, boolean enabled) {
-        for (int i = 0; i < vg.getChildCount(); i++) {
-            View child = vg.getChildAt(i);
-            child.setEnabled(enabled);
-            child.setClickable(enabled);
-            if (child instanceof ViewGroup) {
-                setChildEnabledDeep((ViewGroup) child, enabled);
-            }
-        }
-    }
+        @Override public void onCacheCleared() { buildPage(); }
+    };
 
     private void openDriverChooser() {
         List<GpuDrivers.Driver> installed = GpuDrivers.installed(this);

@@ -51,6 +51,7 @@ public class FF13Activity extends SDLActivity {
     public static native void    nativeFlushLog();
 
     private AppSettings settings;
+    private AppSettings.RestartSnapshot launchSnapshot;
     private TouchOverlayView touchOverlay;
     private LayoutEditor layoutEditor;
     private boolean menuPaused = false;
@@ -110,6 +111,8 @@ public class FF13Activity extends SDLActivity {
     protected void onCreate(Bundle savedInstanceState) {
         FF13Log.installCrashHandler(this, "GAME_JAVA");
         settings = new AppSettings(this);
+        settings.reloadIfChanged();
+        launchSnapshot = settings.captureRestartSnapshot();
         settings.ensureWorkspaceDirs(this);
         FF13Log.mergePendingNativeSession(FF13Log.resolveLogDir(this, settings));
         FF13Log.recordProcessExitReasons(this, settings);
@@ -413,7 +416,7 @@ public class FF13Activity extends SDLActivity {
         if (touchOverlay != null) touchOverlay.clearTouchState();
         inLayoutEditor = false;
         setMenuPaused(true);
-        android.app.Dialog dlg = SettingsDialog.show(this, settings, true, new SettingsDialog.Callbacks() {
+        android.app.Dialog dlg = SettingsDialog.show(this, settings, true, launchSnapshot, new SettingsDialog.Callbacks() {
             @Override public void onSettingsChanged() {
                 applySurfaceAspectMode();
                 applyLiveNativeSettings();

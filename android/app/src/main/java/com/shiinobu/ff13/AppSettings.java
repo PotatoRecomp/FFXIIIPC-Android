@@ -5,6 +5,15 @@ import android.content.SharedPreferences;
 import android.system.Os;
 import android.util.Log;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.Set;
 
 /**
  * Persistent player settings shared between LauncherActivity and FF13Activity.
@@ -124,16 +133,176 @@ public final class AppSettings {
         0x10, 0x13, 0x2A, 0x39
     };
 
-    private final SharedPreferences prefs;
+    /**
+     * Atomic cross-process file-backed key-value store (replaces broken MODE_MULTI_PROCESS
+     * SharedPreferences on Android 6-16). Both LauncherActivity (main) and FF13Activity (:game)
+     * read and write the exact same file with automatic reload-on-change and atomic rename.
+     */
+    private static final class CrossProcessStore {
+        private final File file;
+        private final Properties props = new Properties();
+        private long lastMtime = -1L;
+        private long lastLen = -1L;
+
+        CrossProcessStore(Context ctx) {
+            Context appCtx = ctx.getApplicationContext();
+            File dir = appCtx.getFilesDir();
+            if (dir != null && !dir.exists()) dir.mkdirs();
+            this.file = new File(dir, "ff13_settings.properties");
+            synchronized (this) {
+                if (!file.isFile() || file.length() == 0L) {
+                    migrateFromLegacyPrefs(appCtx);
+                } else {
+                    loadFromDiskLocked();
+                }
+            }
+        }
+
+        @SuppressWarnings("deprecation")
+        private void migrateFromLegacyPrefs(Context appCtx) {
+            try {
+                SharedPreferences legacy = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                Map<String, ?> all = legacy.getAll();
+                if (all != null) {
+                    for (Map.Entry<String, ?> e : all.entrySet()) {
+                        if (e.getKey() != null && e.getValue() != null) {
+                            props.setProperty(e.getKey(), String.valueOf(e.getValue()));
+                        }
+                    }
+                }
+            } catch (Exception ex) {
+                Log.w(TAG, "Legacy SharedPreferences migration warning: " + ex.getMessage());
+            }
+            saveToDiskLocked();
+        }
+
+        private void loadFromDiskLocked() {
+            if (!file.isFile()) return;
+            Properties fresh = new Properties();
+            try (FileInputStream fis = new FileInputStream(file)) {
+                fresh.load(fis);
+                props.clear();
+                props.putAll(fresh);
+                lastMtime = file.lastModified();
+                lastLen = file.length();
+            } catch (Exception ex) {
+                Log.w(TAG, "Failed to read settings file: " + ex.getMessage());
+            }
+        }
+
+        synchronized void reloadIfChanged() {
+            if (!file.isFile()) return;
+            long m = file.lastModified();
+            long l = file.length();
+            if (m != lastMtime || l != lastLen) {
+                loadFromDiskLocked();
+            }
+        }
+
+        private void saveToDiskLocked() {
+            File tmp = new File(file.getParentFile(), "ff13_settings.properties.tmp." + android.os.Process.myPid());
+            try (FileOutputStream fos = new FileOutputStream(tmp, false)) {
+                props.store(fos, "ff13-recomp unified cross-process settings");
+                fos.flush();
+                try { fos.getFD().sync(); } catch (Exception ignored) {}
+            } catch (Exception ex) {
+                Log.w(TAG, "Failed to write settings temp file: " + ex.getMessage());
+                tmp.delete();
+                return;
+            }
+            if (!tmp.renameTo(file)) {
+                try (FileInputStream fin = new FileInputStream(tmp);
+                     FileOutputStream fout = new FileOutputStream(file, false)) {
+                    byte[] buf = new byte[16384];
+                    int n;
+                    while ((n = fin.read(buf)) > 0) fout.write(buf, 0, n);
+                    fout.flush();
+                } catch (Exception ex) {
+                    Log.w(TAG, "Fallback settings write failed: " + ex.getMessage());
+                }
+                tmp.delete();
+            }
+            lastMtime = file.lastModified();
+            lastLen = file.length();
+        }
+
+        synchronized boolean contains(String key) {
+            reloadIfChanged();
+            return props.containsKey(key);
+        }
+
+        synchronized String getString(String key, String defVal) {
+            reloadIfChanged();
+            String v = props.getProperty(key);
+            return v != null ? v : defVal;
+        }
+
+        synchronized int getInt(String key, int defVal) {
+            reloadIfChanged();
+            String v = props.getProperty(key);
+            if (v == null) return defVal;
+            try { return Integer.parseInt(v.trim()); } catch (Exception e) { return defVal; }
+        }
+
+        synchronized boolean getBoolean(String key, boolean defVal) {
+            reloadIfChanged();
+            String v = props.getProperty(key);
+            if (v == null) return defVal;
+            String s = v.trim();
+            if ("true".equalsIgnoreCase(s) || "1".equals(s)) return true;
+            if ("false".equalsIgnoreCase(s) || "0".equals(s)) return false;
+            return defVal;
+        }
+
+        synchronized float getFloat(String key, float defVal) {
+            reloadIfChanged();
+            String v = props.getProperty(key);
+            if (v == null) return defVal;
+            try { return Float.parseFloat(v.trim()); } catch (Exception e) { return defVal; }
+        }
+
+        Editor edit() { return new Editor(); }
+
+        final class Editor {
+            private boolean clearAll = false;
+            private final Map<String, String> puts = new LinkedHashMap<>();
+            private final Set<String> removes = new HashSet<>();
+
+            Editor clear() { clearAll = true; puts.clear(); removes.clear(); return this; }
+            Editor putString(String k, String v) {
+                if (v == null) { removes.add(k); puts.remove(k); }
+                else { puts.put(k, v); removes.remove(k); }
+                return this;
+            }
+            Editor putInt(String k, int v)         { puts.put(k, String.valueOf(v)); removes.remove(k); return this; }
+            Editor putBoolean(String k, boolean v) { puts.put(k, v ? "true" : "false"); removes.remove(k); return this; }
+            Editor putFloat(String k, float v)     { puts.put(k, String.valueOf(v)); removes.remove(k); return this; }
+            Editor remove(String k)                { removes.add(k); puts.remove(k); return this; }
+
+            boolean commit() {
+                synchronized (CrossProcessStore.this) {
+                    reloadIfChanged();
+                    if (clearAll) props.clear();
+                    for (String rk : removes) props.remove(rk);
+                    for (Map.Entry<String, String> e : puts.entrySet()) {
+                        props.setProperty(e.getKey(), e.getValue());
+                    }
+                    saveToDiskLocked();
+                    return true;
+                }
+            }
+        }
+    }
+
+    private final CrossProcessStore prefs;
 
     private static final int PREFS_SCHEMA_VERSION = 5;
 
-    @SuppressWarnings("deprecation")
     public AppSettings(Context ctx) {
-        prefs = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE | Context.MODE_MULTI_PROCESS);
+        prefs = new CrossProcessStore(ctx);
         int ver = prefs.getInt("prefs_schema_version", 1);
         if (ver < PREFS_SCHEMA_VERSION) {
-            SharedPreferences.Editor ed = prefs.edit().putInt("prefs_schema_version", PREFS_SCHEMA_VERSION);
+            CrossProcessStore.Editor ed = prefs.edit().putInt("prefs_schema_version", PREFS_SCHEMA_VERSION);
             if (ver < 2) {
                 ed.putBoolean("dxvk_tbdr_opt", true)
                   .putBoolean("dxvk_async", true);
@@ -148,6 +317,11 @@ public final class AppSettings {
                 migrateAutoDxvkConfToV5();
             }
         }
+    }
+
+    /** Force-check disk for changes written by another process (:game / :precompile / Launcher). */
+    public void reloadIfChanged() {
+        prefs.reloadIfChanged();
     }
 
     // ---- Paths (Unified Opsi A workspace under <gameDir>, default /sdcard/FF13-Recomp) ----
@@ -580,9 +754,85 @@ public final class AppSettings {
     public int audioPerfMode()          { return prefs.getInt("audio_perf_mode", 0); }
     public void setAudioPerfMode(int m) { prefs.edit().putInt("audio_perf_mode", Math.max(0, Math.min(2, m))).commit(); }
 
+    /** Returns active effects preset index: 0=Default, 1=Performance, 2=Ultra Raw, -1=Custom. */
+    public int activeGfxPreset() {
+        int sh = gfxShadowsMode();
+        boolean bl = gfxBloom(), df = gfxDof(), br = gfxBlur(), vl = gfxVolLight();
+        boolean pf = gfxPostFx(), pa = gfxParticles(), fg = gfxFog();
+        int lt = gfxLightingMode(), tf = gfxTexFilter(), ld = gfxMipLodBias(), dd = gfxDrawDistance();
+        if (sh == 1 && bl && df && br && vl && pf && lt == 0 && pa && fg && tf == 0 && ld == 0 && dd == 0) {
+            return 0;
+        }
+        if (sh == 2 && !bl && !df && !br && !vl && pf && lt == 1 && pa && fg && tf == 1 && ld == 1 && dd == 1) {
+            return 1;
+        }
+        if (sh == 0 && !bl && !df && !br && !vl && !pf && lt == 2 && !pa && !fg && tf == 2 && ld == 2 && dd == 3) {
+            return 2;
+        }
+        return -1;
+    }
+
+    public String activeGfxPresetName() {
+        int p = activeGfxPreset();
+        if (p == 0) return "Default";
+        if (p == 1) return "Performance";
+        if (p == 2) return "UltraRaw";
+        return "Custom";
+    }
+
+    /** Snapshot of all restart-only settings captured when :game launches. */
+    public static final class RestartSnapshot {
+        public final int resW, resH, msaa, shadowRes, maxLat, compilerThreads;
+        public final String gpuDriverId;
+        public final boolean gpl, async, tbdr, fp16, vsync, lenientClear, floatEmu;
+
+        RestartSnapshot(AppSettings s) {
+            this.resW = s.resWidth();
+            this.resH = s.resHeight();
+            this.msaa = s.msaaSamples();
+            this.shadowRes = s.shadowRes();
+            this.gpuDriverId = s.gpuDriverId();
+            this.gpl = s.dxvkGpl();
+            this.async = s.dxvkAsync();
+            this.tbdr = s.dxvkTbdrOpt();
+            this.fp16 = s.dxvkFp16();
+            this.vsync = s.dxvkVsync();
+            this.lenientClear = s.dxvkLenientClear();
+            this.floatEmu = s.dxvkFloatEmu();
+            this.maxLat = s.dxvkMaxLatency();
+            this.compilerThreads = s.dxvkCompilerThreads();
+        }
+    }
+
+    public RestartSnapshot captureRestartSnapshot() {
+        reloadIfChanged();
+        return new RestartSnapshot(this);
+    }
+
+    /** List human-readable names of restart-only settings that differ from the active game session. */
+    public List<String> changedRestartLabels(RestartSnapshot base) {
+        List<String> out = new ArrayList<>();
+        if (base == null) return out;
+        reloadIfChanged();
+        if (resWidth() != base.resW || resHeight() != base.resH) out.add("Resolution");
+        if (msaaSamples() != base.msaa) out.add("MSAA");
+        if (shadowRes() != base.shadowRes) out.add("Shadow Map Size");
+        if (!gpuDriverId().equals(base.gpuDriverId)) out.add("GPU Driver");
+        if (dxvkGpl() != base.gpl) out.add("Vulkan GPL");
+        if (dxvkAsync() != base.async) out.add("DXVK Async");
+        if (dxvkTbdrOpt() != base.tbdr) out.add("DXVK TBDR");
+        if (dxvkFp16() != base.fp16) out.add("FP16 Shaders");
+        if (dxvkVsync() != base.vsync) out.add("VSync");
+        if (dxvkLenientClear() != base.lenientClear) out.add("Lenient Clear");
+        if (dxvkFloatEmu() != base.floatEmu) out.add("Float Emulation");
+        if (dxvkMaxLatency() != base.maxLat) out.add("Max Frame Latency");
+        if (dxvkCompilerThreads() != base.compilerThreads) out.add("Compiler Threads");
+        return out;
+    }
+
     /** 1-click graphics presets: 0=Default Visual, 1=Performance, 2=Ultra Raw FPS. */
     public void applyGfxPreset(int preset) {
-        SharedPreferences.Editor e = prefs.edit();
+        CrossProcessStore.Editor e = prefs.edit();
         if (preset == 0) {
             e.putInt("gfx_msaa", 0)
              .putInt("gfx_shadow_res", 1024)
@@ -1124,7 +1374,7 @@ public final class AppSettings {
     }
 
     public void resetKeyMap() {
-        SharedPreferences.Editor e = prefs.edit();
+        CrossProcessStore.Editor e = prefs.edit();
         for (int i = 0; i < DEFAULT_DIK.length; i++) e.remove("dik_map_" + i);
         e.commit();
     }

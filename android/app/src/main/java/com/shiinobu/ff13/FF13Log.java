@@ -146,6 +146,8 @@ public final class FF13Log {
             sb.append("Workspace: ").append(settings.gameDir())
               .append(" | Render: ").append(settings.resWidth()).append("x").append(settings.resHeight())
               .append(" MSAA=").append(settings.msaaSamples())
+              .append(" FpsCap=").append(settings.fpsCap())
+              .append(" Preset=").append(settings.activeGfxPresetName())
               .append(" PacerUnlock=").append(settings.unlockFramePacer() ? 1 : 0)
               .append(" Async=").append(settings.dxvkAsync() ? 1 : 0)
               .append(" TBDR=").append(settings.dxvkTbdrOpt() ? 1 : 0)
