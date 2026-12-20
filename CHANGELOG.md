@@ -6,7 +6,35 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 
 ---
 
-## [Unreleased] — Beta 12 (LSFG `error -2` Pyramid Clamp & Slab Suballocator Hardening + FP16 Pixel Shaders v2 Visual Fix)
+## [Unreleased] — Beta 13 (LSFG Zero-Leak Per-Slot Pool & Smooth Pacing, Unified Single-Gate Settings + Restart Warnings & `RadialBlur` Live-Toggle Fix)
+
+> **Scope note:** Addresses all Beta 10–12 field reports packaged into **Beta 13 (`versionCode 13`, `ff13-beta13-android-arm64.apk`)**, verified live on Redmi Note 10 Pro (`2209116AG`, Adreno 618, System Stock Vulkan 1.1).
+
+### Added
+- **Unified Single-Gate Settings Architecture (Storage + UI) & Mandatory Restart Warnings ([AppSettings.java](android/app/src/main/java/com/shiinobu/ff13/AppSettings.java), [SettingsPanel.java](android/app/src/main/java/com/shiinobu/ff13/SettingsPanel.java), [SettingsDialog.java](android/app/src/main/java/com/shiinobu/ff13/SettingsDialog.java), [LauncherActivity.java](android/app/src/main/java/com/shiinobu/ff13/LauncherActivity.java), [FF13Activity.java](android/app/src/main/java/com/shiinobu/ff13/FF13Activity.java), [FF13Log.java](android/app/src/main/java/com/shiinobu/ff13/FF13Log.java)):**
+  - Replaced deprecated cross-process `SharedPreferences` (`MODE_MULTI_PROCESS`) with an atomic file-backed `CrossProcessStore` (`files/ff13_settings.properties`, auto-migrated from legacy prefs, mtime+length live reload across `main` / `:game` / `:precompile`, atomic `.tmp.<pid>` + `sync()` + `renameTo()`), eliminating Launcher ↔ In-Game settings desyncs.
+  - Built shared `SettingsPanel` controller used by both `LauncherActivity` (removing ~300 lines of duplicated cards) and `SettingsDialog`, featuring unmistakable high-contrast emerald `ON` / dark-slate `OFF` pill toggles, `ACTIVE: DEFAULT / PERFORMANCE / ULTRA RAW / CUSTOM` preset badges, an amber `PostFX Master is OFF` banner that dims its 4 bypassed child toggles (`Bloom`, `DOF`, `Blur`, `VolLight`), and `LIVE` / `RESTART` pill tags.
+  - Added `RestartSnapshot` tracking from `FF13Activity.onCreate()`, a persistent amber top banner (`⚠ Restart required to apply: <list> [Restart Now]`) across all Quick Menu tabs, and a mandatory `Restart Required` confirmation modal when clicking `Resume` with pending restart-only changes.
+  - Added `FpsCap=` and `Preset=` to `FF13Log.deviceBanner()` and `[d3d9] fps_cap` runtime logging.
+
+### Fixed
+- **Fatal LSFG Memory Leak (`+7.56 MB/s` on ARM Mali) & Smooth MAILBOX Frame Pacing ([commandpool.hpp](android/jni/third_party/lsfgvk/framegen/include/core/commandpool.hpp), [commandpool.cpp](android/jni/third_party/lsfgvk/framegen/src/core/commandpool.cpp), [commandbuffer.hpp](android/jni/third_party/lsfgvk/framegen/include/core/commandbuffer.hpp), [v3.1p_include/v3_1p/context.hpp](android/jni/third_party/lsfgvk/framegen/v3.1p_include/v3_1p/context.hpp), [v3.1p_src/context.cpp](android/jni/third_party/lsfgvk/framegen/v3.1p_src/context.cpp), [v3.1_include/v3_1/context.hpp](android/jni/third_party/lsfgvk/framegen/v3.1_include/v3_1/context.hpp), [v3.1_src/context.cpp](android/jni/third_party/lsfgvk/framegen/v3.1_src/context.cpp), [ff13_lsfg.cpp](android/jni/ff13_lsfg.cpp)):**
+  - Root cause: `lsfgvk` `Context::present()` allocated 2 `VkCommandBuffer`s + `VkSemaphore` + `VkFence` every frame from a single `VkCommandPool` without ever calling `vkResetCommandPool()`, leaking ~`7.56 MB/s` of command-stream arena pages on Mali until device freeze.
+  - Moved a dedicated `Core::CommandPool` into each of the 8 `RenderData` ring slots (declared before command buffers for LIFO destruction), pre-allocated `cmdBuffer1`, `cmdBuffers2`, `internalSemaphores`, and `completionFences` once in both constructors, and recycled each slot via `fence.wait()` + `fence.reset()` + `commandPool.reset()` (`vkResetCommandPool`, zero per-frame Vulkan allocations/frees, without `TRANSIENT_BIT` for Adreno/Mali 1.1 safety).
+  - Replaced the binary `workOutsideNs >= 4ms` pacing cliff (`0.0ms <-> 13.0ms` oscillation) in `ff13_lsfg.cpp` with a continuous pacing ramp bounded by `workerWaitNs` and a `3.5 ms` minimum MAILBOX separation floor.
+- **Live Preset Toggle `SIGSEGV (0x0C0C0C19)` in `RadialBlur::IsActive` & Mid-Frame Race ([rt.h](runtime/loader/rt.h), [crt_overrides.c](runtime/loader/crt_overrides.c), [d3d9_bridge.cpp](runtime/graphics/d3d9_bridge.cpp)):**
+  - Buffered live `g_rt_gfx` mutations in `g_rt_gfx_pending` and latched them atomically at frame boundaries via `rt_gfx_latch_frame()` from `on_present_completed()`, deduplicated `[gfx] opts:` logs, and added pointer-bounds guards in `rt_wrap_CC37A0` (`RadialBlur::IsActive`).
+  - Updated `bc_probe_mode_for()` in `d3d9_bridge.cpp` to query `CheckDeviceFormat(DXT1 / ETC2)` before texture creation, eliminating spurious `err: D3D9: Cannot create texture` log entries on Stock Vulkan.
+
+### Verified (Live Redmi `2209116AG` Beta 13)
+- **Build:** `tools/build/build_android.ps1 -LiftedOpt -O2 -ThinLto -PgoProfile ".../ff13_android.profdata" -LiftedJobs 3 -Beta -BetaNumber 13` (`exit code 0`, `ff13-beta13-android-arm64.apk`, `137.43 MB`, `versionCode 13`, v3-signed).
+- **Live on Redmi `2209116AG` (Adreno 618, System Stock Vulkan `1.1.128`, `1024×576`, `Save Data 01` Hanging Edge 3D):**
+  - **LSFG Zero-Leak & Smooth Pacing:** 60s 3D soak test & 13+ min (`27,420+` frames) held `TOTAL PSS` flat (`763–787 MB`, `0 MB/s` climb); Title `pace=4.1–5.7 ms` (`100.4–116.8 fps`), 3D Hanging Edge `Default` `pace=3.5–4.7 ms` (`39.9–40.4 fps` from `19.9–20.1 FPS` native), and live `LSFG 2x -> Off -> 2x` toggle completed with `0` `VK_ERROR_DEVICE_LOST` / `0` freeze.
+  - **Runtime & Single-Gate UI:** Live `Ultra Raw -> Default` preset switch in 3D Hanging Edge passed with `0` crash (`RadialBlur` fix verified); `app_process64_d3d9.log` recorded `0` `Cannot create texture` errors; Restart Required top banner + `Resume` modal triggered on `Resolution` and `Shadow Map Size` edits; cross-process `:game -> main` Launcher sync confirmed `Preset=Default LSFG=2x`.
+
+---
+
+## [Beta 12] — 2026-12-20 (LSFG `error -2` Pyramid Clamp & Slab Suballocator Hardening + FP16 Pixel Shaders v2 Visual Fix)
 
 > **Scope note:** Covers all changes from the **LSFG hardening pass** through the **FP16 v2 visual fix** packaged into **Beta 12 (`versionCode 12`, `ff13-beta12-android-arm64.apk`)**, verified live on Redmi Note 10 Pro (`2209116AG`, Adreno 618, System Stock Vulkan 1.1).
 
