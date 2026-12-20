@@ -296,13 +296,14 @@ typedef struct {
     int fog;              /* 1=On, 0=Off (FogShaderDriver::ApplyParam 0x00F82610) */
     int tex_filter;       /* 0=Game default, 1=Fast Bilinear (AF=1), 2=Point Mip */
     int mip_lod_bias;     /* 0=Default, 1=+1.0, 2=+2.0 */
+    int draw_distance;    /* 0=Full, 1=High, 2=Medium, 3=Low, 4=Ultra Low (octree distance+screen-size cull) */
 } RtGfxOpts;
 
 extern volatile RtGfxOpts g_rt_gfx;
 void rt_gfx_init_from_env(void);
 void rt_gfx_set_opts(int shadows, int bloom, int dof, int blur, int vol_light,
                      int postfx, int lighting_mode, int particles, int fog,
-                     int tex_filter, int mip_lod_bias);
+                     int tex_filter, int mip_lod_bias, int draw_distance);
 
 /* ---- Bink2 FMV state hooks (bink2.c -> LSFG FMV auto-bypass & post-close input guard) ---- */
 int      rt_bink2_is_playing(void);

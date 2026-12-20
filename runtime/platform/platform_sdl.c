@@ -253,12 +253,14 @@ Java_com_shiinobu_ff13_FF13Activity_nativeSetGfxOpts(
         JNIEnv *env, jclass cls,
         jint shadows, jboolean bloom, jboolean dof, jboolean blur,
         jboolean vol_light, jboolean postfx, jint lighting_mode,
-        jboolean particles, jboolean fog, jint tex_filter, jint mip_lod_bias) {
+        jboolean particles, jboolean fog, jint tex_filter, jint mip_lod_bias,
+        jint draw_distance) {
     (void)env; (void)cls;
     rt_gfx_set_opts(
         (int)shadows, bloom ? 1 : 0, dof ? 1 : 0, blur ? 1 : 0,
         vol_light ? 1 : 0, postfx ? 1 : 0, (int)lighting_mode,
-        particles ? 1 : 0, fog ? 1 : 0, (int)tex_filter, (int)mip_lod_bias);
+        particles ? 1 : 0, fog ? 1 : 0, (int)tex_filter, (int)mip_lod_bias,
+        (int)draw_distance);
 }
 
 JNIEXPORT void JNICALL

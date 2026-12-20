@@ -44,7 +44,8 @@ public class FF13Activity extends SDLActivity {
     public static native int     nativeGetShaderCompilePending();
     public static native void    nativeSetGfxOpts(int shadows, boolean bloom, boolean dof, boolean blur,
                                                   boolean volLight, boolean postfx, int lightingMode,
-                                                  boolean particles, boolean fog, int texFilter, int mipLodBias);
+                                                  boolean particles, boolean fog, int texFilter, int mipLodBias,
+                                                  int drawDistance);
     public static native void    nativeSetAudioPerfMode(int mode);
     public static native void    nativeSetFramePacerUnlock(boolean unlock);
     public static native void    nativeFlushLog();
@@ -385,7 +386,8 @@ public class FF13Activity extends SDLActivity {
                 settings.gfxParticles(),
                 settings.gfxFog(),
                 settings.gfxTexFilter(),
-                settings.gfxMipLodBias()
+                settings.gfxMipLodBias(),
+                settings.gfxDrawDistance()
             );
             nativeSetFsrConfig(settings.fsrMode(), settings.fsrSharpness());
             nativeSetLsfgBypassFmv(settings.lsfgBypassFmv());

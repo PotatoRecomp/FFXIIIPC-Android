@@ -573,6 +573,10 @@ public final class AppSettings {
     public int gfxMipLodBias()          { return prefs.getInt("gfx_mip_lod", 0); }
     public void setGfxMipLodBias(int m) { prefs.edit().putInt("gfx_mip_lod", Math.max(0, Math.min(2, m))).commit(); }
 
+    // 0=Full (off), 1=High, 2=Medium, 3=Low, 4=Ultra Low (octree distance+screen-size cull)
+    public int gfxDrawDistance()          { return prefs.getInt("gfx_draw_dist", 0); }
+    public void setGfxDrawDistance(int m) { prefs.edit().putInt("gfx_draw_dist", Math.max(0, Math.min(4, m))).commit(); }
+
     public int audioPerfMode()          { return prefs.getInt("audio_perf_mode", 0); }
     public void setAudioPerfMode(int m) { prefs.edit().putInt("audio_perf_mode", Math.max(0, Math.min(2, m))).commit(); }
 
@@ -594,6 +598,7 @@ public final class AppSettings {
              .putBoolean("gfx_fog", true)
              .putInt("gfx_tex_filter", 0)
              .putInt("gfx_mip_lod", 0)
+             .putInt("gfx_draw_dist", 0)
              .putInt("audio_perf_mode", 0)
              .putBoolean("dxvk_async", true)
              .putBoolean("dxvk_tbdr_opt", true);
@@ -612,6 +617,7 @@ public final class AppSettings {
              .putBoolean("gfx_fog", true)
              .putInt("gfx_tex_filter", 1)
              .putInt("gfx_mip_lod", 1)
+             .putInt("gfx_draw_dist", 1)
              .putInt("fsr_mode", FSR_OFF)
              .putInt("lsfg_multiplier", 1)
              .putInt("audio_perf_mode", 0)
@@ -632,6 +638,7 @@ public final class AppSettings {
              .putBoolean("gfx_fog", false)
              .putInt("gfx_tex_filter", 2)
              .putInt("gfx_mip_lod", 2)
+             .putInt("gfx_draw_dist", 3)
              .putInt("fsr_mode", FSR_OFF)
              .putInt("lsfg_multiplier", 1)
              .putInt("audio_perf_mode", 1)
@@ -716,6 +723,9 @@ public final class AppSettings {
 
     public boolean dxvkGpl() { return prefs.getBoolean("dxvk_gpl", true); }
     public void setDxvkGpl(boolean v) { prefs.edit().putBoolean("dxvk_gpl", v).commit(); }
+
+    public boolean dxvkFp16() { return prefs.getBoolean("dxvk_fp16", false); }
+    public void setDxvkFp16(boolean v) { prefs.edit().putBoolean("dxvk_fp16", v).commit(); }
 
     /** Exact 32-bit FNV-1a hex hash matching dxvk_pipecache_custom.cpp (keyed by active driver .so path). */
     public String driverCacheHash(Context ctx) {
@@ -961,6 +971,7 @@ public final class AppSettings {
         if (alphaWiggle) key.append(":alphaWiggle=1");
         if (devLocalCb) key.append(":devLocalCb=1");
         if (shaderModel != 3) key.append(":sm=").append(shaderModel);
+        if (dxvkFp16()) key.append(":fp16=2");
         return fnv1aHex(key.toString());
     }
 
@@ -973,7 +984,7 @@ public final class AppSettings {
     }
 
     public String precompileMarkerPrefix() {
-        return "Full-v4[" + shaderConfigSignature() + "]";
+        return "Full-v5[" + shaderConfigSignature() + "]";
     }
 
     /** True when Hybrid (non-GPL) 1x pre-compile has already warmed vk_pipeline_cache_<driver>.bin. */
@@ -1145,6 +1156,7 @@ public final class AppSettings {
             Os.setenv("FF13_GFX_FOG", gfxFog() ? "1" : "0", true);
             Os.setenv("FF13_GFX_TEXFILTER", String.valueOf(gfxTexFilter()), true);
             Os.setenv("FF13_GFX_MIPLOD", String.valueOf(gfxMipLodBias()), true);
+            Os.setenv("FF13_GFX_DRAWDIST", String.valueOf(gfxDrawDistance()), true);
             Os.setenv("FF13_AUDIO_PERF", String.valueOf(audioPerfMode()), true);
             Os.setenv("FF13_FPS_CAP", String.valueOf(fpsCap()), true);
             Os.setenv("FF13_UNLOCK_PACER", unlockFramePacer() ? "1" : "0", true);
@@ -1157,6 +1169,7 @@ public final class AppSettings {
             Os.setenv("FF13_DXVK_TBDR", dxvkTbdrOpt() ? "1" : "0", true);
             Os.setenv("FF13_DXVK_ASYNC", dxvkAsync() ? "1" : "0", true);
             Os.setenv("FF13_DXVK_GPL", dxvkGpl() ? "1" : "0", true);
+            Os.setenv("FF13_DXVK_FP16", dxvkFp16() ? "1" : "0", true);
             Os.setenv("FF13_HYBRID_PREWARMED", isHybridPrewarmed(ctx) ? "1" : "0", true);
             Os.setenv("FF13_THERMAL_CTRL", thermalControl() ? "1" : "0", true);
             Os.setenv("FF13_FSR_MODE", String.valueOf(fsrMode()), true);

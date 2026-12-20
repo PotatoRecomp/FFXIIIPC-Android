@@ -367,6 +367,11 @@ public final class SettingsDialog {
         addChipRow(act, card, new String[] { "0 (Sharp)", "+1", "+2 (Max Save)" }, s.gfxMipLodBias(), idx -> {
             s.setGfxMipLodBias(idx); if (cb != null) cb.onSettingsChanged(); refresh.run();
         });
+
+        label(act, card, "Draw Distance (live - safe prop/object culling)");
+        addChipRow(act, card, new String[] { "Full", "High", "Med", "Low", "ULow" }, s.gfxDrawDistance(), idx -> {
+            s.setGfxDrawDistance(idx); if (cb != null) cb.onSettingsChanged(); refresh.run();
+        });
     }
 
     // ---- Section 2: Performance & Pacing ----
@@ -439,6 +444,9 @@ public final class SettingsDialog {
         addSwitch(act, dxvkCard, "DXVK TBDR RenderPass Optimization",
             "Uses VK_KHR_load_store_op_none to cut tile memory bandwidth.",
             s.dxvkTbdrOpt(), v -> { s.setDxvkTbdrOpt(v); if (cb != null) cb.onSettingsChanged(); });
+        addSwitch(act, dxvkCard, "FP16 Pixel Shaders (Experimental, restart)",
+            "Relaxes pixel color/lighting ALU to FP16 on Mali/mobile GPUs (UV/depth stay FP32; triggers 1x re-compile).",
+            s.dxvkFp16(), v -> { s.setDxvkFp16(v); if (cb != null) cb.onSettingsChanged(); });
         addSwitch(act, dxvkCard, "VSync (presentInterval=1)", null,
             s.dxvkVsync(), v -> { s.setDxvkVsync(v); if (cb != null) cb.onSettingsChanged(); });
         addSwitch(act, dxvkCard, "Lenient Clear (faster TBDR clears)", null,

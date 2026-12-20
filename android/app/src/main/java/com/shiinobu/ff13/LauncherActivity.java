@@ -496,6 +496,12 @@ public class LauncherActivity extends Activity {
             settings.setGfxMipLodBias(idx);
             buildPage();
         });
+
+        sectionLabel(card, "Draw Distance (Safe Prop/Object Culling)");
+        addChipRow(card, new String[] { "Full", "High", "Med", "Low", "ULow" }, settings.gfxDrawDistance(), idx -> {
+            settings.setGfxDrawDistance(idx);
+            buildPage();
+        });
     }
 
     private void buildPerfAudioCard(LinearLayout parent) {
@@ -569,6 +575,9 @@ public class LauncherActivity extends Activity {
         addSwitchRow(card, "DXVK TBDR RenderPass Opt",
             "Uses VK_KHR_load_store_op_none on tile-based mobile GPUs.",
             settings.dxvkTbdrOpt(), v -> settings.setDxvkTbdrOpt(v));
+        addSwitchRow(card, "FP16 Pixel Shaders (Experimental Mali Boost)",
+            "Relaxes pixel color/lighting math to FP16 (UV/depth stay FP32). Triggers 1x shader re-compile.",
+            settings.dxvkFp16(), v -> { settings.setDxvkFp16(v); buildPage(); });
         addSwitchRow(card, "VSync (presentInterval=1)", null, settings.dxvkVsync(), v -> settings.setDxvkVsync(v));
 
         LinearLayout cacheRow = new LinearLayout(this);

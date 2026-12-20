@@ -606,7 +606,8 @@ volatile RtGfxOpts g_rt_gfx = {
     1, /* particles */
     1, /* fog */
     0, /* tex_filter (0=Game default, 1=Fast Bilinear, 2=Point Mip) */
-    0  /* mip_lod_bias (0=Default, 1=+1.0, 2=+2.0) */
+    0, /* mip_lod_bias (0=Default, 1=+1.0, 2=+2.0) */
+    0  /* draw_distance (0=Full, 1=High, 2=Medium, 3=Low, 4=Ultra Low) */
 };
 
 static int gfx_env_int(const char *name, int def_val, int lo, int hi) {
@@ -630,13 +631,14 @@ void rt_gfx_init_from_env(void) {
         gfx_env_int("FF13_GFX_PARTICLES", 1, 0, 1),
         gfx_env_int("FF13_GFX_FOG",       1, 0, 1),
         gfx_env_int("FF13_GFX_TEXFILTER", 0, 0, 2),
-        gfx_env_int("FF13_GFX_MIPLOD",    0, 0, 2));
+        gfx_env_int("FF13_GFX_MIPLOD",    0, 0, 2),
+        gfx_env_int("FF13_GFX_DRAWDIST",  0, 0, 4));
     rt_set_frame_pacer_unlock(gfx_env_int("FF13_UNLOCK_PACER", 1, 0, 1));
 }
 
 void rt_gfx_set_opts(int shadows, int bloom, int dof, int blur, int vol_light,
                      int postfx, int lighting_mode, int particles, int fog,
-                     int tex_filter, int mip_lod_bias) {
+                     int tex_filter, int mip_lod_bias, int draw_distance) {
     g_rt_gfx.shadows          = (shadows < 0) ? 0 : (shadows > 2 ? 2 : shadows);
     g_rt_gfx.bloom            = bloom ? 1 : 0;
     g_rt_gfx.dof              = dof ? 1 : 0;
@@ -648,10 +650,12 @@ void rt_gfx_set_opts(int shadows, int bloom, int dof, int blur, int vol_light,
     g_rt_gfx.fog              = fog ? 1 : 0;
     g_rt_gfx.tex_filter       = (tex_filter < 0) ? 0 : (tex_filter > 2 ? 2 : tex_filter);
     g_rt_gfx.mip_lod_bias     = (mip_lod_bias < 0) ? 0 : (mip_lod_bias > 2 ? 2 : mip_lod_bias);
-    LOG("[gfx] opts: shadows=%d bloom=%d dof=%d blur=%d vol=%d postfx=%d light=%d particles=%d fog=%d filter=%d lod=%d",
+    g_rt_gfx.draw_distance    = (draw_distance < 0) ? 0 : (draw_distance > 4 ? 4 : draw_distance);
+    LOG("[gfx] opts: shadows=%d bloom=%d dof=%d blur=%d vol=%d postfx=%d light=%d particles=%d fog=%d filter=%d lod=%d dd=%d",
         g_rt_gfx.shadows, g_rt_gfx.bloom, g_rt_gfx.dof, g_rt_gfx.blur,
         g_rt_gfx.volumetric_light, g_rt_gfx.postfx, g_rt_gfx.lighting_mode,
-        g_rt_gfx.particles, g_rt_gfx.fog, g_rt_gfx.tex_filter, g_rt_gfx.mip_lod_bias);
+        g_rt_gfx.particles, g_rt_gfx.fog, g_rt_gfx.tex_filter, g_rt_gfx.mip_lod_bias,
+        g_rt_gfx.draw_distance);
 }
 
 /* 0x00E51460: PostEffectManager::Draw (thiscall, ret 0).
@@ -2150,6 +2154,93 @@ void f_F04630(CPU *c) {
     RET(octree_find_first_leaf_raw(tree_va, leaf_id), 1);
 }
 
+/* True Draw Distance + small-prop screen-size culling for Crystal Tools octree objects.
+ * Uses exact distance from camera eye to the CLOSEST point on the world AABB [wmin, wmax]:
+ *   - Skybox & active bridge floor/walls around the player have near_dist == 0 (never culled).
+ *   - Giant sky domes (rad >= 500m) and zero-size locators (rad == 0) are never culled.
+ *   - Distant structures whose nearest AABB edge exceeds far_dist are culled (true draw distance).
+ *   - Mid-range small props beyond min_dist with tiny projected angular size are also culled.
+ */
+typedef struct {
+    float far_dist_sq;     /* cull any object whose nearest AABB point is farther than far_dist */
+    float min_dist_sq;     /* small-prop cull starts beyond min_dist */
+    float min_ang_sq;      /* small-prop cull if rad_sq < dist_sq * min_ang_sq */
+    float max_prop_rad_sq; /* max radius for mid-range small-prop cull */
+} RtDrawDistProfile;
+
+static const RtDrawDistProfile g_dd_profiles[5] = {
+    /* 0: Full (disabled) */ { 0.0f,            0.0f,           0.0f,             0.0f          },
+    /* 1: High   (220m)   */ { 220.0f * 220.0f, 35.0f * 35.0f,  0.020f * 0.020f,  12.0f * 12.0f },
+    /* 2: Medium (130m)   */ { 130.0f * 130.0f, 22.0f * 22.0f,  0.035f * 0.035f,  18.0f * 18.0f },
+    /* 3: Low    (75m)    */ {  75.0f *  75.0f, 15.0f * 15.0f,  0.055f * 0.055f,  24.0f * 24.0f },
+    /* 4: ULow   (42m)    */ {  42.0f *  42.0f, 10.0f * 10.0f,  0.080f * 0.080f,  32.0f * 32.0f },
+};
+
+static int g_cull_audit_init = 0;
+static int g_cull_audit_on   = 0;
+static uint64_t g_cull_audit_last_frame = 0;
+static uint32_t g_cull_audit_vis = 0, g_cull_audit_culled = 0, g_cull_audit_far = 0, g_cull_audit_inside = 0;
+static uint32_t g_cull_audit_db[5] = {0};
+
+static inline int draw_distance_should_cull(int dd, const float eye[3],
+                                            const float wmin[3], const float wmax[3],
+                                            const float center[3], const float half[3],
+                                            int audit) {
+    float ex = eye[0], ey = eye[1], ez = eye[2];
+    float eye_sq = ex * ex + ey * ey + ez * ez;
+    if (!(eye_sq < 1e14f)) return 0;
+
+    /* Exact squared distance from camera eye to nearest point on AABB [wmin, wmax]. */
+    float cx = (ex < wmin[0]) ? wmin[0] : ((ex > wmax[0]) ? wmax[0] : ex);
+    float cy = (ey < wmin[1]) ? wmin[1] : ((ey > wmax[1]) ? wmax[1] : ey);
+    float cz = (ez < wmin[2]) ? wmin[2] : ((ez > wmax[2]) ? wmax[2] : ez);
+    float ndx = cx - ex, ndy = cy - ey, ndz = cz - ez;
+    float near_dist_sq = ndx * ndx + ndy * ndy + ndz * ndz;
+
+    float dx = center[0] - ex, dy = center[1] - ey, dz = center[2] - ez;
+    float dist_sq = dx * dx + dy * dy + dz * dz;
+    float rad_sq  = half[0] * half[0] + half[1] * half[1] + half[2] * half[2];
+
+    int culled = 0;
+    int by_far = 0;
+    /* Protect zero-size locators, skybox/active floor (near_dist_sq == 0), and giant sky domes (rad >= 500m). */
+    if (dd >= 1 && dd <= 4 && (rad_sq > 0.0f) && (rad_sq < 500.0f * 500.0f) && (near_dist_sq > 0.0f)) {
+        const RtDrawDistProfile *p = &g_dd_profiles[dd];
+        if (near_dist_sq > p->far_dist_sq) {
+            culled = 1;
+            by_far = 1;
+        } else if ((rad_sq < p->max_prop_rad_sq) &&
+                   (near_dist_sq > p->min_dist_sq) &&
+                   (rad_sq < dist_sq * p->min_ang_sq)) {
+            culled = 1;
+        }
+    }
+
+    if (audit) {
+        g_cull_audit_vis++;
+        if (culled) g_cull_audit_culled++;
+        if (by_far) g_cull_audit_far++;
+        if (near_dist_sq <= 1.0f) g_cull_audit_inside++;
+        if (near_dist_sq < 400.0f)        g_cull_audit_db[0]++; /* <20m */
+        else if (near_dist_sq < 2500.0f)  g_cull_audit_db[1]++; /* 20..50m */
+        else if (near_dist_sq < 10000.0f) g_cull_audit_db[2]++; /* 50..100m */
+        else if (near_dist_sq < 40000.0f) g_cull_audit_db[3]++; /* 100..200m */
+        else                              g_cull_audit_db[4]++; /* >200m */
+        uint64_t fr = rt_d3d9_get_present_count();
+        if (fr >= g_cull_audit_last_frame + 120u) {
+            LOG("[cull_audit] f=%llu dd=%d vis=%u culled=%u(far=%u) inside=%u eye=(%.1f,%.1f,%.1f) "
+                "near(<20:%u 20-50:%u 50-100:%u 100-200:%u >200:%u)",
+                (unsigned long long)fr, dd, g_cull_audit_vis, g_cull_audit_culled, g_cull_audit_far,
+                g_cull_audit_inside, ex, ey, ez,
+                g_cull_audit_db[0], g_cull_audit_db[1], g_cull_audit_db[2], g_cull_audit_db[3], g_cull_audit_db[4]);
+            g_cull_audit_last_frame = fr;
+            g_cull_audit_vis = g_cull_audit_culled = g_cull_audit_far = g_cull_audit_inside = 0;
+            memset(g_cull_audit_db, 0, sizeof(g_cull_audit_db));
+        }
+    }
+    return culled;
+}
+
 static void octree_cull_object_inline(CPU *c, uint32_t self_va, uint32_t ctx_va,
                                       uint32_t obj_va, uint32_t mask) {
     uint32_t obj_flags = M32(obj_va + 0xA0u);
@@ -2171,6 +2262,20 @@ static void octree_cull_object_inline(CPU *c, uint32_t self_va, uint32_t ctx_va,
     }
 #endif
     if (!frustum_test_aabb_raw(MEM + ctx_va + 0x40u, center, half)) return;
+
+    if (!g_cull_audit_init) {
+        const char *e = getenv("FF13_CULL_AUDIT");
+        g_cull_audit_on = (e && e[0] == '1') ? 1 : 0;
+        g_cull_audit_init = 1;
+    }
+    int dd = g_rt_gfx.draw_distance;
+    if (dd > 0 || g_cull_audit_on) {
+        float eye[3];
+        memcpy(eye, MEM + ctx_va + 0x140u, 12u);
+        if (draw_distance_should_cull(dd, eye, wmin, wmax, center, half, g_cull_audit_on)) {
+            return;
+        }
+    }
 
     uint8_t occluded = 0u;
     if (M8(ctx_va + 0x184u) != 0u) {
