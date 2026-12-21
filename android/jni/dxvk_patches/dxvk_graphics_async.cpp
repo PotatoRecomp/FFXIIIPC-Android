@@ -222,6 +222,11 @@ AsyncPipelineCompiler& asyncCompiler() {
 
 } // namespace
 
+/* Effective async mode (0/1/2) for the runtime's Logs/ff13.log device summary. */
+extern "C" __attribute__((visibility("default"))) int ff13_dxvk_get_async_mode(void) {
+  return getAsyncPipelineMode();
+}
+
 
   DxvkGraphicsPipeline::DxvkGraphicsPipeline(
           DxvkPipelineManager*        pipeMgr,

@@ -92,6 +92,10 @@ extern "C" void     ff13_dxvk_wait_shader_prewarm(uint32_t max_ms);
 extern "C" int      ff13_dxvk_has_gpl(void);
 extern "C" int      ff13_dxvk_prefer_etc2(void);
 extern "C" int32_t  ff13_dxvk_get_cs_thread_tid(void);
+extern "C" const char* ff13_dxvk_gpu_profile_name(void);
+extern "C" const char* ff13_dxvk_driver_origin_name(void);
+extern "C" int      ff13_dxvk_get_async_mode(void);
+extern "C" int32_t  ff13_dxvk_get_state_cache_workers(void);
 #endif
 
 static uint32_t g_frame_draws     = 0;
@@ -561,6 +565,17 @@ void B_IDirect3D9_CreateDevice(CPU *c) {
     M32(out_va) = SUCCEEDED(hr) ? d3d9_wrap(dev, IFACE_IDirect3DDevice9) : 0u;
     LOG("[d3d9] IDirect3D9::CreateDevice -> hr=0x%08X guest_dev=0x%08X host_dev=%p",
         (uint32_t)hr, M32(out_va), (void *)dev);
+#ifdef __ANDROID__
+    if (SUCCEEDED(hr)) {
+        /* One line per device so tester logs show the anti-stutter policy actually in effect. */
+        const char *hyb = getenv("FF13_HYBRID_PREWARMED");
+        const char *low = getenv("FF13_PRECOMPILE_LOW_RAM");
+        LOG("[dxvk] profile=%s origin=%s gpl=%d async_mode=%d state_cache_workers=%d hybrid_prewarmed=%d low_ram=%d",
+            ff13_dxvk_gpu_profile_name(), ff13_dxvk_driver_origin_name(), ff13_dxvk_has_gpl(),
+            ff13_dxvk_get_async_mode(), (int)ff13_dxvk_get_state_cache_workers(),
+            (hyb && hyb[0] == '1') ? 1 : 0, (low && low[0] == '1') ? 1 : 0);
+    }
+#endif
     rt_diag_flush();
     RET((uint32_t)hr, 7);
 }

@@ -22,6 +22,7 @@ namespace {
   std::atomic<uint32_t> g_ff13_sc_pending{0};
   std::atomic<uint32_t> g_ff13_sc_compiled{0};
   std::atomic<bool>     g_ff13_sc_silent_warm{false};
+  std::atomic<int32_t>  g_ff13_sc_workers{-1}; /* -1 = no DxvkStateCache created yet */
 
   struct NeededShaderKey {
     uint32_t stage;
@@ -101,6 +102,10 @@ extern "C" void ff13_dxvk_flush_pipeline_cache(void);
 extern "C" __attribute__((visibility("default"))) void ff13_dxvk_get_shader_compile_status(uint32_t *pending, uint32_t *compiled) {
   if (pending)  *pending  = g_ff13_sc_pending.load(std::memory_order_relaxed);
   if (compiled) *compiled = g_ff13_sc_compiled.load(std::memory_order_relaxed);
+}
+
+extern "C" __attribute__((visibility("default"))) int32_t ff13_dxvk_get_state_cache_workers(void) {
+  return g_ff13_sc_workers.load(std::memory_order_relaxed);
 }
 
 extern "C" __attribute__((visibility("default"))) uint32_t ff13_dxvk_get_hud_shader_pending(void) {
@@ -407,6 +412,7 @@ namespace dxvk {
 #endif
     
     // Start the worker threads and the file writer
+    g_ff13_sc_workers.store(int32_t(numWorkers), std::memory_order_relaxed);
     m_workerBusy.store(numWorkers);
 
     for (uint32_t i = 0; i < numWorkers; i++) {
