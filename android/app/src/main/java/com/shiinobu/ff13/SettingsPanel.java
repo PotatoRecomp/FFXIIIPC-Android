@@ -248,7 +248,9 @@ public final class SettingsPanel {
             refresh.run();
         });
 
-        sectionLabel(act, card, "Performance Overlay", null, inGame, false, false);
+        sectionLabel(act, card, "Performance Overlay",
+            "Live 2 Hz real hardware telemetry (no double-smoothing): real 500 ms FPS & 1% Low, real per-frame ms + 60-frame stutter graph, nanosecond CPU total / Main T1 load, real process PSS RAM (incl. GPU/Vulkan), and battery thermal.",
+            inGame, false, false);
         addChipRow(act, card, new String[] { "Off", "Minimal", "Compact", "Full+Graph" }, s.hudMode(), idx -> {
             s.setHudMode(idx);
             notifyLive(cb);
@@ -839,7 +841,7 @@ public final class SettingsPanel {
         LinearLayout subWrap = new LinearLayout(act);
         subWrap.setOrientation(LinearLayout.VERTICAL);
 
-        sectionLabel(act, subWrap, "Optical Flow Scale (25-35% recommended for mobile GPU)", inGame, false);
+        sectionLabel(act, subWrap, "Optical Flow Scale (35-50% best for 20-30 FPS; 75-100% can warp UI)", inGame, false);
         int[] flowVals = new int[] { 25, 35, 50, 75, 100 };
         int curFlow = s.lsfgFlowScale();
         int flowIdx = curFlow <= 30 ? 0 : (curFlow <= 42 ? 1 : (curFlow <= 62 ? 2 : (curFlow <= 85 ? 3 : 4)));

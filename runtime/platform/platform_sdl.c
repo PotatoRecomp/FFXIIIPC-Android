@@ -136,6 +136,32 @@ Java_com_shiinobu_ff13_FF13Activity_nativeGetFrameTimeMs(JNIEnv *env, jclass cls
 }
 
 JNIEXPORT jint JNICALL
+Java_com_shiinobu_ff13_FF13Activity_nativeGetTelemetry(
+        JNIEnv *env, jclass cls, jfloatArray stats_arr, jfloatArray ft_hist_arr) {
+    (void)cls;
+    float stats[7] = { 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, -1.0f, 0.0f };
+    float hist[64];
+    int max_hist = 0;
+    if (ft_hist_arr) {
+        jsize hlen = (*env)->GetArrayLength(env, ft_hist_arr);
+        max_hist = (hlen > 64) ? 64 : (int)hlen;
+    }
+    int count = rt_d3d9_get_telemetry(stats, 6, max_hist > 0 ? hist : NULL, max_hist);
+    stats[6] = ff13_lsfg_get_output_fps();
+    if (stats_arr) {
+        jsize slen = (*env)->GetArrayLength(env, stats_arr);
+        int to_copy = (slen < 7) ? (int)slen : 7;
+        if (to_copy > 0) {
+            (*env)->SetFloatArrayRegion(env, stats_arr, 0, to_copy, (const jfloat *)stats);
+        }
+    }
+    if (ft_hist_arr && count > 0) {
+        (*env)->SetFloatArrayRegion(env, ft_hist_arr, 0, count, (const jfloat *)hist);
+    }
+    return (jint)count;
+}
+
+JNIEXPORT jint JNICALL
 Java_com_shiinobu_ff13_FF13Activity_nativeHasPhysicalGamepad(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;
     return g_pad != NULL ? 1 : 0;

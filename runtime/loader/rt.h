@@ -325,6 +325,7 @@ void     rt_pgo_flush(void);
 uint64_t rt_d3d9_get_present_count(void);
 float    rt_d3d9_get_fps(void);
 float    rt_d3d9_get_frametime_ms(void);
+int      rt_d3d9_get_telemetry(float *out_stats, int max_stats, float *out_ft_hist, int max_ft_hist);
 void     rt_d3d9_set_fps_cap(int fps_cap);
 void     rt_d3d9_set_game_paused(int paused);
 uint32_t rt_d3d9_get_shader_compile_pending(void);

@@ -5,7 +5,9 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RectF;
+import android.os.Debug;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
 import android.view.InputDevice;
 import android.view.KeyEvent;
@@ -128,30 +130,41 @@ public class TouchOverlayView extends View {
     private int macroBtnMask = 0;
     private boolean userPausedDummyFmv = false;
 
-    // Smoothed 1 Hz telemetry state (whole integers for calm, non-flickering readability)
-    private float currentFps = 0f;
-    private float currentFrameMs = 0f;
+    // Live 2 Hz hardware telemetry state (zero double-smoothing; direct from native 500 ms window + 60-frame ring)
     private int   dispFps = 0;
-    private int   dispFrameMs = 0;
+    private int   dispOnePctLow = 0;
+    private float dispFrameMs = 0f;
+    private float dispMaxFrameMs = 0f;
     private int   dispLsfgFps = 0;
     private int   dispCpuPct = -1;
-    private int   dispRamMb = 0;
+    private int   dispMainCpuPct = -1;
+    private volatile int dispRamMb = 0;
     private int   batteryPct = -1;
     private String gpuTag = "";
     private String lsfgStatus = "";
     private float deviceTempC = 0f;
     private int   thermalLevel = 0;
 
-    // CPU% delta tracking from /proc/self/stat
-    private long prevProcTicks = -1L;
-    private long prevCpuWallMs = 0L;
-    private static final int CPU_CORES = Math.max(1, Runtime.getRuntime().availableProcessors());
-
-    // Frametime sparkline ring buffer for Full+Graph mode (48 samples, zero per-frame allocations)
-    private static final int FT_HIST_LEN = 48;
+    // Zero-allocation buffers for batched nativeGetTelemetry() + real 60-frame frametime graph
+    private final float[] telStats = new float[7];
+    private static final int FT_HIST_LEN = 60;
     private final float[] ftHist = new float[FT_HIST_LEN];
-    private int ftHistHead = 0;
     private int ftHistCount = 0;
+
+    // Background thread for real process Total PSS RAM (Debug.getMemoryInfo includes GPU/Vulkan memtrack)
+    private HandlerThread memThread = null;
+    private Handler memHandler = null;
+    private final Debug.MemoryInfo memInfoBuf = new Debug.MemoryInfo();
+    private final Runnable memSampler = new Runnable() {
+        @Override
+        public void run() {
+            if (hudMode >= AppSettings.HUD_COMPACT) {
+                sampleRealRamPss();
+            }
+            Handler h = memHandler;
+            if (h != null) h.postDelayed(this, 2000);
+        }
+    };
 
     // Top HUD rects
     private final RectF fpsRect = new RectF();
@@ -190,6 +203,9 @@ public class TouchOverlayView extends View {
     private final Paint subTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     private final Paint hudBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint hudDivPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint hudLabelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint graphBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint graphPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint graphRefPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
@@ -244,9 +260,18 @@ public class TouchOverlayView extends View {
     private final Runnable telemetryTicker = new Runnable() {
         @Override
         public void run() {
-            float rawFps = FF13Activity.nativeGetFps();
-            float rawMs  = FF13Activity.nativeGetFrameTimeMs();
-            float rawLsfg = FF13Activity.nativeGetLsfgOutputFps();
+            int nFt = 0;
+            try {
+                nFt = FF13Activity.nativeGetTelemetry(telStats, ftHist);
+            } catch (UnsatisfiedLinkError ignored) {
+                telStats[0] = FF13Activity.nativeGetFps();
+                telStats[1] = FF13Activity.nativeGetFrameTimeMs();
+                telStats[2] = telStats[1];
+                telStats[3] = telStats[0];
+                telStats[4] = -1f;
+                telStats[5] = -1f;
+                telStats[6] = FF13Activity.nativeGetLsfgOutputFps();
+            }
             lsfgStatus = FF13Activity.nativeGetLsfgStatus();
             if (gpuTag.isEmpty()) {
                 gpuTag = FF13Activity.nativeGetGpuDriverName();
@@ -255,7 +280,7 @@ public class TouchOverlayView extends View {
             int binkDummy = 0;
             try { binkDummy = FF13Activity.nativeIsBinkDummy(); } catch (UnsatisfiedLinkError ignored) {}
             if (binkDummy != 0) {
-                if (binkDummyTicks < 60) binkDummyTicks++;
+                if (binkDummyTicks < 120) binkDummyTicks++;
             } else {
                 if (binkDummyTicks > 0) {
                     userPausedDummyFmv = false;
@@ -281,59 +306,34 @@ public class TouchOverlayView extends View {
                 lastLsfgWarnShown = "";
             }
 
-            // Calm 1 Hz smoothing: dampen small +/- 1-2 FPS noise, snap on real scene jumps
-            if (currentFps < 0.5f || Math.abs(rawFps - currentFps) >= 10f) {
-                currentFps = rawFps;
-                currentFrameMs = rawMs;
-            } else {
-                currentFps = currentFps * 0.45f + rawFps * 0.55f;
-                currentFrameMs = currentFrameMs * 0.45f + rawMs * 0.55f;
-            }
-            dispFps = Math.max(0, Math.min(999, Math.round(currentFps)));
-            dispFrameMs = (currentFrameMs > 0.5f) ? Math.min(999, Math.round(currentFrameMs))
-                : (dispFps > 0 ? Math.round(1000f / dispFps) : 0);
-            dispLsfgFps = Math.max(0, Math.min(999, Math.round(rawLsfg)));
+            // Direct real 500 ms window stats — no second EMA smoothing lag
+            dispFps        = Math.max(0, Math.min(999, Math.round(telStats[0])));
+            dispFrameMs    = Math.max(0f, Math.min(999f, telStats[1]));
+            dispMaxFrameMs = Math.max(dispFrameMs, Math.min(999f, telStats[2]));
+            dispOnePctLow  = Math.max(0, Math.min(dispFps, Math.round(telStats[3])));
+            dispCpuPct     = (telStats[4] >= 0f) ? Math.max(0, Math.min(100, Math.round(telStats[4]))) : -1;
+            dispMainCpuPct = (telStats[5] >= 0f) ? Math.max(0, Math.min(100, Math.round(telStats[5]))) : -1;
+            dispLsfgFps    = Math.max(0, Math.min(999, Math.round(telStats[6])));
+            ftHistCount    = Math.max(0, Math.min(FT_HIST_LEN, nFt));
 
-            if (dispFrameMs > 0) {
-                ftHist[ftHistHead] = Math.min(80f, currentFrameMs > 0.5f ? currentFrameMs : dispFrameMs);
-                ftHistHead = (ftHistHead + 1) % FT_HIST_LEN;
-                if (ftHistCount < FT_HIST_LEN) ftHistCount++;
-            }
-
-            if (hudMode >= AppSettings.HUD_COMPACT) {
-                sampleCpuAndRam();
-            }
             physicalPadActive = detectPhysicalGamepad();
             invalidate();
-            handler.postDelayed(this, 1000);
+            handler.postDelayed(this, 500);
         }
     };
 
-    private void sampleCpuAndRam() {
-        // Lightweight /proc/self/stat CPU% and /proc/self/statm RSS MB (called once per second)
-        try (java.io.BufferedReader br = new java.io.BufferedReader(new java.io.FileReader("/proc/self/stat"))) {
-            String line = br.readLine();
-            if (line != null) {
-                int rp = line.lastIndexOf(')');
-                if (rp > 0 && rp + 2 < line.length()) {
-                    String[] p = line.substring(rp + 2).split(" ");
-                    if (p.length > 13) {
-                        long ticks = Long.parseLong(p[11]) + Long.parseLong(p[12]);
-                        long nowMs = android.os.SystemClock.elapsedRealtime();
-                        if (prevProcTicks >= 0 && nowMs > prevCpuWallMs) {
-                            long dtMs = nowMs - prevCpuWallMs;
-                            long dTicks = ticks - prevProcTicks;
-                            // Linux USER_HZ is 100 ticks/sec (10 ms per tick)
-                            int pct = (int) Math.round((dTicks * 10.0 * 100.0) / (dtMs * (double) CPU_CORES));
-                            dispCpuPct = Math.max(0, Math.min(100, pct));
-                        }
-                        prevProcTicks = ticks;
-                        prevCpuWallMs = nowMs;
-                    }
-                }
+    private void sampleRealRamPss() {
+        // Real process Total PSS (includes Native + Dalvik + Graphics/Vulkan memtrack, matching dumpsys meminfo)
+        try {
+            Debug.getMemoryInfo(memInfoBuf);
+            int pssKb = memInfoBuf.getTotalPss();
+            if (pssKb > 0) {
+                dispRamMb = Math.round(pssKb / 1024f);
+                return;
             }
         } catch (Throwable ignored) {}
 
+        // Fallback to /proc/self/statm RSS only if Debug.getMemoryInfo returned 0
         try (java.io.BufferedReader br = new java.io.BufferedReader(new java.io.FileReader("/proc/self/statm"))) {
             String line = br.readLine();
             if (line != null) {
@@ -344,6 +344,13 @@ public class TouchOverlayView extends View {
                 }
             }
         } catch (Throwable ignored) {}
+    }
+
+    private static String formatRam(int mb) {
+        if (mb >= 1024) {
+            return String.format(Locale.US, "%.2fGB", mb / 1024.0f);
+        }
+        return mb + "MB";
     }
 
     private static String shortGpuName(String raw) {
@@ -369,28 +376,40 @@ public class TouchOverlayView extends View {
         textPaint.setFakeBoldText(true);
 
         hudBgPaint.setStyle(Paint.Style.FILL);
-        hudBgPaint.setColor(0xD40F1219);
+        hudBgPaint.setColor(0xE40B1018);
 
         hudBorderPaint.setStyle(Paint.Style.STROKE);
-        hudBorderPaint.setColor(0xFF2B3448);
+        hudBorderPaint.setColor(0xFF334460);
+
+        hudDivPaint.setStyle(Paint.Style.STROKE);
+        hudDivPaint.setColor(0x554E6282);
+
+        hudLabelPaint.setColor(0xFF8C9BB2);
+        hudLabelPaint.setFakeBoldText(true);
+
+        graphBgPaint.setStyle(Paint.Style.FILL);
+        graphBgPaint.setColor(0xCC060910);
 
         graphPaint.setStyle(Paint.Style.STROKE);
         graphPaint.setStrokeCap(Paint.Cap.ROUND);
         graphPaint.setStrokeJoin(Paint.Join.ROUND);
 
         graphRefPaint.setStyle(Paint.Style.STROKE);
-        graphRefPaint.setColor(0x38FFFFFF);
+        graphRefPaint.setColor(0x40FFFFFF);
 
         lsfgBgPaint.setStyle(Paint.Style.FILL);
         lsfgBgPaint.setColor(0xB80B2034);
 
-        fpsTextPaint.setColor(0xFF60F080);
+        fpsTextPaint.setColor(0xFF5AD882);
         fpsTextPaint.setFakeBoldText(true);
+        fpsTextPaint.setFontFeatureSettings("tnum");
 
-        lsfgTextPaint.setColor(0xFF40E8FF);
+        lsfgTextPaint.setColor(0xFF38D4FF);
         lsfgTextPaint.setFakeBoldText(true);
+        lsfgTextPaint.setFontFeatureSettings("tnum");
 
-        subTextPaint.setColor(0xFFC0D4EE);
+        subTextPaint.setColor(0xFFE6EEF8);
+        subTextPaint.setFontFeatureSettings("tnum");
 
         reloadFromSettings();
     }
@@ -629,12 +648,26 @@ public class TouchOverlayView extends View {
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         handler.removeCallbacks(telemetryTicker);
-        handler.postDelayed(telemetryTicker, 400);
+        handler.postDelayed(telemetryTicker, 300);
+        if (memThread == null) {
+            memThread = new HandlerThread("ff13-mem");
+            memThread.start();
+            memHandler = new Handler(memThread.getLooper());
+            memHandler.postDelayed(memSampler, 500);
+        }
     }
 
     @Override
     protected void onDetachedFromWindow() {
         handler.removeCallbacks(telemetryTicker);
+        if (memHandler != null) {
+            memHandler.removeCallbacks(memSampler);
+            memHandler = null;
+        }
+        if (memThread != null) {
+            memThread.quitSafely();
+            memThread = null;
+        }
         cancelSkipMacro();
         super.onDetachedFromWindow();
     }
@@ -646,8 +679,8 @@ public class TouchOverlayView extends View {
     }
 
     private float topCenterBtnY() {
-        if (hudMode == AppSettings.HUD_FULL) return 0.192f;
-        if (hudMode == AppSettings.HUD_COMPACT || hudMode == AppSettings.HUD_MINIMAL) return 0.132f;
+        if (hudMode == AppSettings.HUD_FULL) return 0.222f;
+        if (hudMode == AppSettings.HUD_COMPACT || hudMode == AppSettings.HUD_MINIMAL) return 0.142f;
         return 0.090f;
     }
 
@@ -669,11 +702,13 @@ public class TouchOverlayView extends View {
         menuBtnRect.set(menuCx - menuR * 1.25f, menuCy - menuR * 1.25f,
                         menuCx + menuR * 1.25f, menuCy + menuR * 1.25f);
         padToggleRect.setEmpty();
-        fpsTextPaint.setTextSize(u * 0.030f);
-        lsfgTextPaint.setTextSize(u * 0.030f);
-        subTextPaint.setTextSize(u * 0.025f);
+        fpsTextPaint.setTextSize(u * 0.032f);
+        lsfgTextPaint.setTextSize(u * 0.032f);
+        subTextPaint.setTextSize(u * 0.026f);
+        hudLabelPaint.setTextSize(u * 0.021f);
         hudBorderPaint.setStrokeWidth(Math.max(1.5f, u * 0.0022f));
-        graphPaint.setStrokeWidth(Math.max(2.0f, u * 0.0032f));
+        hudDivPaint.setStrokeWidth(Math.max(1.2f, u * 0.0018f));
+        graphPaint.setStrokeWidth(Math.max(2.2f, u * 0.0032f));
         graphRefPaint.setStrokeWidth(Math.max(1.0f, u * 0.0014f));
     }
 
@@ -737,7 +772,7 @@ public class TouchOverlayView extends View {
                     if (listener != null) listener.onOpenMenu();
                     return true;
                 }
-                if (binkDummyTicks >= 2 && hintRect.contains(x, y)) {
+                if (binkDummyTicks >= 4 && hintRect.contains(x, y)) {
                     triggerDummyFmvSkipMacro();
                     return true;
                 }
@@ -973,8 +1008,8 @@ public class TouchOverlayView extends View {
             drawPerformanceOverlay(canvas, getWidth(), h);
         }
 
-        // 1b. Subtle Lite Edition hint when a missing FMV falls back to dummy Bink2 handle for >= 2s
-        if (!editMode && binkDummyTicks >= 2) {
+        // 1b. Subtle Lite Edition hint when a missing FMV falls back to dummy Bink2 handle for >= 2s (4 ticks @ 2 Hz)
+        if (!editMode && binkDummyTicks >= 4) {
             drawLiteFmvHint(canvas, getWidth(), h);
         }
 
@@ -1030,106 +1065,150 @@ public class TouchOverlayView extends View {
     }
 
     private void drawPerformanceOverlay(Canvas canvas, float w, float h) {
-        // Build segments dynamically so pill width fits content cleanly with zero truncation
-        String[] segText = new String[8];
-        int[] segColor = new int[8];
-        boolean[] segBold = new boolean[8];
-        int nSeg = 0;
+        boolean isFull = (hudMode == AppSettings.HUD_FULL);
+        boolean isCompact = (hudMode >= AppSettings.HUD_COMPACT);
 
-        int fpsColor = dispFps >= 28 ? 0xFF5AD882 : (dispFps >= 18 ? 0xFFFFC15A : 0xFFFF6B78);
-        segText[nSeg] = dispFps + " FPS";
-        segColor[nSeg] = fpsColor;
-        segBold[nSeg] = true;
-        nSeg++;
+        // Structured label+value cells for instant glanceability on any bright or dark scene
+        String[] cellLbl = new String[9];
+        String[] cellVal = new String[9];
+        int[]    cellCol = new int[9];
+        boolean[] cellBig = new boolean[9];
+        int nCell = 0;
 
-        segText[nSeg] = dispFrameMs + "ms";
-        segColor[nSeg] = 0xFFDCE6F4;
-        segBold[nSeg] = false;
-        nSeg++;
-
+        int fpsColor = dispFps >= 30 ? 0xFF5AD882 : (dispFps >= 20 ? 0xFFFFC15A : 0xFFFF6B78);
         boolean lsfgActive = lsfgStatus != null && lsfgStatus.startsWith("Active");
         boolean lsfgFmv = lsfgStatus != null && lsfgStatus.startsWith("Paused (FMV");
         boolean lsfgErr = (settings.lsfgMultiplier() > 1) && lsfgStatus != null
             && (lsfgStatus.startsWith("Unavailable:") || lsfgStatus.startsWith("Error:"));
+
+        if (lsfgActive && dispLsfgFps > 1) {
+            cellLbl[nCell] = "FPS";
+            cellVal[nCell] = dispFps + "\u2192" + dispLsfgFps;
+            cellCol[nCell] = 0xFF38D4FF;
+            cellBig[nCell] = true;
+            nCell++;
+        } else {
+            cellLbl[nCell] = "FPS";
+            cellVal[nCell] = String.valueOf(dispFps);
+            cellCol[nCell] = fpsColor;
+            cellBig[nCell] = true;
+            nCell++;
+        }
+
+        if (isFull && dispFps > 0) {
+            int lowCol = dispOnePctLow >= 25 ? 0xFF9DE6B4 : (dispOnePctLow >= 15 ? 0xFFFFC15A : 0xFFFF6B78);
+            cellLbl[nCell] = "1%L";
+            cellVal[nCell] = String.valueOf(dispOnePctLow);
+            cellCol[nCell] = lowCol;
+            cellBig[nCell] = false;
+            nCell++;
+        }
+
+        int ftRound = Math.round(dispFrameMs);
+        int ftCol = (dispFrameMs <= 0.1f || dispFrameMs <= 34f) ? 0xFFE8F0FA
+            : (dispFrameMs <= 50f ? 0xFFFFC15A : 0xFFFF6B78);
+        cellLbl[nCell] = "FT";
+        cellVal[nCell] = ftRound + "ms";
+        cellCol[nCell] = ftCol;
+        cellBig[nCell] = false;
+        nCell++;
+
         if (lsfgFmv) {
-            segText[nSeg] = "LSFG FMV";
-            segColor[nSeg] = 0xFF8CD0FF;
-            segBold[nSeg] = true;
-            nSeg++;
-        } else if (lsfgActive) {
-            segText[nSeg] = (dispLsfgFps > 1) ? ("LSFG " + dispLsfgFps) : "LSFG ON";
-            segColor[nSeg] = 0xFF38D4FF;
-            segBold[nSeg] = true;
-            nSeg++;
+            cellLbl[nCell] = "LSFG";
+            cellVal[nCell] = "FMV";
+            cellCol[nCell] = 0xFF8CD0FF;
+            cellBig[nCell] = false;
+            nCell++;
         } else if (lsfgErr) {
-            segText[nSeg] = "LSFG N/A";
-            segColor[nSeg] = 0xFFFF7A5A;
-            segBold[nSeg] = true;
-            nSeg++;
+            cellLbl[nCell] = "LSFG";
+            cellVal[nCell] = "N/A";
+            cellCol[nCell] = 0xFFFF7A5A;
+            cellBig[nCell] = false;
+            nCell++;
         }
 
         if (shaderPending > 0) {
-            segText[nSeg] = "SHADERS " + shaderPending;
-            segColor[nSeg] = 0xFFFFD88A;
-            segBold[nSeg] = true;
-            nSeg++;
+            cellLbl[nCell] = "SHD";
+            cellVal[nCell] = String.valueOf(shaderPending);
+            cellCol[nCell] = 0xFFFFD88A;
+            cellBig[nCell] = false;
+            nCell++;
         }
 
-        if (hudMode >= AppSettings.HUD_COMPACT) {
+        if (isCompact) {
             if (dispCpuPct >= 0) {
-                segText[nSeg] = "CPU " + dispCpuPct + "%";
-                segColor[nSeg] = 0xFFC0D0E8;
-                segBold[nSeg] = false;
-                nSeg++;
+                int cpuCol = (dispMainCpuPct >= 90) ? 0xFFFFC15A : 0xFFE4ECF7;
+                cellLbl[nCell] = "CPU";
+                cellVal[nCell] = isFull && dispMainCpuPct >= 0
+                    ? (dispCpuPct + "% (T1 " + dispMainCpuPct + "%)")
+                    : (dispCpuPct + "%");
+                cellCol[nCell] = cpuCol;
+                cellBig[nCell] = false;
+                nCell++;
             }
             if (dispRamMb > 0) {
-                segText[nSeg] = dispRamMb + "MB";
-                segColor[nSeg] = 0xFFC0D0E8;
-                segBold[nSeg] = false;
-                nSeg++;
+                int ramCol = dispRamMb >= 2048 ? 0xFFFF6B78 : (dispRamMb >= 1536 ? 0xFFFFC15A : 0xFFE4ECF7);
+                cellLbl[nCell] = "RAM";
+                cellVal[nCell] = formatRam(dispRamMb);
+                cellCol[nCell] = ramCol;
+                cellBig[nCell] = false;
+                nCell++;
             }
             if (deviceTempC >= 15f) {
                 int tc = Math.round(deviceTempC);
-                segText[nSeg] = tc + "\u00B0C" + (thermalLevel >= 2 ? "!" : "");
-                segColor[nSeg] = thermalLevel >= 2 ? 0xFFFF6B78 : (thermalLevel == 1 ? 0xFFFFC15A : 0xFF9ED4FF);
-                segBold[nSeg] = thermalLevel >= 1;
-                nSeg++;
+                cellLbl[nCell] = "";
+                cellVal[nCell] = tc + "\u00B0C" + (thermalLevel >= 2 ? "!" : "");
+                cellCol[nCell] = thermalLevel >= 2 ? 0xFFFF6B78 : (thermalLevel == 1 ? 0xFFFFC15A : 0xFF9ED4FF);
+                cellBig[nCell] = thermalLevel >= 1;
+                nCell++;
             }
         }
 
-        float padX = h * 0.018f;
-        float sepGap = h * 0.018f;
-        float row1H = h * 0.050f;
-        float topY = h * 0.014f;
+        float padX = h * 0.020f;
+        float lblValGap = h * 0.007f;
+        float sepGap = h * 0.016f;
+        float row1H = h * 0.056f;
+        float topY = h * 0.018f;
 
-        float contentW = 0f;
-        float[] segW = new float[nSeg];
-        for (int i = 0; i < nSeg; i++) {
-            Paint p = segBold[i] ? fpsTextPaint : subTextPaint;
-            segW[i] = p.measureText(segText[i]);
-            contentW += segW[i];
-            if (i > 0) contentW += sepGap * 2f;
+        float row1W = 0f;
+        float[] lblW = new float[nCell];
+        float[] valW = new float[nCell];
+        for (int i = 0; i < nCell; i++) {
+            lblW[i] = cellLbl[i].isEmpty() ? 0f : hudLabelPaint.measureText(cellLbl[i]);
+            Paint vp = cellBig[i] ? fpsTextPaint : subTextPaint;
+            valW[i] = vp.measureText(cellVal[i]);
+            row1W += valW[i];
+            if (lblW[i] > 0f) row1W += lblW[i] + lblValGap;
+            if (i > 0) row1W += sepGap * 2f;
         }
 
-        boolean isFull = (hudMode == AppSettings.HUD_FULL);
-        String metaLine = null;
-        float graphW = h * 0.22f;
+        float contentW = row1W;
+        float graphW = h * 0.30f;
+        float axisW = h * 0.032f;
+        String metaTop = null;
+        String metaBot = null;
         float metaW = 0f;
         if (isFull) {
-            StringBuilder mb = new StringBuilder();
-            mb.append(settings.resHeight()).append("p");
-            mb.append(" \u00B7 ").append(shortGpuName(gpuTag));
+            StringBuilder mt = new StringBuilder();
+            mt.append(settings.resHeight()).append("p \u00B7 ").append(shortGpuName(gpuTag));
             int fsrM = settings.fsrMode();
-            if (fsrM == AppSettings.FSR_RCAS) mb.append(" \u00B7 RCAS");
-            else if (fsrM == AppSettings.FSR_EASU_RCAS) mb.append(" \u00B7 FSR");
-            if (batteryPct >= 0) mb.append(" \u00B7 ").append(batteryPct).append("%");
-            metaLine = mb.toString();
-            metaW = subTextPaint.measureText(metaLine);
-            contentW = Math.max(contentW, graphW + sepGap + metaW);
+            if (fsrM == AppSettings.FSR_RCAS) mt.append(" \u00B7 RCAS");
+            else if (fsrM == AppSettings.FSR_EASU_RCAS) mt.append(" \u00B7 FSR");
+            if (lsfgActive) mt.append(" \u00B7 LSFG ").append(settings.lsfgMultiplier()).append("x");
+            metaTop = mt.toString();
+
+            StringBuilder mb = new StringBuilder();
+            mb.append(String.format(Locale.US, "AVG %.1fms \u00B7 MAX %.0fms", dispFrameMs, dispMaxFrameMs));
+            if (batteryPct >= 0) mb.append(" \u00B7 BAT ").append(batteryPct).append("%");
+            metaBot = mb.toString();
+
+            metaW = Math.max(hudLabelPaint.measureText(metaTop), hudLabelPaint.measureText(metaBot));
+            contentW = Math.max(contentW, axisW + graphW + sepGap * 1.4f + metaW);
         }
 
-        float pillW = contentW + padX * 2f;
-        float pillH = isFull ? (row1H + h * 0.054f) : row1H;
+        float r2BlockH = isFull ? (h * 0.068f) : 0f;
+        float pillW = Math.min(w * 0.96f, contentW + padX * 2f);
+        float pillH = row1H + r2BlockH;
         float leftX = (w - pillW) * 0.5f;
         float corner = h * 0.018f;
         fpsRect.set(leftX, topY, leftX + pillW, topY + pillH);
@@ -1137,64 +1216,89 @@ public class TouchOverlayView extends View {
         canvas.drawRoundRect(fpsRect, corner, corner, hudBgPaint);
         canvas.drawRoundRect(fpsRect, corner, corner, hudBorderPaint);
 
-        // Draw top row segments centered cleanly inside the pill
-        float row1W = 0f;
-        for (int i = 0; i < nSeg; i++) {
-            row1W += segW[i];
-            if (i > 0) row1W += sepGap * 2f;
-        }
+        // Draw row 1 labeled cells centered inside the pill
         float curX = leftX + (pillW - row1W) * 0.5f;
         float row1Cy = topY + row1H * 0.5f;
-        float divTop = topY + row1H * 0.26f;
-        float divBot = topY + row1H * 0.74f;
-        for (int i = 0; i < nSeg; i++) {
+        float divTop = topY + row1H * 0.25f;
+        float divBot = topY + row1H * 0.75f;
+        for (int i = 0; i < nCell; i++) {
             if (i > 0) {
                 float dx = curX + sepGap;
-                canvas.drawLine(dx, divTop, dx, divBot, hudBorderPaint);
+                canvas.drawLine(dx, divTop, dx, divBot, hudDivPaint);
                 curX += sepGap * 2f;
             }
-            Paint p = segBold[i] ? fpsTextPaint : subTextPaint;
-            p.setColor(segColor[i]);
-            float baseY = row1Cy - (p.descent() + p.ascent()) * 0.5f;
-            canvas.drawText(segText[i], curX, baseY, p);
-            curX += segW[i];
+            if (lblW[i] > 0f) {
+                hudLabelPaint.setColor(0xFF8C9BB2);
+                float lBaseY = row1Cy - (hudLabelPaint.descent() + hudLabelPaint.ascent()) * 0.5f;
+                canvas.drawText(cellLbl[i], curX, lBaseY, hudLabelPaint);
+                curX += lblW[i] + lblValGap;
+            }
+            Paint vp = cellBig[i] ? fpsTextPaint : subTextPaint;
+            vp.setColor(cellCol[i]);
+            float vBaseY = row1Cy - (vp.descent() + vp.ascent()) * 0.5f;
+            canvas.drawText(cellVal[i], curX, vBaseY, vp);
+            curX += valW[i];
         }
 
-        // Draw Full+Graph row 2: 48-sample frametime sparkline + resolution/driver/battery tag
+        // Draw Full+Graph row 2: real 60-frame frametime graph (color-coded per segment) + hardware/spike summary
         if (isFull) {
-            float r2Top = topY + row1H + h * 0.004f;
-            float r2H = h * 0.042f;
+            float sepY = topY + row1H;
+            canvas.drawLine(leftX + padX * 0.6f, sepY, leftX + pillW - padX * 0.6f, sepY, hudDivPaint);
+
+            float r2Top = sepY + h * 0.008f;
+            float r2H = r2BlockH - h * 0.016f;
             float r2Bot = r2Top + r2H;
-            float r2TotalW = graphW + sepGap + metaW;
-            float gx0 = leftX + (pillW - r2TotalW) * 0.5f;
+            float r2TotalW = axisW + graphW + sepGap * 1.4f + metaW;
+            float ax0 = leftX + (pillW - r2TotalW) * 0.5f;
+            float gx0 = ax0 + axisW;
             float gx1 = gx0 + graphW;
 
-            // Subtle 16ms & 33ms horizontal reference guides (scale 0..66ms)
-            float y33 = r2Bot - (33f / 66f) * r2H;
-            float y16 = r2Bot - (16.6f / 66f) * r2H;
+            // Recessed graph background box
+            canvas.drawRoundRect(gx0, r2Top, gx1, r2Bot, h * 0.007f, h * 0.007f, graphBgPaint);
+
+            // 16.6 ms (60 FPS) & 33.3 ms (30 FPS) reference guides (scale 0..66 ms)
+            float y33 = r2Bot - (33.3f / 66.6f) * r2H;
+            float y16 = r2Bot - (16.6f / 66.6f) * r2H;
+            graphRefPaint.setColor(0x45FFC15A);
             canvas.drawLine(gx0, y33, gx1, y33, graphRefPaint);
+            graphRefPaint.setColor(0x455AD882);
             canvas.drawLine(gx0, y16, gx1, y16, graphRefPaint);
 
+            // Subtle axis labels ("33", "16") aligned to guides
+            float oldLblSz = hudLabelPaint.getTextSize();
+            hudLabelPaint.setTextSize(h * 0.016f);
+            hudLabelPaint.setColor(0xAAFFC15A);
+            canvas.drawText("33", ax0, y33 - (hudLabelPaint.descent() + hudLabelPaint.ascent()) * 0.5f, hudLabelPaint);
+            hudLabelPaint.setColor(0xAA5AD882);
+            canvas.drawText("16", ax0, y16 - (hudLabelPaint.descent() + hudLabelPaint.ascent()) * 0.5f, hudLabelPaint);
+            hudLabelPaint.setTextSize(oldLblSz);
+
             if (ftHistCount >= 2) {
-                graphPaint.setColor(fpsColor);
-                int start = (ftHistHead - ftHistCount + FT_HIST_LEN) % FT_HIST_LEN;
-                float stepX = graphW / (float) (FT_HIST_LEN - 1);
-                float px = gx0, py = r2Bot;
+                float stepX = (graphW - 4f) / (float) (FT_HIST_LEN - 1);
+                float px = gx0 + 2f, py = r2Bot;
                 for (int k = 0; k < ftHistCount; k++) {
-                    float ms = ftHist[(start + k) % FT_HIST_LEN];
-                    float frac = Math.max(0f, Math.min(1f, ms / 66f));
-                    float cx = gx0 + (k + (FT_HIST_LEN - ftHistCount)) * stepX;
-                    float cy = r2Bot - frac * r2H;
-                    if (k > 0) canvas.drawLine(px, py, cx, cy, graphPaint);
+                    float ms = ftHist[k];
+                    float frac = Math.max(0f, Math.min(1f, ms / 66.6f));
+                    float cx = gx0 + 2f + (k + (FT_HIST_LEN - ftHistCount)) * stepX;
+                    float cy = r2Bot - frac * (r2H - 2f) - 1f;
+                    if (k > 0) {
+                        float segPeak = Math.max(ms, ftHist[k - 1]);
+                        graphPaint.setColor(segPeak <= 22f ? 0xFF5AD882 : (segPeak <= 38f ? 0xFFFFC15A : 0xFFFF6B78));
+                        canvas.drawLine(px, py, cx, cy, graphPaint);
+                    }
                     px = cx;
                     py = cy;
                 }
             }
 
-            subTextPaint.setColor(0xFF9AA6BC);
-            float metaCy = r2Top + r2H * 0.5f;
-            float metaBaseY = metaCy - (subTextPaint.descent() + subTextPaint.ascent()) * 0.5f;
-            canvas.drawText(metaLine, gx1 + sepGap, metaBaseY, subTextPaint);
+            float mx = gx1 + sepGap * 1.4f;
+            hudLabelPaint.setColor(0xFFD0DCF0);
+            float mtCy = r2Top + r2H * 0.28f;
+            canvas.drawText(metaTop, mx, mtCy - (hudLabelPaint.descent() + hudLabelPaint.ascent()) * 0.5f, hudLabelPaint);
+
+            hudLabelPaint.setColor(dispMaxFrameMs > 40f ? 0xFFFFC15A : 0xFF93A5C0);
+            float mbCy = r2Top + r2H * 0.74f;
+            canvas.drawText(metaBot, mx, mbCy - (hudLabelPaint.descent() + hudLabelPaint.ascent()) * 0.5f, hudLabelPaint);
         }
     }
 

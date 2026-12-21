@@ -905,23 +905,85 @@ static void save_backbuffer_bmp(IDirect3DDevice9 *dev, uint64_t frame_no) {
     bb->Release();
 }
 
-static std::atomic<float> g_current_fps{0.0f};
-static std::atomic<float> g_current_frametime_ms{0.0f};
-static std::atomic<int>   g_fps_cap{0};
+static std::atomic<float>    g_current_fps{0.0f};
+static std::atomic<float>    g_current_frametime_ms{0.0f};
+static std::atomic<float>    g_current_max_ft_ms{0.0f};
+static std::atomic<float>    g_current_1pct_low_fps{0.0f};
+static std::atomic<float>    g_current_proc_cpu_pct{-1.0f};
+static std::atomic<float>    g_current_main_cpu_pct{-1.0f};
+static std::atomic<uint64_t> g_last_present_us{0};
+static std::atomic<int>      g_fps_cap{0};
+static std::atomic<int>      g_game_paused{0};
+
+static constexpr int kFtRingLen = 64;
+static std::mutex g_ft_mtx;
+static float      g_ft_ring[kFtRingLen] = {};
+static int        g_ft_head = 0;
+static int        g_ft_count = 0;
+
+static inline uint64_t telemetry_now_us(void) {
+#ifdef _WIN32
+    static LARGE_INTEGER s_freq = {0};
+    if (s_freq.QuadPart == 0) QueryPerformanceFrequency(&s_freq);
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    return (uint64_t)((now.QuadPart * 1000000ULL) / (uint64_t)s_freq.QuadPart);
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL;
+#endif
+}
+
+static inline bool telemetry_is_stalled(uint64_t *stall_ms_out) {
+    if (g_game_paused.load(std::memory_order_acquire)) return false;
+    uint64_t last = g_last_present_us.load(std::memory_order_acquire);
+    if (last == 0) return false;
+    uint64_t now = telemetry_now_us();
+    if (now > last && (now - last) > 1500000ULL) {
+        if (stall_ms_out) *stall_ms_out = (now - last) / 1000ULL;
+        return true;
+    }
+    return false;
+}
 
 extern "C" uint64_t rt_d3d9_get_present_count(void) {
     return g_present_count.load(std::memory_order_relaxed);
 }
 
 extern "C" float rt_d3d9_get_fps(void) {
+    if (telemetry_is_stalled(nullptr)) return 0.0f;
     return g_current_fps.load(std::memory_order_relaxed);
 }
 
 extern "C" float rt_d3d9_get_frametime_ms(void) {
+    uint64_t stall_ms = 0;
+    if (telemetry_is_stalled(&stall_ms)) return (float)stall_ms;
     return g_current_frametime_ms.load(std::memory_order_relaxed);
 }
 
-static std::atomic<int> g_game_paused{0};
+extern "C" int rt_d3d9_get_telemetry(float *out_stats, int max_stats,
+                                     float *out_ft_hist, int max_ft_hist) {
+    uint64_t stall_ms = 0;
+    bool stalled = telemetry_is_stalled(&stall_ms);
+    if (out_stats && max_stats > 0) {
+        if (max_stats > 0) out_stats[0] = stalled ? 0.0f : g_current_fps.load(std::memory_order_relaxed);
+        if (max_stats > 1) out_stats[1] = stalled ? (float)stall_ms : g_current_frametime_ms.load(std::memory_order_relaxed);
+        if (max_stats > 2) out_stats[2] = stalled ? (float)stall_ms : g_current_max_ft_ms.load(std::memory_order_relaxed);
+        if (max_stats > 3) out_stats[3] = stalled ? 0.0f : g_current_1pct_low_fps.load(std::memory_order_relaxed);
+        if (max_stats > 4) out_stats[4] = g_current_proc_cpu_pct.load(std::memory_order_relaxed);
+        if (max_stats > 5) out_stats[5] = g_current_main_cpu_pct.load(std::memory_order_relaxed);
+    }
+    if (!out_ft_hist || max_ft_hist <= 0) return 0;
+    std::lock_guard<std::mutex> lk(g_ft_mtx);
+    int n = g_ft_count;
+    if (n > max_ft_hist) n = max_ft_hist;
+    int start = (g_ft_head - n + kFtRingLen) % kFtRingLen;
+    for (int i = 0; i < n; ++i) {
+        out_ft_hist[i] = g_ft_ring[(start + i) % kFtRingLen];
+    }
+    return n;
+}
 
 extern "C" void rt_d3d9_set_fps_cap(int fps_cap) {
     if (fps_cap < 0) fps_cap = 0;
@@ -1019,8 +1081,11 @@ struct NativeAdpfState {
     void initOrUpdate(int fpsCap) {
         if (!probed) {
             probed = true;
-            const char *tc = std::getenv("FF13_THERMAL_CTRL");
-            enabled = !(tc && tc[0] == '0');
+            /* Always enable Native NDK ADPF performance hints on Android 12+ independently
+             * of FF13_THERMAL_CTRL (turning off thermal worker backoff must never disable
+             * Power HAL CPU/GPU frequency hints for T1 + DxvkCsThread). */
+            const char *adpfEnv = std::getenv("FF13_ADPF");
+            enabled = !(adpfEnv && adpfEnv[0] == '0');
             void *libAnd = dlopen("libandroid.so", RTLD_NOW | RTLD_NOLOAD);
             if (!libAnd) libAnd = dlopen("libandroid.so", RTLD_NOW);
             void *symHandle = libAnd ? libAnd : RTLD_DEFAULT;
@@ -1110,21 +1175,21 @@ static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uin
     if (newly_created > 0u) {
         s_burst_accum += newly_created;
         s_quiet_frames = 0u;
-    } else if (s_burst_accum >= 32u) {
+    } else if (s_burst_accum >= 16u) {
         s_quiet_frames++;
-        if (s_quiet_frames >= 6u) {
+        if (s_quiet_frames >= 2u) {
             s_burst_accum = 0u;
             s_quiet_frames = 0u;
             static int s_prewarm_ms = -1;
             if (s_prewarm_ms < 0) {
                 const char *e = getenv("FF13_SHADER_PREWARM_MS");
-                s_prewarm_ms = (e && e[0]) ? atoi(e) : 400;
+                s_prewarm_ms = (e && e[0]) ? atoi(e) : 1200;
                 if (s_prewarm_ms < 0) s_prewarm_ms = 0;
                 if (s_prewarm_ms > 10000) s_prewarm_ms = 10000;
             }
             uint64_t now_prewarm_us = d3d_now_us();
             if (s_prewarm_ms > 0 && ff13_dxvk_has_gpl() == 0 &&
-                (s_last_prewarm_us == 0u || now_prewarm_us - s_last_prewarm_us >= 10000000ULL)) {
+                (s_last_prewarm_us == 0u || now_prewarm_us - s_last_prewarm_us >= 6000000ULL)) {
                 s_last_prewarm_us = now_prewarm_us;
                 ff13_dxvk_wait_shader_prewarm((uint32_t)s_prewarm_ms);
             }
@@ -1132,9 +1197,25 @@ static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uin
     }
 #endif
     static uint32_t s_first_ms = 0;
-    static uint32_t s_win_ms = 0;
+    static uint64_t s_win_start_us = 0;
     static uint32_t s_win_frames = 0;
+    static double   s_win_ft_sum_ms = 0.0;
+    static float    s_win_ft_max_ms = 0.0f;
     static uint64_t s_last_frame_us = 0;
+#ifndef _WIN32
+    static uint64_t s_prev_proc_ns = 0;
+    static uint64_t s_prev_t1_ns = 0;
+    static int      s_num_cpus = 0;
+    auto read_clk_ns = [](clockid_t clk) -> uint64_t {
+        struct timespec ts;
+        if (clock_gettime(clk, &ts) != 0) return 0ULL;
+        return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+    };
+    if (s_num_cpus <= 0) {
+        long nc = sysconf(_SC_NPROCESSORS_CONF);
+        s_num_cpus = (nc > 0 && nc <= 256) ? (int)nc : 1;
+    }
+#endif
 #ifdef __ANDROID__
     static uint64_t s_adpf_work_start_us = 0;
 #endif
@@ -1199,7 +1280,9 @@ static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uin
             s_slow_34 = s_slow_51 = s_slow_100 = 0;
         }
     }
+    uint64_t prev_frame_us = s_last_frame_us;
     s_last_frame_us = now_us;
+    g_last_present_us.store(now_us, std::memory_order_release);
     g_frame_draws = g_frame_consts = g_frame_states = g_frame_dedup = 0;
 
 #ifdef FF13_PGO_GENERATE
@@ -1210,21 +1293,87 @@ static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uin
 
     if (n == 1u) {
         s_first_ms = now_ms;
-        s_win_ms = now_ms;
+        s_win_start_us = now_us;
         s_win_frames = 0;
+        s_win_ft_sum_ms = 0.0;
+        s_win_ft_max_ms = 0.0f;
+#ifndef _WIN32
+        s_prev_proc_ns = read_clk_ns(CLOCK_PROCESS_CPUTIME_ID);
+        s_prev_t1_ns = read_clk_ns(CLOCK_THREAD_CPUTIME_ID);
+#endif
     } else {
-        s_win_frames++;
-        uint32_t dt_win = now_ms - s_win_ms;
-        if (dt_win >= 1000u) {
-            float raw_fps = (float)s_win_frames * 1000.0f / (float)dt_win;
-            float prev_fps = g_current_fps.load(std::memory_order_relaxed);
-            float smooth_fps = (prev_fps > 0.5f && fabsf(raw_fps - prev_fps) < 10.0f)
-                ? (prev_fps * 0.35f + raw_fps * 0.65f)
-                : raw_fps;
-            g_current_fps.store(smooth_fps, std::memory_order_relaxed);
-            g_current_frametime_ms.store(smooth_fps > 0.5f ? (1000.0f / smooth_fps) : 0.0f, std::memory_order_relaxed);
-            s_win_ms = now_ms;
+        if (prev_frame_us != 0 && now_us > prev_frame_us) {
+            float ft_ms = (float)(now_us - prev_frame_us) * 0.001f;
+            if (ft_ms < 0.1f) ft_ms = 0.1f;
+            if (ft_ms > 500.0f) ft_ms = 500.0f;
+            {
+                std::lock_guard<std::mutex> lk(g_ft_mtx);
+                g_ft_ring[g_ft_head] = ft_ms;
+                g_ft_head = (g_ft_head + 1) % kFtRingLen;
+                if (g_ft_count < kFtRingLen) g_ft_count++;
+            }
+            s_win_ft_sum_ms += (double)ft_ms;
+            if (ft_ms > s_win_ft_max_ms) s_win_ft_max_ms = ft_ms;
+            s_win_frames++;
+        }
+        uint64_t dt_win_us = (now_us > s_win_start_us) ? (now_us - s_win_start_us) : 0ULL;
+        if (dt_win_us >= 500000ULL && s_win_frames > 0u) {
+            /* Pure 500 ms rolling window — zero double-EMA lag or fake 1000/smooth_fps distortion */
+            float real_fps = (float)((double)s_win_frames * 1000000.0 / (double)dt_win_us);
+            float real_avg_ft = (float)(s_win_ft_sum_ms / (double)s_win_frames);
+            float real_max_ft = s_win_ft_max_ms;
+
+            /* Real 1% Low FPS from the actual last <=64 frame times */
+            float one_pct_low = real_fps;
+            float tmp_ft[kFtRingLen];
+            int cnt = 0;
+            {
+                std::lock_guard<std::mutex> lk(g_ft_mtx);
+                cnt = g_ft_count;
+                int start = (g_ft_head - cnt + kFtRingLen) % kFtRingLen;
+                for (int i = 0; i < cnt; ++i) {
+                    tmp_ft[i] = g_ft_ring[(start + i) % kFtRingLen];
+                }
+            }
+            if (cnt >= 4) {
+                std::sort(tmp_ft, tmp_ft + cnt);
+                int p99_idx = (cnt * 99) / 100;
+                if (p99_idx >= cnt) p99_idx = cnt - 1;
+                float p99_ms = tmp_ft[p99_idx];
+                if (p99_ms > 0.1f) {
+                    one_pct_low = 1000.0f / p99_ms;
+                    if (one_pct_low > real_fps) one_pct_low = real_fps;
+                }
+            }
+
+            g_current_fps.store(real_fps, std::memory_order_relaxed);
+            g_current_frametime_ms.store(real_avg_ft, std::memory_order_relaxed);
+            g_current_max_ft_ms.store(real_max_ft, std::memory_order_relaxed);
+            g_current_1pct_low_fps.store(one_pct_low, std::memory_order_relaxed);
+
+#ifndef _WIN32
+            uint64_t proc_ns = read_clk_ns(CLOCK_PROCESS_CPUTIME_ID);
+            uint64_t t1_ns = read_clk_ns(CLOCK_THREAD_CPUTIME_ID);
+            double wall_ns = (double)dt_win_us * 1000.0;
+            if (s_prev_proc_ns > 0 && proc_ns >= s_prev_proc_ns && wall_ns > 1.0) {
+                double proc_pct = ((double)(proc_ns - s_prev_proc_ns) / (wall_ns * (double)s_num_cpus)) * 100.0;
+                if (proc_pct < 0.0) proc_pct = 0.0;
+                if (proc_pct > 100.0) proc_pct = 100.0;
+                g_current_proc_cpu_pct.store((float)proc_pct, std::memory_order_relaxed);
+            }
+            if (s_prev_t1_ns > 0 && t1_ns >= s_prev_t1_ns && wall_ns > 1.0) {
+                double t1_pct = ((double)(t1_ns - s_prev_t1_ns) / wall_ns) * 100.0;
+                if (t1_pct < 0.0) t1_pct = 0.0;
+                if (t1_pct > 100.0) t1_pct = 100.0;
+                g_current_main_cpu_pct.store((float)t1_pct, std::memory_order_relaxed);
+            }
+            s_prev_proc_ns = proc_ns;
+            s_prev_t1_ns = t1_ns;
+#endif
+            s_win_start_us = now_us;
             s_win_frames = 0;
+            s_win_ft_sum_ms = 0.0;
+            s_win_ft_max_ms = 0.0f;
         }
     }
     rt_user32_pump_host_messages();
@@ -1238,11 +1387,19 @@ static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uin
             nanosleep(&ts, nullptr);
 #endif
         }
-        s_win_ms = d3d_now_ms();
+        uint64_t resume_us = d3d_now_us();
+        s_win_start_us = resume_us;
         s_win_frames = 0;
-        s_last_frame_us = d3d_now_us();
+        s_win_ft_sum_ms = 0.0;
+        s_win_ft_max_ms = 0.0f;
+        s_last_frame_us = 0; /* skip first post-pause delta so pause duration never pollutes frametime */
+        g_last_present_us.store(resume_us, std::memory_order_release);
+#ifndef _WIN32
+        s_prev_proc_ns = read_clk_ns(CLOCK_PROCESS_CPUTIME_ID);
+        s_prev_t1_ns = read_clk_ns(CLOCK_THREAD_CPUTIME_ID);
+#endif
 #ifdef __ANDROID__
-        s_adpf_work_start_us = s_last_frame_us;
+        s_adpf_work_start_us = resume_us;
 #endif
         (void)rt_perf_take_t1_wait_us();
     }

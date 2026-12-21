@@ -26,6 +26,7 @@ public class FF13Activity extends SDLActivity {
     public static native void    nativeSetFpsCap(int fpsCap);
     public static native float   nativeGetFps();
     public static native float   nativeGetFrameTimeMs();
+    public static native int     nativeGetTelemetry(float[] outStats, float[] outFtHistory);
     public static native int     nativeHasPhysicalGamepad();
     public static native String  nativeGetGpuDriverName();
     public static native void    nativeSetLsfgConfig(int mult, int flowScale, boolean perfMode, String dllPath);
