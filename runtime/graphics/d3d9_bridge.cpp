@@ -1164,10 +1164,11 @@ NativeAdpfState g_native_adpf;
 
 static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uint64_t present_us) {
 #ifdef __ANDROID__
-    /* Upfront zone-load shader pre-warming (non-GPL Hybrid Fallback only):
-     * Wait for 6 consecutive quiet frames + 10s cooldown so asynchronous archive streaming
-     * during zone load never triggers back-to-back 2s stalls on the main thread. When
-     * Vulkan GPL fast-linking is active, skip blocking Present() altogether. */
+    /* Zone-load shader pre-warming (non-GPL Hybrid Fallback only). Blocks T1, so it only fires
+     * after a large shader-creation burst (>= 32, i.e. a zone load) followed by 6 quiet frames,
+     * at most once per 10 s, for at most 400 ms (Beta 15 limits; Beta 16's 16/2/6 s/1200 ms
+     * fired during normal play). It is a no-op unless gameplay state-cache workers have queued
+     * work (0 workers on every path except Stock Adreno). */
     static uint32_t s_burst_accum = 0;
     static uint32_t s_quiet_frames = 0;
     static uint64_t s_last_prewarm_us = 0;
@@ -1175,23 +1176,30 @@ static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uin
     if (newly_created > 0u) {
         s_burst_accum += newly_created;
         s_quiet_frames = 0u;
-    } else if (s_burst_accum >= 16u) {
+    } else if (s_burst_accum >= 32u) {
         s_quiet_frames++;
-        if (s_quiet_frames >= 2u) {
+        if (s_quiet_frames >= 6u) {
             s_burst_accum = 0u;
             s_quiet_frames = 0u;
             static int s_prewarm_ms = -1;
             if (s_prewarm_ms < 0) {
                 const char *e = getenv("FF13_SHADER_PREWARM_MS");
-                s_prewarm_ms = (e && e[0]) ? atoi(e) : 1200;
+                s_prewarm_ms = (e && e[0]) ? atoi(e) : 400;
                 if (s_prewarm_ms < 0) s_prewarm_ms = 0;
                 if (s_prewarm_ms > 10000) s_prewarm_ms = 10000;
             }
             uint64_t now_prewarm_us = d3d_now_us();
-            if (s_prewarm_ms > 0 && ff13_dxvk_has_gpl() == 0 &&
-                (s_last_prewarm_us == 0u || now_prewarm_us - s_last_prewarm_us >= 6000000ULL)) {
+            uint32_t pending_before = 0u, compiled_before = 0u;
+            ff13_dxvk_get_shader_compile_status(&pending_before, &compiled_before);
+            if (s_prewarm_ms > 0 && pending_before > 0u && ff13_dxvk_has_gpl() == 0 &&
+                (s_last_prewarm_us == 0u || now_prewarm_us - s_last_prewarm_us >= 10000000ULL)) {
                 s_last_prewarm_us = now_prewarm_us;
                 ff13_dxvk_wait_shader_prewarm((uint32_t)s_prewarm_ms);
+                uint32_t pending_after = 0u, compiled_after = 0u;
+                ff13_dxvk_get_shader_compile_status(&pending_after, &compiled_after);
+                rt_log("[shader] zone-load prewarm blocked T1 %llu ms (budget %d ms): compiled %u, remaining %u",
+                       (unsigned long long)((d3d_now_us() - now_prewarm_us) / 1000ull), s_prewarm_ms,
+                       compiled_after - compiled_before, pending_after);
             }
         }
     }
