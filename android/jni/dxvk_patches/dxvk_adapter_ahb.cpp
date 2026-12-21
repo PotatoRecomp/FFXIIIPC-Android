@@ -60,6 +60,32 @@ namespace dxvk {
     return 0;
 #endif
   }
+
+  /* VB/IB policy for d3d9_bridge (ff13::BufferLockPolicy). FF13_BUF_POLICY=0/1/2 overrides the
+   * per-path default for field A/B tests. */
+  extern "C" __attribute__((visibility("default"))) int ff13_dxvk_get_buffer_lock_policy(void) {
+    const char* env = std::getenv("FF13_BUF_POLICY");
+    if (env && env[0] >= '0' && env[0] < char('0' + ff13::BUFFER_LOCK_POLICY_COUNT) && env[1] == '\0')
+      return env[0] - '0';
+#ifdef __ANDROID__
+    return static_cast<int>(g_dxvkGpuProfile.bufferLockPolicy);
+#else
+    return ff13::BUFFER_LOCK_POLICY_DIRECT;
+#endif
+  }
+
+  /* Whether d3d9_bridge keeps DxvkCsThread on big cores (applied only on SoCs with >= 3 big cores).
+   * FF13_CS_BIG_PIN=0/1 overrides the per-path default. */
+  extern "C" __attribute__((visibility("default"))) int ff13_dxvk_get_cs_big_core_pin(void) {
+    const char* env = std::getenv("FF13_CS_BIG_PIN");
+    if (env && (env[0] == '0' || env[0] == '1') && env[1] == '\0')
+      return env[0] - '0';
+#ifdef __ANDROID__
+    return g_dxvkGpuProfile.csThreadBigCorePin ? 1 : 0;
+#else
+    return 0;
+#endif
+  }
   
   DxvkAdapter::DxvkAdapter(
     const Rc<vk::InstanceFn>& vki,
@@ -417,7 +443,12 @@ namespace dxvk {
       " maliStrict=", gpuProf.maliLegacyStrictD3d9 ? 1 : 0,
       " maliModernFast=", gpuProf.maliModernFastD3d9 ? 1 : 0,
       " mesaCache=", gpuProf.useMesaShaderCache ? 1 : 0,
-      " zeroStutterAsync=", gpuProf.preferZeroStutterAsync ? 1 : 0, "]"));
+      " zeroStutterAsync=", gpuProf.preferZeroStutterAsync ? 1 : 0,
+      " bufPolicy=", ff13::buffer_lock_policy_name(gpuProf.bufferLockPolicy),
+      " csBigPin=", gpuProf.csThreadBigCorePin ? 1 : 0,
+      " warmWorkers=", gpuProf.gameplayWarmWorkers,
+      gpuProf.warmWorkersLoadingOnly ? "(loading-only)" : "",
+      " preMaxWorkers=", gpuProf.precompileMaxWorkers, "]"));
     __android_log_print(ANDROID_LOG_INFO, "FF13Vk",
       "GPU Profile: %s (origin=%s kind=%d dev='%s' drv='%s' info='%s' drvId=%u clipDist=%d preferEtc2=%d maliStrict=%d maliModernFast=%d zeroStutterAsync=%d)",
       gpuProf.name,

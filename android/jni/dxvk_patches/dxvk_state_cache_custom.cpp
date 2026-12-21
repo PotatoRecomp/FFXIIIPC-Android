@@ -4,7 +4,11 @@
 #include "dxvk_state_cache.h"
 #include "ff13_gpu_profile.h"
 
+#include <chrono>
+#include <cstdlib>
 #include <mutex>
+#include <string>
+#include <thread>
 #include <unordered_set>
 
 #ifdef __ANDROID__
@@ -23,6 +27,40 @@ namespace {
   std::atomic<uint32_t> g_ff13_sc_compiled{0};
   std::atomic<bool>     g_ff13_sc_silent_warm{false};
   std::atomic<int32_t>  g_ff13_sc_workers{-1}; /* -1 = no DxvkStateCache created yet */
+
+  /* Loading-only gameplay workers (GpuProfileConfig::warmWorkersLoadingOnly): they compile only while
+   * the game is creating shaders (zone loads, new battle effects) plus a short tail, and sleep otherwise. */
+  constexpr int64_t     kWarmGateWindowMs = 1500;
+  std::atomic<bool>     g_ff13_sc_gate_enabled{false};
+  std::atomic<int64_t>  g_ff13_sc_last_register_ms{0};
+
+  int64_t sc_now_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count();
+  }
+
+  /* Pipeline each state-cache worker is compiling (":precompile" only), reported when the
+   * pre-compile watchdog sees no progress, so driver hangs can be pinned to shader keys. */
+  constexpr uint32_t    kMaxTrackedWorkers = 8u;
+  std::mutex            g_ff13_inflight_mtx;
+  std::string           g_ff13_inflight[kMaxTrackedWorkers];
+  std::atomic<uint32_t> g_ff13_worker_slots{0};
+  thread_local int32_t  t_ff13_worker_slot = -1;
+
+  bool sc_in_precompile() {
+    static const bool s_in = []() {
+      const char* e = std::getenv("FF13_PRECOMPILE_MODE");
+      return e != nullptr && e[0] == '1';
+    }();
+    return s_in;
+  }
+
+  void sc_set_inflight(const std::string& what) {
+    if (t_ff13_worker_slot < 0 || !sc_in_precompile())
+      return;
+    std::lock_guard<std::mutex> lk(g_ff13_inflight_mtx);
+    g_ff13_inflight[t_ff13_worker_slot] = what;
+  }
 
   struct NeededShaderKey {
     uint32_t stage;
@@ -106,6 +144,26 @@ extern "C" __attribute__((visibility("default"))) void ff13_dxvk_get_shader_comp
 
 extern "C" __attribute__((visibility("default"))) int32_t ff13_dxvk_get_state_cache_workers(void) {
   return g_ff13_sc_workers.load(std::memory_order_relaxed);
+}
+
+/* 1 when gameplay state-cache workers only run right after shader creation; d3d9_bridge then never
+ * blocks T1 waiting for them. */
+extern "C" __attribute__((visibility("default"))) int ff13_dxvk_state_cache_loading_only(void) {
+  return g_ff13_sc_gate_enabled.load(std::memory_order_relaxed) ? 1 : 0;
+}
+
+/* Logs every pipeline a :precompile worker is still compiling; returns how many there were. */
+extern "C" uint32_t ff13_dxvk_report_inflight_state_cache(void) {
+  std::lock_guard<std::mutex> lk(g_ff13_inflight_mtx);
+  uint32_t n = 0;
+  for (uint32_t i = 0; i < kMaxTrackedWorkers; ++i) {
+    if (g_ff13_inflight[i].empty())
+      continue;
+    dxvk::Logger::err(dxvk::str::format("DXVK: pre-compile worker ", i,
+      " made no progress, still in vkCreateGraphicsPipelines for ", g_ff13_inflight[i]));
+    ++n;
+  }
+  return n;
 }
 
 extern "C" __attribute__((visibility("default"))) uint32_t ff13_dxvk_get_hud_shader_pending(void) {
@@ -385,18 +443,26 @@ namespace dxvk {
         warmWorkers = uint32_t(warmEnv[0] - '0');
       numWorkers = warmWorkers;
       g_ff13_sc_silent_warm.store(numWorkers > 0u, std::memory_order_relaxed);
+      bool loadingOnly = g_dxvkGpuProfile.warmWorkersLoadingOnly;
+      const char *gateEnv = std::getenv("FF13_SC_WARM_GATE");
+      if (gateEnv && (gateEnv[0] == '0' || gateEnv[0] == '1') && gateEnv[1] == '\0')
+        loadingOnly = (gateEnv[0] == '1');
+      g_ff13_sc_gate_enabled.store(numWorkers > 0u && loadingOnly, std::memory_order_relaxed);
       Logger::info(str::format("DXVK: Hybrid VkPipelineCache prewarmed — ", numWorkers,
         " silent gameplay worker(s) [profile=", g_dxvkGpuProfile.name ? g_dxvkGpuProfile.name : "?",
-        warmOverride ? ", FF13_SC_WARM_WORKERS override" : (lowRam ? ", low-RAM" : ""), "]"));
+        warmOverride ? ", FF13_SC_WARM_WORKERS override" : (lowRam ? ", low-RAM" : ""),
+        g_ff13_sc_gate_enabled.load(std::memory_order_relaxed) ? ", loading-only" : "", "]"));
     } else {
       g_ff13_sc_silent_warm.store(false, std::memory_order_relaxed);
       if (inPrecompile) {
         // Standalone :precompile (no active game threads): ignore dxvk.conf's gameplay
         // numCompilerThreads cap and use up to 6 cores on normal devices (2 on low-RAM <=4.5 GB)
         // so 16K+ Hybrid seed pipelines compile ~1.5x faster without risking LMK.
-        const uint32_t preWorkers = lowRam
+        uint32_t preWorkers = lowRam
           ? 2u
           : std::max(2u, std::min(6u, numCpuCores > 2u ? numCpuCores - 2u : 2u));
+        if (g_dxvkGpuProfile.precompileMaxWorkers > 0u)
+          preWorkers = std::min(preWorkers, g_dxvkGpuProfile.precompileMaxWorkers);
         numWorkers = preWorkers;
       } else {
         const uint32_t maxMobileWorkers = (detect_cpu_split(nullptr) && !lowRam) ? 3u : 2u;
@@ -493,6 +559,7 @@ namespace dxvk {
   void DxvkStateCache::registerShader(const Rc<DxvkShader>& shader) {
     if (m_stopThreads.load(std::memory_order_relaxed) || m_workerThreads.empty())
       return;
+    g_ff13_sc_last_register_ms.store(sc_now_ms(), std::memory_order_relaxed);
     DxvkShaderKey key = shader->getShaderKey();
 
     if (key.eq(g_nullShaderKey))
@@ -630,9 +697,12 @@ namespace dxvk {
         const auto& entry = m_entries[e->second];
 
         auto rp = m_passManager->getRenderPass(entry.format);
+        if (sc_in_precompile())
+          sc_set_inflight(str::format("vs=", key.vs.toString(), " fs=", key.fs.toString()));
         pipeline->compilePipeline(entry.gpState, rp);
         markEntryDone();
       }
+      sc_set_inflight(std::string());
     } else {
       auto pipeline = m_pipeManager->createComputePipeline(item.cp);
       auto entries = m_entryMap.equal_range(key);
@@ -1252,8 +1322,17 @@ namespace dxvk {
     // dxvk_graphics_async.cpp), which compile what the current frame is waiting for.
     pin_compiler_thread_little(12);
 #endif
+    const uint32_t slot = g_ff13_worker_slots.fetch_add(1u, std::memory_order_relaxed);
+    if (slot < kMaxTrackedWorkers)
+      t_ff13_worker_slot = int32_t(slot);
 
     while (!m_stopThreads.load()) {
+      if (g_ff13_sc_gate_enabled.load(std::memory_order_relaxed) &&
+          sc_now_ms() - g_ff13_sc_last_register_ms.load(std::memory_order_relaxed) > kWarmGateWindowMs) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        continue;
+      }
+
       WorkerItem item;
 
       { std::unique_lock<dxvk::mutex> lock(m_workerLock);

@@ -814,7 +814,8 @@ public final class AppSettings {
 
     /** Snapshot of all restart-only settings captured when :game launches. */
     public static final class RestartSnapshot {
-        public final int resW, resH, msaa, shadowRes, maxLat, compilerThreads, asyncMode, warmWorkers;
+        public final int resW, resH, msaa, shadowRes, maxLat, compilerThreads, asyncMode, warmWorkers,
+            bufPolicy, csBigPin;
         public final String gpuDriverId;
         public final boolean gpl, async, tbdr, fp16, vsync, lenientClear, floatEmu, adpf;
 
@@ -835,6 +836,8 @@ public final class AppSettings {
             this.compilerThreads = s.dxvkCompilerThreads();
             this.asyncMode = s.dxvkAsyncModeOverride();
             this.warmWorkers = s.scWarmWorkersOverride();
+            this.bufPolicy = s.bufferLockPolicyOverride();
+            this.csBigPin = s.csBigCorePinOverride();
             this.adpf = s.adpfEnabled();
         }
     }
@@ -864,6 +867,8 @@ public final class AppSettings {
         if (dxvkCompilerThreads() != base.compilerThreads) out.add("Compiler Threads");
         if (dxvkAsyncModeOverride() != base.asyncMode) out.add("Async Mode");
         if (scWarmWorkersOverride() != base.warmWorkers) out.add("Gameplay Shader Workers");
+        if (bufferLockPolicyOverride() != base.bufPolicy) out.add("Buffer Lock Policy");
+        if (csBigCorePinOverride() != base.csBigPin) out.add("Render Thread Big-Core Pin");
         if (adpfEnabled() != base.adpf) out.add("ADPF");
         return out;
     }
@@ -1583,6 +1588,24 @@ public final class AppSettings {
         prefs.edit().putInt("sc_warm_workers", (v < -1 || v > 3) ? -1 : v).commit();
     }
 
+    /** FF13_BUF_POLICY override: -1 = per-driver default, 0 = direct (Beta 14), 1 = split (Beta 15-17), 2 = hybrid. */
+    public int bufferLockPolicyOverride() {
+        int v = prefs.getInt("buf_lock_policy", -1);
+        return (v < -1 || v > 2) ? -1 : v;
+    }
+    public void setBufferLockPolicyOverride(int v) {
+        prefs.edit().putInt("buf_lock_policy", (v < -1 || v > 2) ? -1 : v).commit();
+    }
+
+    /** FF13_CS_BIG_PIN override: -1 = per-driver default, 0 = off, 1 = keep the render thread on big cores (>= 3 big cores). */
+    public int csBigCorePinOverride() {
+        int v = prefs.getInt("cs_big_core_pin", -1);
+        return (v < -1 || v > 1) ? -1 : v;
+    }
+    public void setCsBigCorePinOverride(int v) {
+        prefs.edit().putInt("cs_big_core_pin", (v < -1 || v > 1) ? -1 : v).commit();
+    }
+
     // ---- Custom GPU Driver ----
     public String gpuDriverId() { return prefs.getString("gpu_driver_id", ""); }
     public void setGpuDriverId(String id) { prefs.edit().putString("gpu_driver_id", id == null ? "" : id).commit(); }
@@ -1729,6 +1752,12 @@ public final class AppSettings {
             int warmWorkers = scWarmWorkersOverride();
             if (warmWorkers >= 0) Os.setenv("FF13_SC_WARM_WORKERS", String.valueOf(warmWorkers), true);
             else Os.unsetenv("FF13_SC_WARM_WORKERS");
+            int bufPolicy = bufferLockPolicyOverride();
+            if (bufPolicy >= 0) Os.setenv("FF13_BUF_POLICY", String.valueOf(bufPolicy), true);
+            else Os.unsetenv("FF13_BUF_POLICY");
+            int csBigPin = csBigCorePinOverride();
+            if (csBigPin >= 0) Os.setenv("FF13_CS_BIG_PIN", String.valueOf(csBigPin), true);
+            else Os.unsetenv("FF13_CS_BIG_PIN");
             Os.setenv("FF13_FSR_MODE", String.valueOf(fsrMode()), true);
             Os.setenv("FF13_FSR_SHARPNESS", String.valueOf(fsrSharpness()), true);
             String logDir = logsDir(ctx).getAbsolutePath();

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdlib>
 #include <cstring>
@@ -222,6 +223,31 @@ AsyncPipelineCompiler& asyncCompiler() {
 
 } // namespace
 
+/* Pipelines DxvkCsThread had to create on the spot (the frame waits for each), for the
+ * runtime's [perf-pipe] line. */
+static std::atomic<uint32_t> g_syncPipeCount{0};
+static std::atomic<uint64_t> g_syncPipeUs{0};
+static std::atomic<uint32_t> g_syncPipeMaxUs{0};
+
+static void recordSyncPipeline(long long us) {
+  const uint32_t u = us <= 0 ? 0u : (us > 0xFFFFFFFFll ? 0xFFFFFFFFu : uint32_t(us));
+  g_syncPipeCount.fetch_add(1u, std::memory_order_relaxed);
+  g_syncPipeUs.fetch_add(u, std::memory_order_relaxed);
+  uint32_t prev = g_syncPipeMaxUs.load(std::memory_order_relaxed);
+  while (u > prev && !g_syncPipeMaxUs.compare_exchange_weak(prev, u, std::memory_order_relaxed)) {}
+}
+
+/* Returns and resets the counters since the previous call. */
+extern "C" __attribute__((visibility("default"))) void ff13_dxvk_take_sync_pipeline_stats(
+    uint32_t* count, uint64_t* total_us, uint32_t* max_us) {
+  const uint32_t c = g_syncPipeCount.exchange(0u, std::memory_order_relaxed);
+  const uint64_t t = g_syncPipeUs.exchange(0u, std::memory_order_relaxed);
+  const uint32_t m = g_syncPipeMaxUs.exchange(0u, std::memory_order_relaxed);
+  if (count)    *count = c;
+  if (total_us) *total_us = t;
+  if (max_us)   *max_us = m;
+}
+
 /* Effective async mode (0/1/2) for the runtime's Logs/ff13.log device summary. */
 extern "C" __attribute__((visibility("default"))) int ff13_dxvk_get_async_mode(void) {
   return getAsyncPipelineMode();
@@ -329,7 +355,10 @@ extern "C" __attribute__((visibility("default"))) int ff13_dxvk_get_async_mode(v
     // Note: if createPipeline() fails (VK_NULL_HANDLE), we MUST still insert a tombstone
     // instance into m_pipelines (matching upstream DXVK) so a driver-rejected pipeline
     // fails once instead of retrying vkCreateGraphicsPipelines on every draw call forever.
+    const auto syncT0 = std::chrono::steady_clock::now();
     VkPipeline newPipelineHandle = this->createPipeline(state, renderPass);
+    recordSyncPipeline(std::chrono::duration_cast<std::chrono::microseconds>(
+      std::chrono::steady_clock::now() - syncT0).count());
 
     VkPipeline result = VK_NULL_HANDLE;
     bool duplicate = false;

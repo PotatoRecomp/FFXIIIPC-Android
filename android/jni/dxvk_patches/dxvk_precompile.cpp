@@ -56,6 +56,7 @@
 extern "C" VkPipelineCache ff13_dxvk_get_pipeline_cache_handle(void);
 extern "C" void            ff13_dxvk_flush_pipeline_cache(void);
 extern "C" void            ff13_dxvk_force_flush_pipeline_cache(void);
+extern "C" uint32_t        ff13_dxvk_report_inflight_state_cache(void);
 extern "C" void            ff13_dxvk_get_shader_compile_status(uint32_t *pending, uint32_t *compiled);
 extern "C" int             ff13_dxvk_state_cache_needs_shader(
     uint32_t vk_stage,
@@ -488,6 +489,9 @@ int ff13_dxvk_probe_gpl_support(char *driver_name_out, size_t driver_name_cap) {
   }
 }
 
+/* Returns 0 = GPL complete, 1 = cancelled (partial cache saved), 2 = Hybrid complete,
+ * 3 = GPL aborted -> Hybrid, 4 = Hybrid finished by the no-progress watchdog (cache saved,
+ * the driver never returned for the remaining pipelines), < 0 = error. */
 extern "C" __attribute__((visibility("default")))
 int ff13_dxvk_precompile_white_data(
     const char              *white_data_dir,
@@ -721,9 +725,19 @@ int ff13_dxvk_precompile_white_data(
 
       // Wait for DxvkStateCache multi-core workers to compile all matched seed pipelines
       // directly into vk_pipeline_cache_<driver>.bin.
+      // Watchdog: a driver that never returns from vkCreateGraphicsPipelines (PowerVR BXM-8-256
+      // stopped at 16,175 / 16,321 on every run, and Cancel then hung joining the workers) must not
+      // keep the mandatory pre-compile on screen forever. FF13_PRECOMPILE_STALL_MS overrides 60 s.
+      uint32_t stallLimitMs = 60000u;
+      if (const char *stallEnv = std::getenv("FF13_PRECOMPILE_STALL_MS")) {
+        const long v = std::strtol(stallEnv, nullptr, 10);
+        if (v >= 5000 && v <= 3600000) stallLimitMs = static_cast<uint32_t>(v);
+      }
       uint32_t peakTotal = 0;
       uint32_t lastCompiled = 0;
       uint32_t idleTicks = 0;
+      uint32_t stalledPending = 0;
+      auto lastProgress = std::chrono::steady_clock::now();
       while (!cancel_flag || !(*cancel_flag)) {
         uint32_t pending = 0, compiled = 0;
         ff13_dxvk_get_shader_compile_status(&pending, &compiled);
@@ -740,6 +754,22 @@ int ff13_dxvk_precompile_white_data(
         } else {
           idleTicks = 0u;
         }
+        const auto now = std::chrono::steady_clock::now();
+        if (compiled != lastCompiled || pending == 0) {
+          lastProgress = now;
+        } else if (std::chrono::duration_cast<std::chrono::milliseconds>(now - lastProgress).count()
+                   >= static_cast<long long>(stallLimitMs)) {
+          stalledPending = pending;
+          const uint32_t stuckWorkers = ff13_dxvk_report_inflight_state_cache();
+          dxvk::Logger::err(dxvk::str::format("Pre-compile: no progress for ", stallLimitMs / 1000u,
+            " s at ", compiled, " / ", peakTotal, " (", pending, " pending, ", stuckWorkers,
+            " worker(s) inside the driver); finishing with the pipelines compiled so far"));
+#ifdef __ANDROID__
+          __android_log_print(ANDROID_LOG_WARN, "FF13Precompile",
+            "Hybrid pre-warm STALLED: compiled=%u pending=%u stuck_workers=%u", compiled, pending, stuckWorkers);
+#endif
+          break;
+        }
         lastCompiled = compiled;
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
       }
@@ -747,13 +777,30 @@ int ff13_dxvk_precompile_white_data(
       emitProg(3, lastCompiled, std::max(peakTotal, 1u), lastCompiled, 0, 0,
                "Saving Hybrid GPU pipeline cache...");
       ff13_dxvk_force_flush_pipeline_cache();
-      const bool wasCancelled = (cancel_flag && *cancel_flag != 0);
+      const bool wasCancelled = (cancel_flag && *cancel_flag != 0) && stalledPending == 0u;
+      uint32_t pendingAtExit = 0, compiledAtExit = 0;
+      ff13_dxvk_get_shader_compile_status(&pendingAtExit, &compiledAtExit);
+      if (stalledPending > 0u || pendingAtExit > 0u) {
+        // Destroying the device joins the state-cache workers, and a worker stuck in the driver
+        // never returns (Cancel hung on "Launching game..."). Keep the device alive instead: the
+        // :precompile process is killed by ShaderPrecompileActivity right after this returns.
+        static dxvk::Rc<dxvk::DxvkDevice>* s_keepAlive = nullptr;
+        if (s_keepAlive == nullptr)
+          s_keepAlive = new dxvk::Rc<dxvk::DxvkDevice>(device);
+      }
 #ifdef __ANDROID__
       __android_log_print(ANDROID_LOG_INFO, "FF13Precompile",
-        "Hybrid Seed pre-warm %s: compiled=%u pipelines (registered VS=%u PS=%u)",
-        wasCancelled ? "CANCELLED (partial saved)" : "COMPLETE",
-        lastCompiled, regVs.load(), regPs.load());
+        "Hybrid Seed pre-warm %s: compiled=%u pipelines (registered VS=%u PS=%u, pending=%u)",
+        stalledPending ? "STALLED (cache saved)" : (wasCancelled ? "CANCELLED (partial saved)" : "COMPLETE"),
+        lastCompiled, regVs.load(), regPs.load(), pendingAtExit);
 #endif
+      if (stalledPending > 0u) {
+        char msg[160];
+        std::snprintf(msg, sizeof(msg), "Hybrid GPU cache ready (%u pipelines skipped: driver stopped responding).",
+                      stalledPending);
+        emitProg(4, lastCompiled, std::max(peakTotal, 1u), lastCompiled, 0, stalledPending, msg);
+        return 4;
+      }
       emitProg(4, lastCompiled, std::max(peakTotal, 1u), lastCompiled, 0, 0,
                wasCancelled ? "Partial Hybrid cache saved." : "Hybrid GPU cache ready!");
       return wasCancelled ? 1 : 2;

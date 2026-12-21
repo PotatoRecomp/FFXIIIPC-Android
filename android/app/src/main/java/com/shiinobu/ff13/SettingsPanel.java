@@ -772,6 +772,29 @@ public final class SettingsPanel {
                 refresh.run();
             });
 
+        sectionLabel(act, advBody, "Buffer Lock Policy (A/B Test)",
+            "How vertex/index buffer updates reach the GPU. Auto = per-driver default (Direct on Helio G99/Mali-G57, "
+            + "Adreno and PowerVR; Hybrid on Dimensity Mali-G6xx/G7xx). Direct = Beta 14. Split = Beta 15-17 (slow battle HUD). "
+            + "Hybrid = Direct plus whole-buffer refresh for small partial updates.",
+            inGame, true, false);
+        addChipRow(act, advBody, new String[] { "Auto", "Direct", "Split", "Hybrid" },
+            s.bufferLockPolicyOverride() + 1, idx -> {
+                s.setBufferLockPolicyOverride(idx - 1);
+                notifyRestart(act, inGame, cb, "Buffer Lock Policy");
+                refresh.run();
+            });
+
+        sectionLabel(act, advBody, "Render Thread Big-Core Pin (A/B Test)",
+            "Keeps DXVK's render thread on the big CPU cores (only on chips with 3+ big cores). "
+            + "Auto = on for Dimensity Mali-G6xx/G7xx, off elsewhere (Beta 14 behaviour).",
+            inGame, true, false);
+        addChipRow(act, advBody, new String[] { "Auto", "Off", "On" },
+            s.csBigCorePinOverride() + 1, idx -> {
+                s.setCsBigCorePinOverride(idx - 1);
+                notifyRestart(act, inGame, cb, "Render Thread Big-Core Pin");
+                refresh.run();
+            });
+
         dxvkCard.addView(advBody, matchWrap());
 
         LinearLayout cRow = new LinearLayout(act);

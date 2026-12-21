@@ -417,6 +417,15 @@ public class ShaderPrecompileActivity extends Activity {
                 writeMarker(settings.gplHybridMarkerFile(this), summary);
                 FF13Log.logEvent(this, settings, "PRECOMPILE", "Complete (Hybrid Full): " + summary);
                 readyToLaunch = true;
+            } else if (rc == 4) {
+                // Watchdog: the driver stopped returning from pipeline creation. The cache built so far is
+                // saved; write the marker so the mandatory pre-compile does not restart on every launch.
+                String summary = String.format(Locale.ROOT, "%s \u00B7 Hybrid %d pipelines, %d skipped (driver stalled, %ds) \u00B7 %s",
+                    hybPrefix, lastVs[0], lastFail[0], sec, fDriver);
+                try { settings.gplPrecompileMarkerFile(this).delete(); } catch (Exception ignored) {}
+                writeMarker(settings.gplHybridMarkerFile(this), summary);
+                FF13Log.logEvent(this, settings, "PRECOMPILE", "Complete with watchdog stop: " + summary);
+                readyToLaunch = true;
             } else if (rc == 3) {
                 String summary = hybPrefix + " \u00B7 Hybrid (GPL auto-disabled) \u00B7 " + fDriver;
                 try { settings.gplPrecompileMarkerFile(this).delete(); } catch (Exception ignored) {}

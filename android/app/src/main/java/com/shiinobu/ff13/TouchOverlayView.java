@@ -162,7 +162,8 @@ public class TouchOverlayView extends View {
                 sampleRealRamPss();
             }
             Handler h = memHandler;
-            if (h != null) h.postDelayed(this, 2000);
+            // Debug.getMemoryInfo walks the whole process smaps (incl. the 4 GiB guest window): sample rarely.
+            if (h != null) h.postDelayed(this, 10000);
         }
     };
 

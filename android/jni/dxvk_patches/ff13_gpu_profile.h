@@ -112,7 +112,36 @@ struct GpuProfileConfig {
   bool             preferZeroStutterAsync;/* Prefer Full 3D Async (non-UI) for non-GPL drivers */
   bool             tuDebugHardcoded;      /* Turnip build has hard-baked GMEM/SYSMEM binning */
   uint32_t         gameplayWarmWorkers;   /* Silent state-cache workers during Hybrid-prewarmed gameplay */
+  /* Per-path runtime policies. A zero-initialised field means the Beta 14 behaviour, which is the
+   * last build measured stable on Helio G99 / Mali-G57 (Infinix X6837: 36-41 FPS at 720p). */
+  uint32_t         bufferLockPolicy;      /* BufferLockPolicy: VB/IB placement and Lock() flag upgrades */
+  bool             csThreadBigCorePin;    /* Keep DxvkCsThread on big cores (SoCs with >= 3 big cores only) */
+  bool             warmWorkersLoadingOnly;/* Gameplay state-cache workers run only right after shader creation */
+  uint32_t         precompileMaxWorkers;  /* :precompile state-cache worker cap; 0 = generic policy (6, low-RAM 2) */
 };
+
+/* Vertex/index buffer policy applied by runtime/graphics/d3d9_bridge.cpp. */
+enum BufferLockPolicy : uint32_t {
+  /* Beta 14: every MANAGED/DEFAULT (non-SWVP) buffer is DYNAMIC|WRITEONLY (DXVK DIRECT map mode) and
+   * whole-buffer write locks become DISCARD. FF13's 358,400-byte 2D/HUD vertex buffer, locked before
+   * every 2D element, is renamed instead of copied (same as FF13Fix's DYNAMIC + DiscardUIVertexBuffer). */
+  BUFFER_LOCK_POLICY_DIRECT = 0,
+  /* Beta 15-17: buffers > 256 KiB that the guest did not create DYNAMIC use DXVK BUFFER map mode, so each
+   * lock is a staging copy + copyBuffer (ends the render pass); partial <= 256 KiB locks become full DISCARD. */
+  BUFFER_LOCK_POLICY_SPLIT  = 1,
+  /* Beta 14 placement (no staging copies) + Beta 15 full-DISCARD upgrade of partial <= 256 KiB locks. */
+  BUFFER_LOCK_POLICY_HYBRID = 2,
+  BUFFER_LOCK_POLICY_COUNT
+};
+
+inline const char* buffer_lock_policy_name(uint32_t policy) {
+  switch (policy) {
+    case BUFFER_LOCK_POLICY_DIRECT: return "direct";
+    case BUFFER_LOCK_POLICY_SPLIT:  return "split";
+    case BUFFER_LOCK_POLICY_HYBRID: return "hybrid";
+    default:                        return "?";
+  }
+}
 
 inline bool str_contains_ci(const char* haystack, const char* needle) {
   if (!haystack || !needle || !needle[0]) return false;
@@ -315,6 +344,7 @@ inline CustomDriverKind resolve_custom_kind(const GpuProfileInput& in,
 inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
   constexpr uint32_t kVendorArm       = 0x13B5u;
   constexpr uint32_t kVendorQualcomm  = 0x5143u;
+  constexpr uint32_t kVendorImgTec    = 0x1010u;
   constexpr uint32_t kDrvQualcommProp = 8u;  /* VK_DRIVER_ID_QUALCOMM_PROPRIETARY */
   constexpr uint32_t kDrvArmProp      = 9u;  /* VK_DRIVER_ID_ARM_PROPRIETARY */
   constexpr uint32_t kDrvMesaTurnip   = 18u; /* VK_DRIVER_ID_MESA_TURNIP */
@@ -491,6 +521,10 @@ inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
     /* The only path with a measured gain from one gameplay materialization worker
      * (Beta 15, Redmi 2209116AG Adreno 618 Stock: 51-58 FPS). Every other path runs 0. */
     out.gameplayWarmWorkers   = 1u;
+    /* realme RMX3371 (Adreno 650) Beta 17: the always-on worker trailed by 1,777-2,628 pipelines and
+     * T1 waited 400 ms for it 4 times. Run it only right after the game creates shaders (zone loads,
+     * new battle effects) and never block T1 for it. */
+    out.warmWorkersLoadingOnly = true;
     return out;
   }
 
@@ -519,6 +553,10 @@ inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
       out.id                 = GPU_PROFILE_STOCK_MALI_MODERN;
       out.name               = "Stock-Mali-Modern";
       out.maliModernFastD3d9 = true;
+      /* Beta 15 introduced the partial-lock DISCARD upgrade and the big-core DxvkCsThread pin for
+       * Dimensity 7300 (Mali-G615, 4x A78). Keep both here, without the staging-copy placement. */
+      out.bufferLockPolicy   = BUFFER_LOCK_POLICY_HYBRID;
+      out.csThreadBigCorePin = true;
     }
     return out;
   }
@@ -526,6 +564,10 @@ inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
   out.id       = GPU_PROFILE_STOCK_GENERIC;
   out.name     = "Stock-Generic";
   out.allowGpl = true; /* Dynamically gated on fastLinking=1 (e.g. Xclipse/RDNA) */
+  /* PowerVR BXM-8-256 (Dimensity 7025) :precompile reached PSS ~3 GB with 6 workers, LMK killed the
+   * launcher and 197 pipelines failed with VK_ERROR_UNKNOWN. */
+  if (in.vendorId == kVendorImgTec)
+    out.precompileMaxWorkers = 2u;
   return out;
 }
 

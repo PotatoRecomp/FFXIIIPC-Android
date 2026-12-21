@@ -96,7 +96,15 @@ extern "C" const char* ff13_dxvk_gpu_profile_name(void);
 extern "C" const char* ff13_dxvk_driver_origin_name(void);
 extern "C" int      ff13_dxvk_get_async_mode(void);
 extern "C" int32_t  ff13_dxvk_get_state_cache_workers(void);
+extern "C" int      ff13_dxvk_get_buffer_lock_policy(void);
+extern "C" int      ff13_dxvk_get_cs_big_core_pin(void);
+extern "C" int      ff13_dxvk_state_cache_loading_only(void);
+extern "C" void     ff13_dxvk_take_sync_pipeline_stats(uint32_t *count, uint64_t *total_us, uint32_t *max_us);
 #endif
+
+/* Backbuffer size of the game's real device (not the 1x1 probe), for resolution-dependent fixes. */
+static std::atomic<uint32_t> g_backbuffer_w{0};
+static std::atomic<uint32_t> g_backbuffer_h{0};
 
 static uint32_t g_frame_draws     = 0;
 static uint32_t g_frame_consts    = 0;
@@ -258,21 +266,10 @@ static inline bool d3d9_vec4_eq(const float a[4], const float b[4]) {
 
 static inline int perf_stats_enabled(void) {
     if (!g_perf_stats_init) {
+        /* On by default (also on Android since Beta 18) so every tester log carries [perf],
+         * [perf-lock] and [perf-pipe] every 120 frames; FF13_PERF_STATS=0 turns it off. */
         const char *e = getenv("FF13_PERF_STATS");
-#ifdef __ANDROID__
-        if (e && e[0] == '1') {
-            g_perf_stats_on = 1;
-        } else if (g_rt_cfg.save_dir[0]) {
-            char marker[1152];
-            snprintf(marker, sizeof(marker), "%s/perf_stats.on", g_rt_cfg.save_dir);
-            struct stat st;
-            g_perf_stats_on = (stat(marker, &st) == 0) ? 1 : 0;
-        } else {
-            return 0;
-        }
-#else
         g_perf_stats_on = (e && e[0] == '0') ? 0 : 1;
-#endif
         g_perf_stats_init = 1;
     }
     return g_perf_stats_on;
@@ -554,7 +551,13 @@ void B_IDirect3D9_CreateDevice(CPU *c) {
      * (shader compiler threads explicitly re-pin themselves to LITTLE cores). On 2-big
      * SoCs, allow all cores so DxvkCsThread does not contend with T1. */
     const int nbig = rt_affinity_big_core_count();
-    if (nbig >= 3) {
+    int cs_big_pin = 0;
+#ifdef __ANDROID__
+    cs_big_pin = ff13_dxvk_get_cs_big_core_pin();
+#endif
+    /* Per driver path (GpuProfileConfig::csThreadBigCorePin, FF13_CS_BIG_PIN): Beta 14 never pinned;
+     * Beta 15-17 pinned on every >= 3-big SoC, including Snapdragon 870 where FPS dropped. */
+    if (nbig >= 3 && cs_big_pin) {
         rt_affinity_pin_big_cores();
         static int s_logged_cs_pin = 0;
         if (!s_logged_cs_pin) {
@@ -567,19 +570,27 @@ void B_IDirect3D9_CreateDevice(CPU *c) {
     HRESULT hr = d3d->CreateDevice(adapter, dev_type, focus_hwnd, flags, &pp, &dev);
     rt_affinity_pin_big_cores();
     if (SUCCEEDED(hr)) d3d9_cache_reset(dev);
+    if (SUCCEEDED(hr) && pp.BackBufferWidth > 1u && pp.BackBufferHeight > 1u) {
+        g_backbuffer_w.store(pp.BackBufferWidth, std::memory_order_relaxed);
+        g_backbuffer_h.store(pp.BackBufferHeight, std::memory_order_relaxed);
+    }
     pp_to_guest(&pp, pp_va);
     M32(out_va) = SUCCEEDED(hr) ? d3d9_wrap(dev, IFACE_IDirect3DDevice9) : 0u;
     LOG("[d3d9] IDirect3D9::CreateDevice -> hr=0x%08X guest_dev=0x%08X host_dev=%p",
         (uint32_t)hr, M32(out_va), (void *)dev);
 #ifdef __ANDROID__
     if (SUCCEEDED(hr)) {
-        /* One line per device so tester logs show the anti-stutter policy actually in effect. */
+        /* One line per device so tester logs show the per-path policy actually in effect. */
         const char *hyb = getenv("FF13_HYBRID_PREWARMED");
         const char *low = getenv("FF13_PRECOMPILE_LOW_RAM");
-        LOG("[dxvk] profile=%s origin=%s gpl=%d async_mode=%d state_cache_workers=%d hybrid_prewarmed=%d low_ram=%d",
+        const int buf_policy = ff13_dxvk_get_buffer_lock_policy();
+        LOG("[dxvk] profile=%s origin=%s gpl=%d async_mode=%d state_cache_workers=%d hybrid_prewarmed=%d low_ram=%d"
+            " buf_policy=%s cs_big_pin=%d sc_loading_only=%d",
             ff13_dxvk_gpu_profile_name(), ff13_dxvk_driver_origin_name(), ff13_dxvk_has_gpl(),
             ff13_dxvk_get_async_mode(), (int)ff13_dxvk_get_state_cache_workers(),
-            (hyb && hyb[0] == '1') ? 1 : 0, (low && low[0] == '1') ? 1 : 0);
+            (hyb && hyb[0] == '1') ? 1 : 0, (low && low[0] == '1') ? 1 : 0,
+            buf_policy == 1 ? "split" : (buf_policy == 2 ? "hybrid" : "direct"),
+            (nbig >= 3 && cs_big_pin) ? 1 : 0, ff13_dxvk_state_cache_loading_only());
     }
 #endif
     rt_diag_flush();
@@ -627,6 +638,10 @@ void B_IDirect3DDevice9_Reset(CPU *c) {
     pp_from_guest(pp_va, &pp, rt_user32_get_main_guest_hwnd());
     HRESULT hr = d->Reset(&pp);
     d3d9_cache_reset(SUCCEEDED(hr) ? d : nullptr);
+    if (SUCCEEDED(hr) && pp.BackBufferWidth > 1u && pp.BackBufferHeight > 1u) {
+        g_backbuffer_w.store(pp.BackBufferWidth, std::memory_order_relaxed);
+        g_backbuffer_h.store(pp.BackBufferHeight, std::memory_order_relaxed);
+    }
     pp_to_guest(&pp, pp_va);
     LOG("[d3d9] IDirect3DDevice9::Reset(%ux%u fmt=%u) -> hr=0x%08X",
         (unsigned)pp.BackBufferWidth, (unsigned)pp.BackBufferHeight,
@@ -1214,7 +1229,10 @@ static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uin
             uint64_t now_prewarm_us = d3d_now_us();
             uint32_t pending_before = 0u, compiled_before = 0u;
             ff13_dxvk_get_shader_compile_status(&pending_before, &compiled_before);
+            /* Loading-only workers (Stock Adreno) compile right after shader creation on their own;
+             * T1 never waits for them (realme Adreno 650 Beta 17: 4 x 400 ms blocks). */
             if (s_prewarm_ms > 0 && pending_before > 0u && ff13_dxvk_has_gpl() == 0 &&
+                ff13_dxvk_state_cache_loading_only() == 0 &&
                 (s_last_prewarm_us == 0u || now_prewarm_us - s_last_prewarm_us >= 10000000ULL)) {
                 s_last_prewarm_us = now_prewarm_us;
                 ff13_dxvk_wait_shader_prewarm((uint32_t)s_prewarm_ms);
@@ -1310,6 +1328,17 @@ static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uin
                 (double)g_perf_locks / nf, (double)g_perf_lock_us / (1000.0 * nf),
                 (double)g_perf_lock_sync / nf, (double)g_perf_lock_upg / nf,
                 (double)g_perf_lock_upg_extra / (1024.0 * nf));
+#ifdef __ANDROID__
+            {
+                /* Pipelines DxvkCsThread created on the spot in this window (each one stalls the frame). */
+                uint32_t pipe_count = 0u, pipe_max_us = 0u;
+                uint64_t pipe_us = 0ull;
+                ff13_dxvk_take_sync_pipeline_stats(&pipe_count, &pipe_us, &pipe_max_us);
+                LOG("[perf-pipe] f=%llu..%llu sync_pipes=%u sync_ms=%.1f max_ms=%.1f",
+                    (unsigned long long)(n - s_perf_frames + 1u), (unsigned long long)n,
+                    pipe_count, (double)pipe_us / 1000.0, (double)pipe_max_us / 1000.0);
+            }
+#endif
             g_perf_locks = g_perf_lock_us = g_perf_lock_sync = g_perf_lock_upg = g_perf_lock_upg_extra = 0;
             s_perf_wall_us = s_perf_wait_us = s_perf_pres_us = 0;
             s_perf_draws = s_perf_consts = s_perf_states = s_perf_dedup = 0;
@@ -1792,6 +1821,71 @@ void B_IDirect3DDevice9_SetScissorRect(CPU *c) {
         g_d3d_cache.scissor_val   = rc;
     }
     RET((uint32_t)hr, 2);
+}
+
+/* FF13 draws a full-screen quad through DrawPrimitiveUP (triangle fan, 2 primitives, stride 20) whose
+ * D3D9 half-pixel offset is hard-coded for 1280x720 (x - 1/1280, y + 1/720). At any other resolution its
+ * screen-space passes sample a fraction of a pixel off. FF13Fix (d3d9ex/AutoFix.cpp, AdjustVertexData)
+ * swaps in the same quad with the offset for the real resolution; at 1280x720 nothing changes.
+ * FF13_QUAD_HALF_PIXEL_FIX=0 disables it. */
+static int quad_half_pixel_fix_enabled(void) {
+    static int s_enabled = -1;
+    if (s_enabled < 0) {
+        const char *e = getenv("FF13_QUAD_HALF_PIXEL_FIX");
+        s_enabled = (e && e[0] == '0') ? 0 : 1;
+    }
+    return s_enabled;
+}
+
+static bool is_ff13_720p_fullscreen_quad(const float *v) {
+    static const float kExpected[20] = {
+        -1.00f - 1.0f / 1280.0f,  1.00f + 1.0f / 720.0f, 0.0f, 0.0f, 0.0f,
+         1.00f - 1.0f / 1280.0f,  1.00f + 1.0f / 720.0f, 0.0f, 1.0f, 0.0f,
+         1.00f - 1.0f / 1280.0f, -1.00f + 1.0f / 720.0f, 0.0f, 1.0f, 1.0f,
+        -1.00f - 1.0f / 1280.0f, -1.00f + 1.0f / 720.0f, 0.0f, 0.0f, 1.0f,
+    };
+    for (int i = 0; i < 20; i++) {
+        if (std::fabs(kExpected[i] - v[i]) > 0.000001f) return false;
+    }
+    return true;
+}
+
+void B_IDirect3DDevice9_DrawPrimitiveUP(CPU *c) {
+    IDirect3DDevice9 *self = (IDirect3DDevice9 *)com_host(ARG(0));
+    d3d9_note_dev_method(83, "DrawPrimitiveUP");
+    if (!self) { RET((uint32_t)D3DERR_INVALIDCALL, 5); }
+    if (g_rt_cfg.trace_d3d) d3d9_trace_call(c, "IDirect3DDevice9::DrawPrimitiveUP", 4);
+    const D3DPRIMITIVETYPE type = (D3DPRIMITIVETYPE)ARG(1);
+    const UINT count  = ARG(2);
+    const UINT stride = ARG(4);
+    const void *data  = GHOST_PTR(ARG(3));
+    float fixed_quad[20];
+    if (type == D3DPT_TRIANGLEFAN && count == 2u && stride == 20u && data && quad_half_pixel_fix_enabled()) {
+        const uint32_t w = g_backbuffer_w.load(std::memory_order_relaxed);
+        const uint32_t h = g_backbuffer_h.load(std::memory_order_relaxed);
+        if (w > 1u && h > 1u && (w != 1280u || h != 720u) &&
+            is_ff13_720p_fullscreen_quad((const float *)data)) {
+            static const float kBase[20] = {
+                -1.0f,  1.0f, 0.0f, 0.0f, 0.0f,
+                 1.0f,  1.0f, 0.0f, 1.0f, 0.0f,
+                 1.0f, -1.0f, 0.0f, 1.0f, 1.0f,
+                -1.0f, -1.0f, 0.0f, 0.0f, 1.0f,
+            };
+            memcpy(fixed_quad, kBase, sizeof(fixed_quad));
+            for (int i = 0; i < 4; i++) {
+                fixed_quad[i * 5]     -= 1.0f / (float)w;
+                fixed_quad[i * 5 + 1] += 1.0f / (float)h;
+            }
+            data = fixed_quad;
+            static std::atomic<int> s_logged{0};
+            if (!s_logged.exchange(1)) {
+                LOG("[d3d9] full-screen quad half-pixel offset corrected for %ux%u (FF13Fix AdjustVertexData)",
+                    (unsigned)w, (unsigned)h);
+            }
+        }
+    }
+    HRESULT r = self->DrawPrimitiveUP(type, count, data, stride);
+    RET((uint32_t)r, 5);
 }
 
 void B_IDirect3DDevice9_SetRenderState(CPU *c) {
@@ -3030,6 +3124,48 @@ void d3d9_bc_decode_to_argb8888(D3DFORMAT fmt, const uint8_t *src, uint8_t *dst,
 
 /* Removed from the history: B_IDirect3DVolume9_UnlockBox(). Taken over from another project, rewritten later. */
 
+#ifdef DXVK_NATIVE
+/* Partial write locks on buffers up to this size may be upgraded to a full-buffer DISCARD. */
+constexpr UINT kSmallDynLimit = 262144u;
+
+/* Per-driver-path VB/IB policy (ff13::BufferLockPolicy in ff13_gpu_profile.h, FF13_BUF_POLICY):
+ * 0 direct = Beta 14, 1 split = Beta 15-17, 2 hybrid = Beta 14 placement + Beta 15 partial upgrade. */
+static int buffer_lock_policy(void) {
+    static int s_policy = -1;
+    if (s_policy < 0) {
+        int v = 0;
+#ifdef __ANDROID__
+        v = ff13_dxvk_get_buffer_lock_policy();
+#endif
+        s_policy = (v >= 0 && v <= 2) ? v : 0;
+    }
+    return s_policy;
+}
+
+static void place_guest_buffer(UINT length, DWORD &usage, D3DPOOL &pool) {
+    const bool managedOrHw = pool == D3DPOOL_MANAGED ||
+                             (pool == D3DPOOL_DEFAULT && !(usage & D3DUSAGE_SOFTWAREPROCESSING));
+    if (buffer_lock_policy() == 1) {
+        /* Split: large non-dynamic buffers use DXVK BUFFER map mode (staging copy per lock). */
+        if (usage & D3DUSAGE_DYNAMIC) {
+            pool = D3DPOOL_DEFAULT;
+            usage |= D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY;
+        } else if (managedOrHw) {
+            pool = D3DPOOL_DEFAULT;
+            if (length <= kSmallDynLimit) usage |= D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY;
+            else                          usage &= ~(D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY);
+        }
+        return;
+    }
+    /* Direct / hybrid: every buffer stays DIRECT-mapped, so whole-buffer locks (FF13's 358,400-byte
+     * 2D/HUD vertex buffer before each 2D element) rename a slice instead of copy + render-pass split. */
+    if (managedOrHw) {
+        pool = D3DPOOL_DEFAULT;
+        usage |= D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY;
+    }
+}
+#endif
+
 void B_IDirect3DDevice9_CreateVertexBuffer(CPU *c) {
     auto *d = (IDirect3DDevice9 *)com_host(ARG(0));
     d3d9_note_dev_method(26u, "CreateVertexBuffer");
@@ -3040,26 +3176,7 @@ void B_IDirect3DDevice9_CreateVertexBuffer(CPU *c) {
     D3DPOOL pool = (D3DPOOL)ARG(4);
     uint32_t out_va = ARG(5);
 #ifdef DXVK_NATIVE
-    /* Buffer placement policy (fixes mid-frame WaitForResource() GPU pipeline drains on partial locks):
-     *   - Guest D3DUSAGE_DYNAMIC (any size) or small/medium buffers (<= 256 KiB): use DIRECT mode
-     *     (D3DPOOL_DEFAULT | D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY) paired with full-shadow DISCARD.
-     *   - Large non-dynamic buffers (> 256 KiB): use D3DPOOL_DEFAULT WITHOUT DYNAMIC|WRITEONLY so
-     *     DXVK selects D3D9_COMMON_BUFFER_MAP_MODE_BUFFER, enabling per-subrange AllocTempBuffer()
-     *     staging uploads on contention with 0 WaitForResource(), 0 full-buffer copy, and 0 GPU race. */
-    constexpr UINT kSmallDynLimit = 262144u;
-    if (usage & D3DUSAGE_DYNAMIC) {
-        pool = D3DPOOL_DEFAULT;
-        usage |= D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY;
-    } else if (pool == D3DPOOL_MANAGED ||
-               (pool == D3DPOOL_DEFAULT && !(usage & D3DUSAGE_SOFTWAREPROCESSING))) {
-        if (length <= kSmallDynLimit) {
-            pool = D3DPOOL_DEFAULT;
-            usage |= D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY;
-        } else {
-            pool = D3DPOOL_DEFAULT;
-            usage &= ~(D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY);
-        }
-    }
+    place_guest_buffer(length, usage, pool);
 #endif
     IDirect3DVertexBuffer9 *vb = nullptr;
     HRESULT hr = d->CreateVertexBuffer(length, usage, fvf, pool, &vb, nullptr);
@@ -3081,20 +3198,7 @@ void B_IDirect3DDevice9_CreateIndexBuffer(CPU *c) {
     D3DPOOL pool = (D3DPOOL)ARG(4);
     uint32_t out_va = ARG(5);
 #ifdef DXVK_NATIVE
-    constexpr UINT kSmallDynLimit = 262144u;
-    if (usage & D3DUSAGE_DYNAMIC) {
-        pool = D3DPOOL_DEFAULT;
-        usage |= D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY;
-    } else if (pool == D3DPOOL_MANAGED ||
-               (pool == D3DPOOL_DEFAULT && !(usage & D3DUSAGE_SOFTWAREPROCESSING))) {
-        if (length <= kSmallDynLimit) {
-            pool = D3DPOOL_DEFAULT;
-            usage |= D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY;
-        } else {
-            pool = D3DPOOL_DEFAULT;
-            usage &= ~(D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY);
-        }
-    }
+    place_guest_buffer(length, usage, pool);
 #endif
     IDirect3DIndexBuffer9 *ib = nullptr;
     HRESULT hr = d->CreateIndexBuffer(length, usage, fmt, pool, &ib, nullptr);
