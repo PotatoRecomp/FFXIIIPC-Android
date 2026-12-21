@@ -6,6 +6,31 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 
 ---
 
+## [Beta 23] — 2026-12-22 (Wave 1 Zero-Regression Memory-Leak Fixes, `VkPipelineCache` Async-Save Throttle & `[perf-mem]` Telemetry)
+
+> **Scope note:** Targets fatal long-session runtime memory leaks and `145 MB` periodic heap-spike churn discovered in multi-zone field logs (`Rara` `Infinix X6837` `CTAB=15,300` / `3.48 GB PSS`, `naaaa_7` `2.46 GB RSS`) with **zero impact on stable GPU rendering/driver paths** (`Stock-Mali-Modern`, Adreno, Turnip, PanVK, PowerVR, `Stock-Mali-Legacy`). Higher-risk DXVK VRAM allocator / `evictManagedOnUnlock` changes are intentionally deferred to Wave 2 pending real `[perf-mem]` field breakdown.
+
+### Fixed
+- **Fatal 14 MiB Bump-Arena Leak in `D3DXGetShaderConstantTable` ([d3dx9.cpp](runtime/graphics/d3dx9.cpp)):**
+  - Root cause: `parse_shader_ctab()` allocated `"ff13-recomp"`, the shader `creator`, and every constant name via `gmisc_strdup()` inside the fixed 14 MiB `GUEST_MISC` bump arena, never freed on `ID3DXConstantTable::Release()`. After ~15,300 constant tables (~60 min play in Rara's field log), ~10–12 MiB of the 14 MiB arena was exhausted, guaranteeing a fatal `rt_fatal("GUEST_MISC arena exhausted")` crash on slightly longer sessions across all GPUs.
+  - Replaced per-shader `gmisc_strdup()` calls with two one-time static fallback strings (`"ff13-recomp"` and `""`) and pointed `creator_va` / `e.name_va` directly into `ct->buf_va` (allocated with a `+1` NUL sentinel byte and properly `gfree()`d on `Release()`), reducing `GUEST_MISC` growth to **0 bytes** per shader. Also fixed a missing `gfree(ct->buf_va)` on OOM failure.
+- **COM Sub-Object Slot & Shadow-Map Leak on Texture Release ([d3d9_bridge.h](runtime/graphics/d3d9_bridge.h), [d3d9_bridge.cpp](runtime/graphics/d3d9_bridge.cpp), [d3d9_bridge_gen.cpp](runtime/graphics/d3d9_bridge_gen.cpp)):**
+  - Root cause: in D3D9/DXVK (`D3D9Subresource`), child surfaces/volumes returned by `GetSurfaceLevel`, `GetCubeMapSurface`, and `GetVolumeLevel` forward `AddRef`/`Release` to their parent texture. When the shared refcount hit `0`, `com_forget()` only freed the released handle, leaving child (or parent) entries orphaned in `g_host_to_guest`, `g_obj_slots[65536]`, `g_bc_emul`, `g_persist`, and `gmalloc(16)` until accidental host-address reuse or hitting `exceeded max COM objects (65536)`.
+  - Added parent-child COM group tracking (`com_register_subobject()` on `GetSurfaceLevel`, `GetCubeMapSurface`, `GetVolumeLevel`) so `com_forget()` cleanly tears down the entire ownership group when the shared refcount reaches `0` (regardless of whether parent or child dropped the final ref), with zero overhead on hot `com_host_fast()` draw paths.
+- **Reduced 145+ MB Periodic Heap Allocation Churn in Async `VkPipelineCache` Saves ([dxvk_pipecache_custom.cpp](android/jni/dxvk_patches/dxvk_pipecache_custom.cpp)):**
+  - Raised mid-gameplay periodic async-save cadence from `60 s` / `dirty >= 8` / `+16 KiB` to `180 s` / `dirty >= 64` / `+128 KiB` so 138–153 MB Mali caches do not allocate transient 145 MB heap buffers and rewrite flash every minute for small compile trickles (`dirty=12..17`). Lifecycle `onPause` (`dirty >= 1`, no cooldown), exit/restart `force=true` (`dirty >= 1`), and `:precompile` behavior are unchanged.
+
+### Added
+- **Lightweight `[perf-mem]` Diagnostic Telemetry ([rt.h](runtime/loader/rt.h), [mem.c](runtime/loader/mem.c), [dxvk_device_cached.cpp](android/jni/dxvk_patches/dxvk_device_cached.cpp), [d3d9_bridge.cpp](runtime/graphics/d3d9_bridge.cpp), [d3dx9.cpp](runtime/graphics/d3dx9.cpp)):**
+  - Added `rt_mem_get_stats()`, `rt_d3dx9_get_ctab_live_count()`, and exported `ff13_dxvk_get_mem_stats()` from `libdxvk_d3d9.so`.
+  - Emits one `[perf-mem]` line on perf window #1 and every 5th window (every 600 frames) reporting `/proc/self/status` `VmRSS`/`RssAnon`/`RssFile`/`VmSwap`, DXVK `vk_used/vk_alloc` MB, live `VkPipeline` count, `g_fbCache` size, guest `heap`/`misc`/`va` usage, COM `live/hwm` slots, live `ctab`, `persist`/`bufm`/`bc` counts, and `D3DPOOL_MANAGED` texture `relocks/locks` (`mlock=`) to guide Wave 2 VRAM reclamation with measured data.
+
+### Verified (Build & Isolated Checks)
+- **Host compile check:** Windows x64 `mem.c.obj`, `d3dx9.cpp.obj`, `d3d9_bridge.cpp.obj`, `d3d9_bridge_gen.cpp.obj` (`cmake --build build/win`, `exit code 0`, 0 new warnings).
+- **Isolated tests:** MSVC `/std:c++20 /W4 /WX` unit test `test_beta23_wave1.cpp` (`19/19 CHECKS PASSED`, `exit code 0`: 20,000 CTAB parses with 0 B `GUEST_MISC` growth, parent-first & child-first COM group cleanup across 1,000 texture cycles with bounded HWM=11, async `VkPipelineCache` throttle & `onPause`/anti-shrink guards); `llvm-nm -D` verified `T ff13_dxvk_get_mem_stats` and `T ff13_dxvk_notify_pipeline_compiled` exports in `libdxvk_d3d9.so`.
+- **Build:** Android ARM64 Beta 23 `-O2 + PGO + ThinLTO` (`tools/build/build_android.ps1 -LiftedOpt -O2 -ThinLto -PgoProfile build/android/ff13_android.profdata -LiftedJobs 3 -Beta -BetaNumber 23`, `exit code 0`, `ff13-beta23-android-arm64.apk`, `145,958,190 B` / `139.20 MB`, `versionCode 23`, v3-signed).
+- **Not verified on a device yet:** no device attached.
+
 ## [Beta 22] — 2026-12-21 (Stock-Mali-Legacy Stutter & Mutex Fix, Seed `18,045`, Stock-PowerVR On-Demand Async, Null-Surface `SIGSEGV` Fix, Shadow ON/OFF & LSFG HUD Arrow)
 
 ### Added & Changed
