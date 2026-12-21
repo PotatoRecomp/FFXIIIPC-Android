@@ -205,6 +205,7 @@ public class TouchOverlayView extends View {
 
     private final Paint hudBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint hudDivPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint hudArrowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint hudLabelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint graphBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint graphPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -384,6 +385,10 @@ public class TouchOverlayView extends View {
 
         hudDivPaint.setStyle(Paint.Style.STROKE);
         hudDivPaint.setColor(0x554E6282);
+
+        hudArrowPaint.setStyle(Paint.Style.STROKE);
+        hudArrowPaint.setStrokeCap(Paint.Cap.ROUND);
+        hudArrowPaint.setStrokeJoin(Paint.Join.ROUND);
 
         hudLabelPaint.setColor(0xFF8C9BB2);
         hudLabelPaint.setFakeBoldText(true);
@@ -709,6 +714,7 @@ public class TouchOverlayView extends View {
         hudLabelPaint.setTextSize(u * 0.021f);
         hudBorderPaint.setStrokeWidth(Math.max(1.5f, u * 0.0022f));
         hudDivPaint.setStrokeWidth(Math.max(1.2f, u * 0.0018f));
+        hudArrowPaint.setStrokeWidth(Math.max(1.8f, u * 0.0026f));
         graphPaint.setStrokeWidth(Math.max(2.2f, u * 0.0032f));
         graphRefPaint.setStrokeWidth(Math.max(1.0f, u * 0.0014f));
     }
@@ -1082,9 +1088,11 @@ public class TouchOverlayView extends View {
         boolean lsfgErr = (settings.lsfgMultiplier() > 1) && lsfgStatus != null
             && (lsfgStatus.startsWith("Unavailable:") || lsfgStatus.startsWith("Error:"));
 
-        if (lsfgActive && dispLsfgFps > 1) {
+        boolean lsfgPair = lsfgActive && dispLsfgFps > 1;
+        String lsfgOutStr = lsfgPair ? String.valueOf(dispLsfgFps) : null;
+        if (lsfgPair) {
             cellLbl[nCell] = "FPS";
-            cellVal[nCell] = dispFps + "\u2192" + dispLsfgFps;
+            cellVal[nCell] = String.valueOf(dispFps);
             cellCol[nCell] = 0xFF38D4FF;
             cellBig[nCell] = true;
             nCell++;
@@ -1174,10 +1182,18 @@ public class TouchOverlayView extends View {
         float row1W = 0f;
         float[] lblW = new float[nCell];
         float[] valW = new float[nCell];
+        float arrowW = fpsTextPaint.getTextSize() * 0.56f;
+        float arrowGap = fpsTextPaint.getTextSize() * 0.20f;
+        float lsfgNativeW = 0f;
         for (int i = 0; i < nCell; i++) {
             lblW[i] = cellLbl[i].isEmpty() ? 0f : hudLabelPaint.measureText(cellLbl[i]);
             Paint vp = cellBig[i] ? fpsTextPaint : subTextPaint;
-            valW[i] = vp.measureText(cellVal[i]);
+            if (i == 0 && lsfgPair) {
+                lsfgNativeW = vp.measureText(cellVal[0]);
+                valW[0] = lsfgNativeW + arrowGap + arrowW + arrowGap + vp.measureText(lsfgOutStr);
+            } else {
+                valW[i] = vp.measureText(cellVal[i]);
+            }
             row1W += valW[i];
             if (lblW[i] > 0f) row1W += lblW[i] + lblValGap;
             if (i > 0) row1W += sepGap * 2f;
@@ -1237,7 +1253,20 @@ public class TouchOverlayView extends View {
             Paint vp = cellBig[i] ? fpsTextPaint : subTextPaint;
             vp.setColor(cellCol[i]);
             float vBaseY = row1Cy - (vp.descent() + vp.ascent()) * 0.5f;
-            canvas.drawText(cellVal[i], curX, vBaseY, vp);
+            if (i == 0 && lsfgPair) {
+                // Draw vector right-arrow directly on Canvas so OEM fonts / tnum never garble U+2192
+                canvas.drawText(cellVal[0], curX, vBaseY, vp);
+                float ax0 = curX + lsfgNativeW + arrowGap;
+                float ax1 = ax0 + arrowW;
+                float head = arrowW * 0.36f;
+                hudArrowPaint.setColor(cellCol[0]);
+                canvas.drawLine(ax0, row1Cy, ax1, row1Cy, hudArrowPaint);
+                canvas.drawLine(ax1 - head, row1Cy - head, ax1, row1Cy, hudArrowPaint);
+                canvas.drawLine(ax1 - head, row1Cy + head, ax1, row1Cy, hudArrowPaint);
+                canvas.drawText(lsfgOutStr, ax1 + arrowGap, vBaseY, vp);
+            } else {
+                canvas.drawText(cellVal[i], curX, vBaseY, vp);
+            }
             curX += valW[i];
         }
 

@@ -1150,7 +1150,7 @@ public final class SettingsPanel {
         int[] km = s.keyMap();
         String[] rows = new String[AppSettings.BTN_NAMES.length];
         for (int i = 0; i < rows.length; i++) {
-            rows[i] = AppSettings.BTN_NAMES[i] + "  \u2192  " + dikName(km[i]);
+            rows[i] = AppSettings.BTN_NAMES[i] + "  ->  " + dikName(km[i]);
         }
         new AlertDialog.Builder(act)
             .setTitle("Remap Touch Button")
