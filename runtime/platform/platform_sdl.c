@@ -227,9 +227,10 @@ Java_com_shiinobu_ff13_FF13Activity_nativeSetFsrConfig(JNIEnv *env, jclass cls, 
 }
 
 JNIEXPORT void JNICALL
-Java_com_shiinobu_ff13_FF13Activity_nativeSetThermalLevel(JNIEnv *env, jclass cls, jint level, jboolean control_enabled) {
+Java_com_shiinobu_ff13_FF13Activity_nativeSetThermalLevel(
+        JNIEnv *env, jclass cls, jint level, jboolean control_enabled, jint temp_tenths, jint os_status) {
     (void)env; (void)cls;
-    rt_k32_set_thermal_level((int)level, control_enabled ? 1 : 0);
+    rt_k32_set_thermal_level((int)level, control_enabled ? 1 : 0, (int)temp_tenths, (int)os_status);
 }
 
 JNIEXPORT void JNICALL

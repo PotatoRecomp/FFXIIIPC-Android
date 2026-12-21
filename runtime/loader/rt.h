@@ -312,7 +312,7 @@ int      rt_bink2_is_dummy_active(void);
 uint64_t rt_bink2_last_close_frame(void);
 
 /* ---- Thermal adaptive backoff (Android PowerManager / ADPF -> kernel32.c Sleep(0)) ---- */
-void rt_k32_set_thermal_level(int level, int control_enabled);
+void rt_k32_set_thermal_level(int level, int control_enabled, int temp_tenths, int os_status);
 
 /* ---- Frame pacer unlock & T1 wait telemetry / PGO flush ---- */
 void     rt_set_frame_pacer_unlock(int unlock);

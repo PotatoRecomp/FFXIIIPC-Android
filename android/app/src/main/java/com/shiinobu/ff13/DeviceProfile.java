@@ -204,6 +204,7 @@ public final class DeviceProfile {
         s.setUnlockFramePacer(true);
         s.setFpsCap(0);
         s.setThermalControl(true);
+        s.setAdpfEnabled(true);
         s.setAudioPerfMode(0);
 
         s.setDxvkMaxLatency(recDxvkMaxLatency);
@@ -215,6 +216,12 @@ public final class DeviceProfile {
         s.setDxvkAsync(true);
         s.setDxvkGpl(recDxvkGpl);
         s.setDxvkFp16(keepShaders && prevFp16);
+        /* Reset field A/B policy overrides to Auto so each GPU path uses its verified native policy
+         * (e.g. Stock-Mali-Modern: hybrid VB/IB, cs_big_pin=1, 1 loading-only worker, 4-big worker pin). */
+        s.setDxvkAsyncModeOverride(-1);
+        s.setScWarmWorkersOverride(-1);
+        s.setBufferLockPolicyOverride(-1);
+        s.setCsBigCorePinOverride(-1);
         s.rewriteAutoDxvkConfNow();
         if (keepShaders && s.needsFirstTimePrecompile(ctx)) {
             s.restoreShaderConfig(prevShaders);
@@ -229,6 +236,11 @@ public final class DeviceProfile {
         if (s.fpsCap() > 0 && s.fpsCap() <= 30 && s.lsfgMultiplier() <= 1) return false;
         if (new File(s.configDir(), "dxvk_override.conf").isFile()) return false;
         return s.dxvkTbdrOpt() && s.dxvkAsync() && !s.dxvkVsync()
+            && s.adpfEnabled()
+            && s.dxvkAsyncModeOverride() < 0
+            && s.scWarmWorkersOverride() < 0
+            && s.bufferLockPolicyOverride() < 0
+            && s.csBigCorePinOverride() < 0
             && s.dxvkMaxLatency() == recDxvkMaxLatency
             && s.dxvkLenientClear() == recDxvkLenientClear;
     }
@@ -335,19 +347,24 @@ public final class DeviceProfile {
                 rl.contains("g610") || rl.contains("g615") ||
                 rl.contains("g710") || rl.contains("g715") ||
                 rl.contains("g720") || rl.contains("g725") ||
+                rl.contains("g925") ||
                 sl.contains("mt6878") || sl.contains("mt6886") ||
                 sl.contains("mt6895") || sl.contains("mt6897") ||
+                sl.contains("mt6899") ||
                 sl.contains("mt6983") || sl.contains("mt6985") ||
                 sl.contains("mt6989") || sl.contains("mt6991") ||
                 sl.contains("dimensity 7") || sl.contains("dimensity 8") || sl.contains("dimensity 9");
 
             if (isModernMali) {
+                /* Verified default from Beta 20 Dimensity 7300 (Infinix X6876 / Mali-G615 MC2, naaaa_7):
+                 * 1024x576, MSAA=0, Shadow=512, Balanced, FpsCap=0, Stock Vulkan (hybrid VB/IB,
+                 * cs_big_pin=1, 1 loading-only worker, 4-big worker pin): 40.4-40.5 FPS avg (min 38.2). */
                 return new DeviceProfile(
                     PROFILE_MALI_DIMENSITY_MODERN, "mali_dimensity_modern", "Dimensity / Modern Mali (Valhall Gen 3-4+)",
                     r, v, s, ramMb, bigCount, maxMhz, false, true, false,
                     1024, 576, 512, AppSettings.FSR_RCAS, 1,
                     true, false, false, 2, threads,
-                    "576p FSR RCAS \u00B7 Balanced \u00B7 Fast Mali Native + Multi-Big Affinity"
+                    "576p FSR RCAS \u00B7 Balanced \u00B7 Fast Mali Native + 4-Big Pin"
                 );
             }
 

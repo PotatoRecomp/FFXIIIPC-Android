@@ -36,7 +36,7 @@ public class FF13Activity extends SDLActivity {
     public static native String  nativeGetLsfgStatus();
     public static native float   nativeGetLsfgOutputFps();
     public static native void    nativeSetFsrConfig(int mode, int sharpnessPct);
-    public static native void    nativeSetThermalLevel(int level, boolean controlEnabled);
+    public static native void    nativeSetThermalLevel(int level, boolean controlEnabled, int tempTenths, int osStatus);
     public static native void    nativeSetAppPaused(boolean paused);
     public static native void    nativeSetGamePaused(boolean paused);
     public static native int     nativeIsBinkPlaying();
@@ -238,8 +238,9 @@ public class FF13Activity extends SDLActivity {
         if (tempC >= 46.0f && backoffLevel < 2) backoffLevel = 2;
         else if (tempC >= 43.0f && backoffLevel < 1) backoffLevel = 1;
 
+        int tempTenths = Math.round(tempC * 10.0f);
         try {
-            nativeSetThermalLevel(backoffLevel, settings.thermalControl());
+            nativeSetThermalLevel(backoffLevel, settings.thermalControl(), tempTenths, thermalStatus);
         } catch (UnsatisfiedLinkError ignored) {}
 
         if (touchOverlay != null) {

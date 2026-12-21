@@ -6,7 +6,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 
 ---
 
-## [Unreleased] — Beta 20 (Multi-Big-Core Guest Worker Pinning `nbig >= 4` & `[perf-wait]` Breakdown Telemetry)
+## [Unreleased] — Beta 21 (Fix `sleep0_adaptive()` Thermal Stall on Poco X6 Pro / Dimensity 8300-Ultra, Thermal Temp/OS Logging, Verified Dimensity Defaults)
+
+> **Scope note:** Fixes the `wfso = 27.1–39.5 ms` (`15.0–17.6 FPS`, `pres = 0.22 ms`) drop caught by `[thermal]` + `[perf-wait]` in `Henn`'s Poco X6 Pro (`Xiaomi 2311DRK48G` / `duchamp`, Dimensity 8300-Ultra `mt6897`, `Mali-G615 MC6`, HyperOS Android 16, `ff13-log-20261221-222952.zip`) while locking `naaaa_7`'s verified Beta 20 Dimensity 7300 settings (`40.4–40.5 FPS` avg @576p, `37.9 FPS` @1080p, `ff13-log-20261221-224158.zip`) as the clean default for `PROFILE_MALI_DIMENSITY_MODERN`.
+
+### Fixed
+- **Permanent Worker Backoff in `sleep0_adaptive()` Under Thermal Level `>= 1` ([kernel32.c](runtime/win32/kernel32.c)):**
+  - Root cause: `t_sleep0_streak` was only reset inside `Sleep(ms > 0)`, never on `WaitForSingleObject()` or when real work elapsed between `Sleep(0)` calls. Once a Crystal Tools worker thread (`T2..T10`) exceeded `4` `Sleep(0)` calls at boot on a device reporting `[thermal] level=2 ctrl=1` (Poco X6 Pro HyperOS), every subsequent `Sleep(0)` for the entire session slept `500 µs` (`0.5–1.0 ms` with Linux timer slack), stalling `T1`'s `WaitForSingleObject(0x00CE0E1E)` / `0x0080939E` waits up to `39.5 ms/frame`.
+  - Reset `t_sleep0_streak = 0` on `WaitForSingleObject()` wakeups and whenever `> 1 ms` elapsed since the previous `Sleep(0)` (so backoff only throttles true tight idle spin-loops), and lightened backoff budgets (`limit` `32/16/12/4`, `backoff_ns` `20/50/100/250 µs` for levels `0/1/2/3+`).
+
+### Added & Changed
+- **Temperature & OS Thermal Status in `[thermal]` Log ([FF13Activity.java](android/app/src/main/java/com/shiinobu/ff13/FF13Activity.java), [platform_sdl.c](runtime/platform/platform_sdl.c), [rt.h](runtime/loader/rt.h), [entry_android.c](runtime/loader/entry_android.c), [kernel32.c](runtime/win32/kernel32.c)):**
+  - Extended `nativeSetThermalLevel` / `rt_k32_set_thermal_level()` to pass battery `tempTenths` and Android `PowerManager.getCurrentThermalStatus()`, logging `[thermal] level=%d ctrl=%d temp=%.1fC os_status=%d` on transitions.
+- **Verified Dimensity Defaults in `DeviceProfile` ([DeviceProfile.java](android/app/src/main/java/com/shiinobu/ff13/DeviceProfile.java)):**
+  - Locked `naaaa_7`'s verified Beta 20 Dimensity settings (`1024x576`, `MSAA=0`, `Shadow=512`, `FSR_RCAS`, `Balanced`, `FpsCap=0`, `UnlockFramePacer=true`, `ADPF=true`, `maxFrameLatency=2`, `lenientClear=true`, `floatEmu=false`, `compilerThreads=4`) as the `PROFILE_MALI_DIMENSITY_MODERN` default, added `mt6899`/`g925` detection, and updated `applyOptimal()` + `isOptimalActive()` to reset/check A/B runtime policy overrides (`adpf`, `dxvkAsyncMode`, `scWarmWorkers`, `bufferLockPolicy`, `csBigCorePin`) back to `Auto` so every Dimensity device gets the verified native stack (`Stock-Mali-Modern`, `hybrid`, `cs_big_pin=1`, `1` loading-only worker, `4`-big worker pin).
+
+### Verified (Build & Host Compile)
+- **Host compile check:** Windows x64 `kernel32.c.obj` (`cmake --build build/win`, `exit code 0`, 0 warnings).
+- **Build:** Android ARM64 Beta 21 `-O2 + PGO + ThinLTO` (`tools/build/build_android.ps1 -LiftedOpt -O2 -ThinLto -PgoProfile build/android/ff13_android.profdata -LiftedJobs 3 -Beta -BetaNumber 21`, `exit code 0`, `43 s`, `ff13-beta21-android-arm64.apk`, `138.77 MB`, `versionCode 21`, v3-signed).
+- **Not verified on a device yet:** no device attached; release gate is `Henn` (Poco X6 Pro, Dimensity 8300-Ultra, HyperOS Android 16) verifying `[thermal] level=... temp=...C os_status=...` and `wfso` dropping from `27–39.5 ms` (`15 FPS`) down to `~5–8 ms` (`35–50+ FPS`).
+
+## [Beta 20] — 2026-12-21 (Multi-Big-Core Guest Worker Pinning `nbig >= 4` & `[perf-wait]` Breakdown Telemetry)
 
 > **Scope note:** Targets the `wait = 23.3–24.2 ms` (`17.9–18.6 FPS`, `pres = 0.20–0.33 ms`, GPU idle, `0` thermal, `0` `sync_pipes`) `z017` battle CPU bottleneck isolated across both `Stock-Mali-Modern` (`42.6–50.2 FPS` field -> `17.9–18.6 FPS` battle, `ff13-log-20261221-215734.zip`) and `Custom-PanVK-FristOneRR` (`29.9–32.1 FPS` 1080p field -> `17.9–19.4 FPS` battle, `ff13-log-20261221-214745.zip`) on Dimensity 7300 (`Infinix X6876`, 4×A78 + 4×A55). Keeps 2-big / 3-big SoCs (Helio G99, Unisoc, Redmi SD732G, SD870) untouched.
 

@@ -93,6 +93,10 @@ int h_type(uint32_t h) {
 }
 
 static volatile uint64_t g_t1_wait_us = 0;
+#ifndef _WIN32
+static _Thread_local uint32_t t_sleep0_streak = 0;
+static _Thread_local uint64_t t_sleep0_last_us = 0;
+#endif
 
 /* T1-only per-120-frame wait breakdown (WaitForSingleObject vs Sleep + top guest caller VAs).
  * Only touched on guest T1 (tid == 1u) and read on T1 in on_present_completed(), so lock-free. */
@@ -904,6 +908,9 @@ SHIM(WaitForSingleObject) {
     w->waiters--;
     waitable_acquire(w, tid);
     rt_mutex_unlock(&w->lock);
+#ifndef _WIN32
+    t_sleep0_streak = 0;
+#endif
     if (tid == 1u) record_t1_wait(t1_kind, t1_caller, k32_mono_us() - t1_w0);
     RET(W32_WAIT_OBJECT_0, 2);
 }
@@ -1169,31 +1176,42 @@ void rt_affinity_allow_all_cores(void) {}
 int  rt_affinity_big_core_count(void) { return 0; }
 #endif
 
-#ifndef _WIN32
-static _Thread_local uint32_t t_sleep0_streak = 0;
-#endif
 static volatile int g_thermal_level = 0;
 static volatile int g_thermal_ctrl  = 1;
 
-void rt_k32_set_thermal_level(int level, int control_enabled) {
+void rt_k32_set_thermal_level(int level, int control_enabled, int temp_tenths, int os_status) {
     if (level < 0) level = 0;
     if (level > 4) level = 4;
     int ctrl = control_enabled ? 1 : 0;
     int prev_lvl  = __atomic_exchange_n(&g_thermal_level, level, __ATOMIC_ACQ_REL);
     int prev_ctrl = __atomic_exchange_n(&g_thermal_ctrl, ctrl, __ATOMIC_ACQ_REL);
     if (prev_lvl != level || prev_ctrl != ctrl) {
-        LOG("[thermal] level=%d ctrl=%d", level, ctrl);
+        LOG("[thermal] level=%d ctrl=%d temp=%.1fC os_status=%d",
+            level, ctrl, (double)temp_tenths / 10.0, os_status);
     }
 }
 
 #ifndef _WIN32
 static void sleep0_adaptive(CPU *c) {
+    /* Keep main thread T1 low-latency at job barriers. */
+    if (cur_guest_tid(c) == 1u) {
+        sched_yield();
+        return;
+    }
+    /* Reset streak whenever > 1 ms elapsed since the previous Sleep(0) (thread did real work
+     * rather than spinning tightly), so backoff only throttles true idle spin-loops and never
+     * stalls active Crystal Tools worker threads that T1 waits on via WaitForSingleObject. */
+    uint64_t now_us = k32_mono_us();
+    if (t_sleep0_last_us == 0ull || now_us - t_sleep0_last_us > 1000ull) {
+        t_sleep0_streak = 0u;
+    }
+    t_sleep0_last_us = now_us;
+
     int ctrl = __atomic_load_n(&g_thermal_ctrl, __ATOMIC_ACQUIRE);
     int lvl  = ctrl ? __atomic_load_n(&g_thermal_level, __ATOMIC_ACQUIRE) : 0;
-    uint32_t limit = (lvl >= 3) ? 2u : (lvl == 2 ? 4u : (lvl == 1 ? 8u : 16u));
-    long backoff_ns = (lvl >= 3) ? 1000000L : (lvl == 2 ? 500000L : (lvl == 1 ? 250000L : 100000L));
-    /* Keep main thread T1 low-latency at job barriers; back off idle workers progressively under heat. */
-    if (cur_guest_tid(c) == 1u || ++t_sleep0_streak <= limit) {
+    uint32_t limit   = (lvl >= 3) ? 4u : (lvl == 2 ? 12u : (lvl == 1 ? 16u : 32u));
+    long backoff_ns  = (lvl >= 3) ? 250000L : (lvl == 2 ? 100000L : (lvl == 1 ? 50000L : 20000L));
+    if (++t_sleep0_streak <= limit) {
         sched_yield();
     } else {
         struct timespec req = { 0, backoff_ns };

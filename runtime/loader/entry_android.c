@@ -119,7 +119,7 @@ int SDL_main(int argc, char *argv[]) {
     rt_d3d9_set_fps_cap(env_int("FF13_FPS_CAP", 0, 0, 240));
     rt_xaudio2_set_master_volume(env_float("FF13_AUDIO_VOLUME", 1.0f, 0.0f, 2.0f));
     rt_xaudio2_set_perf_mode(env_int("FF13_AUDIO_PERF", 0, 0, 2));
-    rt_k32_set_thermal_level(0, env_int("FF13_THERMAL_CTRL", 1, 0, 1));
+    rt_k32_set_thermal_level(0, env_int("FF13_THERMAL_CTRL", 1, 0, 1), 0, 0);
     rt_gfx_init_from_env();
     {
         char cheats_log_path[1024];
