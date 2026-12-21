@@ -171,7 +171,7 @@ public class ShaderPrecompileActivity extends Activity {
     }
 
     private void configurePrecompileMemoryGuard() {
-        boolean lowRam = false;
+        boolean lowRam = AppSettings.isLowRamDevice(this);
         long totalMb = 0L;
         try {
             ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
@@ -179,9 +179,6 @@ public class ShaderPrecompileActivity extends Activity {
                 ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
                 am.getMemoryInfo(mi);
                 totalMb = mi.totalMem / (1024L * 1024L);
-                if (am.isLowRamDevice() || (mi.totalMem > 0L && mi.totalMem <= 4608L * 1024L * 1024L)) {
-                    lowRam = true;
-                }
             }
         } catch (Throwable ignored) {}
         try {

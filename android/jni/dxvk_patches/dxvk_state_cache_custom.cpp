@@ -394,7 +394,7 @@ namespace dxvk {
           : std::max(2u, std::min(6u, numCpuCores > 2u ? numCpuCores - 2u : 2u));
         numWorkers = preWorkers;
       } else {
-        const uint32_t maxMobileWorkers = detect_cpu_split(nullptr) ? 3u : 2u;
+        const uint32_t maxMobileWorkers = (detect_cpu_split(nullptr) && !lowRam) ? 3u : 2u;
         if (numWorkers > maxMobileWorkers) numWorkers = maxMobileWorkers;
       }
       Logger::info(str::format("DXVK: Using ", numWorkers, " compiler threads",

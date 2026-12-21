@@ -1594,6 +1594,21 @@ public final class AppSettings {
             .commit();
     }
 
+    /** Low-RAM guard shared by :precompile and :game (ActivityManager low-RAM flag or <= 4.5 GB total). */
+    public static boolean isLowRamDevice(Context ctx) {
+        if (ctx == null) return false;
+        try {
+            android.app.ActivityManager am =
+                (android.app.ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am == null) return false;
+            android.app.ActivityManager.MemoryInfo mi = new android.app.ActivityManager.MemoryInfo();
+            am.getMemoryInfo(mi);
+            return am.isLowRamDevice() || (mi.totalMem > 0L && mi.totalMem <= 4608L * 1024L * 1024L);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     /** Export active settings to native process env vars before SDL/DXVK initialization. */
     public void applyEnvToProcess(Context ctx) {
         try {
@@ -1627,6 +1642,8 @@ public final class AppSettings {
             Os.setenv("FF13_DXVK_GPL", dxvkGpl() ? "1" : "0", true);
             Os.setenv("FF13_DXVK_FP16", dxvkFp16() ? "1" : "0", true);
             Os.setenv("FF13_HYBRID_PREWARMED", isHybridPrewarmed(ctx) ? "1" : "0", true);
+            // Same guard as :precompile, so DXVK worker caps also apply in the :game process.
+            Os.setenv("FF13_PRECOMPILE_LOW_RAM", isLowRamDevice(ctx) ? "1" : "0", true);
             Os.setenv("FF13_THERMAL_CTRL", thermalControl() ? "1" : "0", true);
             Os.setenv("FF13_FSR_MODE", String.valueOf(fsrMode()), true);
             Os.setenv("FF13_FSR_SHARPNESS", String.valueOf(fsrSharpness()), true);
