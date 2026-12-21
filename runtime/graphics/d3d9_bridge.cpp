@@ -21,6 +21,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <set>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -100,6 +101,8 @@ extern "C" int      ff13_dxvk_get_buffer_lock_policy(void);
 extern "C" int      ff13_dxvk_get_cs_big_core_pin(void);
 extern "C" int      ff13_dxvk_state_cache_loading_only(void);
 extern "C" void     ff13_dxvk_take_sync_pipeline_stats(uint32_t *count, uint64_t *total_us, uint32_t *max_us);
+extern "C" void     ff13_dxvk_get_mem_stats(uint64_t *vk_alloc_bytes, uint64_t *vk_used_bytes,
+                                            uint32_t *gfx_pipelines, uint32_t *fb_cache_count);
 extern "C" void     ff13_dxvk_flush_pipeline_cache_async(void);
 extern "C" void     ff13_dxvk_force_flush_pipeline_cache(void);
 #endif
@@ -379,6 +382,8 @@ void d3d9_dump_usage_summary(void) {
 // ----------------------------------------------------------------- Shadow forward decls
 static void shadow_flush(void *obj);
 static void shadow_forget(void *obj);
+static void shadow_get_stats(uint32_t *persist_cnt, uint32_t *bufm_cnt, uint32_t *bc_cnt,
+                             uint64_t *managed_locks, uint64_t *managed_relocks);
 
 // ----------------------------------------------------------------- COM object registry
 namespace {
@@ -390,16 +395,78 @@ struct IfaceInfo {
 IfaceInfo g_ifaces[64];
 std::recursive_mutex g_com_lock;
 std::unordered_map<void *, uint32_t> g_host_to_guest;
+// Parent-child sub-object ownership (e.g. texture -> GetSurfaceLevel/GetCubeMapSurface/GetVolumeLevel).
+// In D3D9/DXVK, sub-surfaces forward AddRef/Release to their parent texture, so when the shared
+// refcount hits 0 on either parent or child, the entire group dies together and must be cleaned up.
+std::unordered_map<void *, std::vector<void *>> g_com_children;
+std::unordered_map<void *, void *>              g_com_parent;
 // Lock-free COM slot table so com_host() never takes a mutex on hot D3D9 draw/state calls.
 static constexpr uint32_t k_max_com_objs = 65536u;
+static constexpr uint32_t k_com_magic    = 0x46463133u; // 'FF13'
 std::atomic<void *> g_obj_slots[k_max_com_objs];
 uint32_t g_obj_next_id = 1u;
 std::vector<uint32_t> g_free_ids;
+
+void com_detach_hierarchy_locked(void *h) {
+    if (!h) return;
+    auto pit = g_com_parent.find(h);
+    if (pit != g_com_parent.end()) {
+        void *parent = pit->second;
+        g_com_parent.erase(pit);
+        auto cit = g_com_children.find(parent);
+        if (cit != g_com_children.end()) {
+            auto &vec = cit->second;
+            vec.erase(std::remove(vec.begin(), vec.end(), h), vec.end());
+            if (vec.empty()) g_com_children.erase(cit);
+        }
+    }
+    auto cit = g_com_children.find(h);
+    if (cit != g_com_children.end()) {
+        for (void *ch : cit->second) {
+            auto cpit = g_com_parent.find(ch);
+            if (cpit != g_com_parent.end() && cpit->second == h)
+                g_com_parent.erase(cpit);
+        }
+        g_com_children.erase(cit);
+    }
+}
+
+void com_forget_single_locked(void *h, uint32_t g_hint) {
+    uint32_t g = g_hint;
+    if (h) {
+        auto it = g_host_to_guest.find(h);
+        if (it != g_host_to_guest.end()) {
+            if (!g) g = it->second;
+            g_host_to_guest.erase(it);
+        }
+        d3d9_cache_forget_obj(h);
+        shadow_forget(h);
+    }
+    if (g && rt_mem_is_valid_ptr(g, 16u) && M32(g + 12u) == k_com_magic) {
+        uint32_t id = M32(g + 4u);
+        if (id > 0u && id < k_max_com_objs) {
+            void *cur = g_obj_slots[id].load(std::memory_order_relaxed);
+            if (!h || cur == h) {
+                g_obj_slots[id].store(nullptr, std::memory_order_release);
+                g_free_ids.push_back(id);
+            }
+        }
+        M32(g) = 0xDEAD0000u;
+        M32(g + 12u) = 0u;
+        gfree(g);
+    }
+}
+
+void com_get_stats(uint32_t *live_out, uint32_t *hwm_out) {
+    std::lock_guard<std::recursive_mutex> lock(g_com_lock);
+    uint32_t hwm = (g_obj_next_id > 1u) ? (g_obj_next_id - 1u) : 0u;
+    uint32_t free_cnt = (uint32_t)g_free_ids.size();
+    if (live_out) *live_out = (hwm >= free_cnt) ? (hwm - free_cnt) : 0u;
+    if (hwm_out)  *hwm_out  = hwm;
+}
 } // namespace
 
 /* Removed from the history: com_register_iface(). Taken over from another project, rewritten later. */
-
-static constexpr uint32_t k_com_magic = 0x46463133u; // 'FF13'
 
 static inline void *com_host_fast(uint32_t g) {
     if (!g) return nullptr;
@@ -423,6 +490,26 @@ static inline void *com_host_fast(uint32_t g) {
 /* Removed from the history: com_host(). Taken over from another project, rewritten later. */
 
 /* Removed from the history: com_wrap(). Taken over from another project, rewritten later. */
+
+void com_register_subobject(void *parent, void *child) {
+    if (!parent || !child || parent == child) return;
+    std::lock_guard<std::recursive_mutex> lock(g_com_lock);
+    auto pit = g_com_parent.find(child);
+    if (pit != g_com_parent.end()) {
+        if (pit->second == parent) return;
+        auto oldCit = g_com_children.find(pit->second);
+        if (oldCit != g_com_children.end()) {
+            auto &ov = oldCit->second;
+            ov.erase(std::remove(ov.begin(), ov.end(), child), ov.end());
+            if (ov.empty()) g_com_children.erase(oldCit);
+        }
+    }
+    g_com_parent[child] = parent;
+    auto &vec = g_com_children[parent];
+    if (std::find(vec.begin(), vec.end(), child) == vec.end()) {
+        vec.push_back(child);
+    }
+}
 
 /* Removed from the history: com_forget(). Taken over from another project, rewritten later. */
 
@@ -859,6 +946,7 @@ void B_IDirect3DTexture9_GetSurfaceLevel(CPU *c) {
     IDirect3DSurface9 *surf = nullptr;
     HRESULT hr = t->GetSurfaceLevel(ARG(1), &surf);
     if (SUCCEEDED(hr) && surf) {
+        com_register_subobject(t, surf);
         BcEmulInfo bc = bc_emul_get(t);
         if (bc.bc_fmt != D3DFMT_UNKNOWN) bc_emul_set(surf, bc.bc_fmt, bc.host_fmt);
     }
@@ -873,6 +961,7 @@ void B_IDirect3DCubeTexture9_GetCubeMapSurface(CPU *c) {
     IDirect3DSurface9 *surf = nullptr;
     HRESULT hr = t->GetCubeMapSurface((D3DCUBEMAP_FACES)ARG(1), ARG(2), &surf);
     if (SUCCEEDED(hr) && surf) {
+        com_register_subobject(t, surf);
         BcEmulInfo bc = bc_emul_get(t);
         if (bc.bc_fmt != D3DFMT_UNKNOWN) bc_emul_set(surf, bc.bc_fmt, bc.host_fmt);
     }
@@ -1361,6 +1450,50 @@ static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uin
                     pipe_count, (double)pipe_us / 1000.0, (double)pipe_max_us / 1000.0);
             }
 #endif
+            {
+                static uint32_t s_mem_win = 0u;
+                if (s_mem_win == 0u || (s_mem_win % 5u) == 0u) {
+                    uint32_t rss_kb = 0u, anon_kb = 0u, file_kb = 0u, swap_kb = 0u;
+#ifndef _WIN32
+                    if (FILE *sf = fopen("/proc/self/status", "r")) {
+                        char line[160];
+                        while (fgets(line, sizeof(line), sf)) {
+                            unsigned long val = 0;
+                            if (sscanf(line, "VmRSS: %lu kB", &val) == 1)        rss_kb  = (uint32_t)val;
+                            else if (sscanf(line, "RssAnon: %lu kB", &val) == 1) anon_kb = (uint32_t)val;
+                            else if (sscanf(line, "RssFile: %lu kB", &val) == 1) file_kb = (uint32_t)val;
+                            else if (sscanf(line, "VmSwap: %lu kB", &val) == 1)  swap_kb = (uint32_t)val;
+                        }
+                        fclose(sf);
+                    }
+#endif
+                    uint64_t vk_alloc = 0ull, vk_used = 0ull;
+                    uint32_t vk_pipes = 0u, vk_fb = 0u;
+#ifdef __ANDROID__
+                    ff13_dxvk_get_mem_stats(&vk_alloc, &vk_used, &vk_pipes, &vk_fb);
+#endif
+                    RtMemStats ms{};
+                    rt_mem_get_stats(&ms);
+                    uint32_t com_live = 0u, com_hwm = 0u;
+                    com_get_stats(&com_live, &com_hwm);
+                    uint32_t persist_cnt = 0u, bufm_cnt = 0u, bc_cnt = 0u;
+                    uint64_t mlocks = 0ull, mrelocks = 0ull;
+                    shadow_get_stats(&persist_cnt, &bufm_cnt, &bc_cnt, &mlocks, &mrelocks);
+                    uint32_t ctab_live = rt_d3dx9_get_ctab_live_count();
+                    LOG("[perf-mem] f=%llu..%llu rss=%uMB(anon=%u file=%u) swap=%uMB vk=%u/%uMB pipes=%u fb=%u "
+                        "heap=%u/%uMB misc=%u/%uKB va=%uMB(%u) com=%u/%u ctab=%u persist=%u bufm=%u bc=%u mlock=%llu/%llu",
+                        (unsigned long long)(n - s_perf_frames + 1u), (unsigned long long)n,
+                        rss_kb >> 10, anon_kb >> 10, file_kb >> 10, swap_kb >> 10,
+                        (unsigned)(vk_used >> 20), (unsigned)(vk_alloc >> 20), vk_pipes, vk_fb,
+                        ms.heap_top_kb >> 10, ms.heap_committed_kb >> 10,
+                        ms.misc_used_kb, ms.misc_cap_kb,
+                        ms.va_reserved_kb >> 10, ms.va_regions_used,
+                        com_live, com_hwm, ctab_live,
+                        persist_cnt, bufm_cnt, bc_cnt,
+                        (unsigned long long)mrelocks, (unsigned long long)mlocks);
+                }
+                s_mem_win++;
+            }
             g_perf_locks = g_perf_lock_us = g_perf_lock_sync = g_perf_lock_upg = g_perf_lock_upg_extra = 0;
             s_perf_wall_us = s_perf_wait_us = s_perf_pres_us = 0;
             s_perf_draws = s_perf_consts = s_perf_states = s_perf_dedup = 0;
@@ -2383,6 +2516,9 @@ std::map<std::pair<void *, uint32_t>, std::vector<Shadow>> g_shadows;
 std::map<std::pair<void *, uint32_t>, Persist> g_persist;
 std::unordered_map<void *, BufMirror> g_bufmirror; // host obj -> guest mirror + total size + dynamic flag
 std::unordered_map<void *, BcEmulInfo> g_bc_emul; // host tex/surf emulated via ETC2/EAC or A8R8G8B8
+std::set<std::pair<void *, uint32_t>> g_managed_locked_subs; // tracks D3DPOOL_MANAGED re-locks for diagnostics
+uint64_t g_managed_tex_locks = 0ull;
+uint64_t g_managed_tex_relocks = 0ull;
 
 bool allow_etc2_transcode(void) {
 #ifdef DXVK_NATIVE
@@ -3125,6 +3261,16 @@ void d3d9_bc_decode_to_argb8888(D3DFORMAT fmt, const uint8_t *src, uint8_t *dst,
 /* Removed from the history: shadow_flush(). Taken over from another project, rewritten later. */
 
 /* Removed from the history: shadow_forget(). Taken over from another project, rewritten later. */
+
+static void shadow_get_stats(uint32_t *persist_cnt, uint32_t *bufm_cnt, uint32_t *bc_cnt,
+                             uint64_t *managed_locks, uint64_t *managed_relocks) {
+    std::lock_guard<std::mutex> lock(g_shadow_lock);
+    if (persist_cnt)     *persist_cnt     = (uint32_t)g_persist.size();
+    if (bufm_cnt)        *bufm_cnt        = (uint32_t)g_bufmirror.size();
+    if (bc_cnt)          *bc_cnt          = (uint32_t)g_bc_emul.size();
+    if (managed_locks)   *managed_locks   = g_managed_tex_locks;
+    if (managed_relocks) *managed_relocks = g_managed_tex_relocks;
+}
 
 /* Removed from the history: B_IDirect3DSurface9_LockRect(). Taken over from another project, rewritten later. */
 
