@@ -1242,7 +1242,9 @@ namespace dxvk {
   void DxvkStateCache::workerFunc() {
     env::setThreadName("dxvk-shader");
 #ifdef __ANDROID__
-    pin_compiler_thread_little(g_ff13_sc_silent_warm.load(std::memory_order_relaxed) ? 4 : 12);
+    // Speculative state-cache workers must stay below the async pipeline workers (nice +8 in
+    // dxvk_graphics_async.cpp), which compile what the current frame is waiting for.
+    pin_compiler_thread_little(12);
 #endif
 
     while (!m_stopThreads.load()) {

@@ -17,6 +17,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 - **Zone-Load Prewarm Blocking `T1` During Normal Play ([d3d9_bridge.cpp](runtime/graphics/d3d9_bridge.cpp)):**
   - Root cause: Beta 16 lowered the `ff13_dxvk_wait_shader_prewarm()` trigger from a `>= 32`-shader burst + `6` quiet frames + `10 s` cooldown + `400 ms` budget to `16` / `2` / `6 s` / `1200 ms`, so `on_present_completed()` blocked the game thread for up to `1.2 s` every `6 s` during ordinary streaming while the silent workers had queued work.
   - Restored the Beta 15 limits (`32` / `6` / `10 s` / `400 ms`, `FF13_SHADER_PREWARM_MS` still overrides), skip the wait when no state-cache work is pending, and log every real block (`[shader] zone-load prewarm blocked T1 <ms> ...`) to `Logs/ff13.log`.
+- **Speculative State-Cache Workers Outranking Async VFX Compiles ([dxvk_state_cache_custom.cpp](android/jni/dxvk_patches/dxvk_state_cache_custom.cpp)):**
+  - Root cause: Beta 16 started silent warm workers at `nice +4`, above the async pipeline workers (`nice +8`) that compile what the current frame is waiting for, so speculative seed compiles delayed visible VFX/shadow pipelines (likely contributor to the Beta 16 flicker reports; mechanism not proven on device).
+  - State-cache workers now always run at `nice +12` on LITTLE cores, below the async workers.
 
 ## [Beta 16] — 2026-12-21 (Chapter 1–12 Seed `16,328` Pipelines, Flicker-Free Async & Cache Compaction, Dimensity/Mali-G615 & PanVK `faux123` Fixes, LSFG `3x/4x` Pool Fix, Redesigned Precompile UI & FSR 1.0 RCAS White-Screen Fix)
 
