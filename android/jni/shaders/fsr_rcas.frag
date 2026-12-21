@@ -43,8 +43,11 @@ void main() {
     highp vec3 mn4 = min(min(b, d), min(f, h));
     highp vec3 mx4 = max(max(b, d), max(f, h));
 
-    highp vec3 hitMin = mn4 / max(4.0 * mx4, vec3(1e-4));
-    highp vec3 hitMax = (vec3(1.0) - mx4) / min(4.0 * mn4 - vec3(4.0), vec3(-1e-4));
+    /* ffx_fsr1.h FsrRcasF limiters include the center pixel e (min(mn4,e) / max(mx4,e)); the
+     * denominator guards replace AMD's rcp(0) = inf, which is not reliable under mediump. */
+    highp vec3 eLim = e;
+    highp vec3 hitMin = min(mn4, eLim) / max(4.0 * mx4, vec3(1e-4));
+    highp vec3 hitMax = (vec3(1.0) - max(mx4, eLim)) / min(4.0 * mn4 - vec3(4.0), vec3(-1e-4));
     highp vec3 lobeRGB = max(-hitMin, hitMax);
     highp float lobe = max(-0.1875, min(max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b)), 0.0));
 
