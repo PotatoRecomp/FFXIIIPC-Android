@@ -525,10 +525,8 @@ namespace dxvk {
       const char* envGpl = std::getenv("FF13_DXVK_GPL");
       const char* envGplForce = std::getenv("FF13_DXVK_GPL_FORCE");
       const bool forceGpl = (envGplForce && envGplForce[0] == '1');
-      // PanVK's experimental 4-part GPL linking produces black-screen output & ~2 GB RAM
-      // bloat on Mali-G57 (Mesa 26.x panvk) and crashes during :precompile on older kernels.
-      // Keep PanVK on proven monolithic pipelines (Hybrid Fallback) unless explicitly forced.
-      const bool allowGpl = !(envGpl && envGpl[0] == '0') && ((!isProprietaryMali && !isPanVk) || forceGpl);
+      // Gate GPL strictly through ff13_gpu_profile.h (single source of truth matching dxvk_precompile.cpp).
+      const bool allowGpl = !(envGpl && envGpl[0] == '0') && (gpuProf.allowGpl || forceGpl);
       const bool hasGplExts =
         m_deviceExtensions.supports(VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME) &&
         m_deviceExtensions.supports(VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME);

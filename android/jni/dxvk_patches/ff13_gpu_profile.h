@@ -200,16 +200,16 @@ inline bool fristonerr_has_compressed_bc(const GpuProfileInput& in) {
 }
 
 inline bool zenithblue_has_compressed_bc(const GpuProfileInput& in) {
-  /* zenithblue-oss/panvk-kbase-android beta.18+, RC3/RC4-lowmem, and v26.3.x+ decode BC
-   * into compact AFBC/AFRC shadow images on the GPU (38-65% less RAM, 2x sampling speed). */
+  /* Only zenithblue-oss/panvk-kbase-android explicit lowmem / beta.18 AFBC/AFRC builds
+   * decode BC into compact GPU shadow images. Do NOT match generic Mesa "26.3"/"27."
+   * strings (e.g. PanVK faux123 universal 26.3.0-devel), which lack lowmem BC and bloat
+   * RAM to >2.0 GB unless hardware BC->ETC2/EAC transcoding stays enabled. */
   const char* fields[4] = {
     in.customMetaVersion, in.customMetaName, in.driverInfo, in.customKindHint
   };
   for (const char* f : fields) {
     if (!f) continue;
     if (str_contains_ci(f, "lowmem") ||
-        str_contains_ci(f, "26.3") ||
-        str_contains_ci(f, "27.") ||
         str_contains_ci(f, "beta.18")) {
       return true;
     }
@@ -240,6 +240,9 @@ inline CustomDriverKind resolve_custom_kind(const GpuProfileInput& in,
 
   /* 2. Runtime Vulkan properties + meta.json / .so fallback */
   if (isPanVk) {
+    if (str_contains_ci(in.customMetaName, "faux123") ||
+        str_contains_ci(in.customMetaAuthor, "faux123"))
+      return CUSTOM_DRIVER_PANVK_GENERIC;
     if (str_contains_ci(in.customMetaAuthor, "FristOneRR") ||
         str_contains_ci(in.customMetaName, "FristOneRR") ||
         str_contains_ci(in.driverInfo, "FristOneRR"))
@@ -332,7 +335,7 @@ inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
         out.allowGpl               = true;  /* Gated on fastLinking=1 */
         out.disableSamplerSpec     = true;  /* QGLC notllvm-glnext SIGSEGV guard */
         out.useMesaShaderCache     = false; /* Proprietary QGLC, NOT Mesa */
-        out.preferZeroStutterAsync = true;
+        out.preferZeroStutterAsync = false; /* Flicker-free SAFE_VFX_SHADOW default */
         return out;
 
       case CUSTOM_DRIVER_TURNIP_KIMCHI:
@@ -409,7 +412,7 @@ inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
         out.allowGpl               = false; /* PanVK 4-part GPL unstable on mobile Mali */
         out.preferEtc2OverBc       = !fristonerr_has_compressed_bc(in);
         out.useMesaShaderCache     = true;
-        out.preferZeroStutterAsync = true;
+        out.preferZeroStutterAsync = false;
         return out;
 
       case CUSTOM_DRIVER_PANVK_ZENITHBLUE:
@@ -419,7 +422,7 @@ inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
         out.allowGpl               = false;
         out.preferEtc2OverBc       = !zenithblue_has_compressed_bc(in);
         out.useMesaShaderCache     = true;
-        out.preferZeroStutterAsync = true;
+        out.preferZeroStutterAsync = false;
         return out;
 
       case CUSTOM_DRIVER_PANVK_JIMVULKAN:
@@ -429,7 +432,7 @@ inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
         out.allowGpl               = false;
         out.preferEtc2OverBc       = true;  /* Upstream Mesa PanVK lacks ASTC/AFBC lowmem BC */
         out.useMesaShaderCache     = true;
-        out.preferZeroStutterAsync = true;
+        out.preferZeroStutterAsync = false;
         return out;
 
       case CUSTOM_DRIVER_PANVK_GENERIC:
@@ -439,14 +442,14 @@ inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
         out.allowGpl               = false;
         out.preferEtc2OverBc       = true;
         out.useMesaShaderCache     = true;
-        out.preferZeroStutterAsync = true;
+        out.preferZeroStutterAsync = false;
         return out;
 
       default:
         out.id                     = GPU_PROFILE_CUSTOM_UNKNOWN;
         out.name                   = "Custom-Unknown";
         out.allowGpl               = true;
-        out.preferZeroStutterAsync = true;
+        out.preferZeroStutterAsync = false;
         return out;
     }
   }
@@ -456,7 +459,7 @@ inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
   out.originName             = "Stock";
   out.customKind             = CUSTOM_DRIVER_NONE;
   out.useMesaShaderCache     = false;
-  out.preferZeroStutterAsync = true; /* Universal Stock non-GPL zero-stutter async baseline */
+  out.preferZeroStutterAsync = false; /* Flicker-free SAFE_VFX_SHADOW default (avoids opaque smearing) */
 
   if (isQualcommProp) {
     const bool is7xx = is_adreno_7xx_or_newer(in.deviceName);
@@ -477,8 +480,11 @@ inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
     out.disableRobustness2 = true; /* Prevent ARM VBO zero-clamping on sub-allocated slices */
     out.allowGpl           = false;
 
+    /* Note: Modern ARM Mali Valhall Gen 4 GPUs (e.g. Mali-G615 MC2 on Dimensity 7300,
+     * Driver 44.1.0, Vulkan 1.3.247) still report shaderClipDistance=0; DXSO ClipDistance
+     * omission is independently gated on features.shaderClipDistance, so do NOT classify
+     * Vulkan 1.3+ modern Mali GPUs as legacy just because shaderClipDist == false. */
     const bool legacy =
-      !in.shaderClipDist ||
       (in.apiVersion < kVk13) ||
       is_legacy_mali_name(in.deviceName);
 

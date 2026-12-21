@@ -43,6 +43,17 @@ namespace {
   std::unordered_set<NeededShaderKey, NeededShaderKeyHash> g_ff13_needed_shaders;
   std::atomic<bool> g_ff13_needed_ready{false};
 
+  struct SessionSha1Hasher {
+    size_t operator()(const dxvk::Sha1Hash& h) const {
+      size_t v = 2166136261u;
+      for (uint32_t i = 0; i < 5u; ++i)
+        v = (v ^ size_t(h.dword(i))) * 16777619u;
+      return v;
+    }
+  };
+  std::mutex g_ff13_written_mtx;
+  std::unordered_set<dxvk::Sha1Hash, SessionSha1Hasher> g_ff13_written_hashes;
+
 #ifdef __ANDROID__
   bool detect_cpu_split(cpu_set_t *little_out) {
     static std::once_flag s_once;
@@ -302,6 +313,10 @@ namespace dxvk {
     }
 
     bool newFile = !readCacheFile();
+    {
+      std::lock_guard<std::mutex> wlk(g_ff13_written_mtx);
+      g_ff13_written_hashes.clear();
+    }
 
     if (newFile) {
       Logger::warn("DXVK: Creating new state cache file");
@@ -354,21 +369,27 @@ namespace dxvk {
     const bool lowRam = (lowRamEnv && lowRamEnv[0] == '1');
     if (hybridPrewarmed) {
       g_ff13_sc_silent_warm.store(true, std::memory_order_relaxed);
-      const uint32_t warmWorkers = (lowRam || !detect_cpu_split(nullptr)) ? 1u : 2u;
-      if (numWorkers > warmWorkers) numWorkers = warmWorkers;
-      if (numWorkers < 1u) numWorkers = 1u;
+      const uint32_t warmWorkers = (lowRam || !detect_cpu_split(nullptr)) ? 2u : 3u;
+      numWorkers = warmWorkers;
       Logger::info(str::format("DXVK: Hybrid VkPipelineCache prewarmed — using ", numWorkers,
         " silent LITTLE-core worker(s) for zero-stall VkPipeline materialization"));
     } else {
       g_ff13_sc_silent_warm.store(false, std::memory_order_relaxed);
-      // Cap Hybrid :precompile workers to 2 on low-RAM/Android Go devices (<= 4.5 GB)
-      // and 4 on normal devices so Mali drivers never spike compiler heap arenas into LMK.
-      const uint32_t maxMobileWorkers = inPrecompile
-        ? (lowRam ? 2u : 4u)
-        : (detect_cpu_split(nullptr) ? 3u : 2u);
-      if (numWorkers > maxMobileWorkers) numWorkers = maxMobileWorkers;
+      if (inPrecompile) {
+        // Standalone :precompile (no active game threads): ignore dxvk.conf's gameplay
+        // numCompilerThreads cap and use up to 6 cores on normal devices (2 on low-RAM <=4.5 GB)
+        // so 16K+ Hybrid seed pipelines compile ~1.5x faster without risking LMK.
+        const uint32_t preWorkers = lowRam
+          ? 2u
+          : std::max(2u, std::min(6u, numCpuCores > 2u ? numCpuCores - 2u : 2u));
+        numWorkers = preWorkers;
+      } else {
+        const uint32_t maxMobileWorkers = detect_cpu_split(nullptr) ? 3u : 2u;
+        if (numWorkers > maxMobileWorkers) numWorkers = maxMobileWorkers;
+      }
       Logger::info(str::format("DXVK: Using ", numWorkers, " compiler threads",
-        lowRam ? " (low-RAM mode)" : ""));
+        inPrecompile ? (lowRam ? " (precompile low-RAM)" : " (precompile multi-core)")
+                     : (lowRam ? " (low-RAM mode)" : "")));
     }
 #else
     if (numWorkers > 32) numWorkers = 32;
@@ -405,7 +426,8 @@ namespace dxvk {
     if (shaders.vs.eq(g_nullShaderKey))
       return;
     
-    // Do not add an entry that is already in the cache
+    // Do not add an entry that is already in the startup cache (m_entries/m_entryMap stay
+    // immutable after startup so workerFunc() reads them lock-free with zero reallocation risk).
     auto entries = m_entryMap.equal_range(shaders);
 
     for (auto e = entries.first; e != entries.second; e++) {
@@ -415,7 +437,8 @@ namespace dxvk {
         return;
     }
 
-    // Queue a job to write this pipeline to the cache
+    // Queue a job to write this pipeline to the cache (writerFunc deduplicates exact SHA-1
+    // hashes across the session so repeated draws never append duplicate copies to disk).
     std::unique_lock<dxvk::mutex> lock(m_writerLock);
 
     m_writerQueue.push({ shaders, state,
@@ -433,7 +456,7 @@ namespace dxvk {
     if (shaders.cs.eq(g_nullShaderKey))
       return;
 
-    // Do not add an entry that is already in the cache
+    // Do not add an entry that is already in the startup cache
     auto entries = m_entryMap.equal_range(shaders);
 
     for (auto e = entries.first; e != entries.second; e++) {
@@ -572,7 +595,7 @@ namespace dxvk {
       while (prev > 0 && !g_ff13_sc_pending.compare_exchange_weak(
                prev, prev - 1u, std::memory_order_release, std::memory_order_relaxed)) {}
       if (s_inPrecompile) {
-        if ((prev == 1u && doneCount >= 32u) || (doneCount % 1024u == 0u)) {
+        if ((prev == 1u && doneCount >= 32u) || (doneCount % 4096u == 0u)) {
           ff13_dxvk_flush_pipeline_cache();
         }
       } else if (prev == 1u && doneCount >= 32u) {
@@ -733,6 +756,14 @@ namespace dxvk {
       Logger::warn(str::format(
         "DXVK: Skipped ", numInvalidEntries,
         " invalid state cache entries"));
+      return false;
+    }
+
+    // Auto-compact bloated append-only caches once on normal startup so old duplicate-heavy
+    // files (e.g. 12 MB with 30K duplicates) shrink back to their compact unique size.
+    if (!recordNeeded && numDuplicateEntries > 512u) {
+      Logger::info(str::format(
+        "DXVK: Compacting state cache on disk (removing ", numDuplicateEntries, " duplicate entries)"));
       return false;
     }
     
@@ -1005,6 +1036,13 @@ namespace dxvk {
 
     Sha1Hash hash = data.computeHash();
 
+    // Skip writing if an identical entry was already appended during this session.
+    {
+      std::lock_guard<std::mutex> wlk(g_ff13_written_mtx);
+      if (!g_ff13_written_hashes.insert(hash).second)
+        return;
+    }
+
     stream.write(reinterpret_cast<char*>(&header), sizeof(header));
     stream.write(reinterpret_cast<char*>(&hash), sizeof(hash));
     stream.write(data.data(), data.size());
@@ -1194,7 +1232,7 @@ namespace dxvk {
   void DxvkStateCache::workerFunc() {
     env::setThreadName("dxvk-shader");
 #ifdef __ANDROID__
-    pin_compiler_thread_little(12);
+    pin_compiler_thread_little(g_ff13_sc_silent_warm.load(std::memory_order_relaxed) ? 4 : 12);
 #endif
 
     while (!m_stopThreads.load()) {

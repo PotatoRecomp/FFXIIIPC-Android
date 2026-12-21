@@ -40,11 +40,12 @@ namespace {
 
 /* Async pipeline compilation modes:
  *   0 = Disabled (synchronous)
- *   1 = Safe (blended 3D VFX + depth-only shadows only)
- *   2 = Zero-Stutter 3D Async (all depth-buffered 3D cold misses offloaded to LITTLE-core
- *       workers while 2D UI/HUD/FMV passes with depth==UNDEFINED stay 100% synchronous).
- * Default: mode 2 on non-GPL Stock/PanVK profiles (eliminates 100-500 ms cold stalls),
- * mode 1 on GPL fast-link profiles (where exact library hits link in <0.5 ms). */
+ *   1 = Safe (blended 3D VFX + depth-only shadows only; opaque characters/world/skybox stay
+ *       synchronous so characters never vanish and screens never smear).
+ *   2 = Aggressive 3D Async (opt-in via FF13_DXVK_ASYNC_MODE=2: offloads all depth-buffered
+ *       3D cold misses; may cause temporary object pop-in/smearing on uncached opaque meshes).
+ * Default: mode 1 universally (flicker-free & smear-free; Ch.1-12 opaque pipelines are
+ * pre-materialized from the 16K Hybrid VkPipelineCache during zone loads). */
 int getAsyncPipelineMode() {
   static int s_mode = -1;
   int v = s_mode;
@@ -68,8 +69,8 @@ int getAsyncPipelineMode() {
                         "DXVK async graphics pipeline mode: %d (%s)",
                         v,
                         v == 0 ? "DISABLED (sync)"
-                               : (v == 2 ? "ZERO_STUTTER_3D (universal non-GPL Stock/PanVK)"
-                                         : "SAFE_VFX_SHADOW (GPL fast-link)"));
+                               : (v == 2 ? "AGGRESSIVE_3D (opt-in)"
+                                         : "SAFE_VFX_SHADOW (flicker-free default)"));
 #endif
   }
   return v;
@@ -95,7 +96,7 @@ public:
     }
   }
 
-  void enqueue(
+  bool enqueue(
           DxvkGraphicsPipeline*          pipe,
     const DxvkGraphicsPipelineStateInfo& state,
     const DxvkRenderPass*                renderPass) {
@@ -103,18 +104,20 @@ public:
     ensureStartedLocked();
 
     // Deduplicate against currently queued and in-flight jobs so 60 draws in the
-    // same frame do not schedule 60 identical vkCreateGraphicsPipelines calls.
+    // same frame do not schedule 60 identical vkCreateGraphicsPipelines calls or
+    // append duplicate state-cache records to disk.
     for (const auto& j : m_inFlight) {
       if (j.pipe == pipe && j.renderPass == renderPass && j.state == state)
-        return;
+        return false;
     }
     for (const auto& j : m_queue) {
       if (j.pipe == pipe && j.renderPass == renderPass && j.state == state)
-        return;
+        return false;
     }
 
     m_queue.push_back(Job{ pipe, state, renderPass });
     m_cond.notify_one();
+    return true;
   }
 
   void cancelForPipeline(DxvkGraphicsPipeline* pipe) {
@@ -309,8 +312,9 @@ AsyncPipelineCompiler& asyncCompiler() {
                                    m_vkd->device(), m_layout, m_shaders, state,
                                    renderPass, m_fsOut, m_common.msSampleShadingEnable);
       if (candidateAsync && !gplExactFsHot) {
-        this->writePipelineStateToCache(state, passFmt);
-        asyncCompiler().enqueue(this, state, renderPass);
+        if (asyncCompiler().enqueue(this, state, renderPass)) {
+          this->writePipelineStateToCache(state, passFmt);
+        }
         return VK_NULL_HANDLE;
       }
     }

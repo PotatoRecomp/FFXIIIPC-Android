@@ -127,6 +127,7 @@ public final class GpuDrivers {
                 || a.equalsIgnoreCase("FristOneRR") || a.equalsIgnoreCase("JimVulkan")
                 || a.equalsIgnoreCase("panvk-kbase-android");
         if (isPanVk) {
+            if (allLo.contains("faux123")) return "panvk_generic";
             if (allLo.contains("fristonerr")) return "panvk_fristonerr";
             if (allLo.contains("panvk-kbase") || allLo.contains("zenithblue")
                     || ver.toLowerCase(Locale.ROOT).contains("p01")) return "panvk_zenithblue";
