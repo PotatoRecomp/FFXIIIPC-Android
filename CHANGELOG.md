@@ -6,7 +6,30 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 
 ---
 
-## [Unreleased] — Beta 18 (Per-Driver-Path Runtime Policies, Beta 14 Buffer Path Restored for Helio G99 / Mali-G57, PowerVR Pre-Compile Watchdog, FF13Fix Half-Pixel Quad)
+## [Unreleased] — Beta 19 (Dimensity `Stock-Mali-Modern` & Multi-Big PanVK: Gameplay `VkPipelineCache` Persistence, Loading-Only Materialization, ADPF Budget Fix)
+
+> **Scope note:** Targets MediaTek Dimensity 7300 (`Infinix X6876`, `mt6878`, `Mali-G615 MC2`, `Stock-Mali-Modern` and `Custom-PanVK-FristOneRR`) based on `naaaa_7` Beta 18 field logs (`ff13-log-20261221-212344.zip`) without changing `Stock-Mali-Legacy` (Helio G99 / Unisoc), Adreno, Turnip, or PowerVR policies. Measured in `naaaa_7`'s log: `Stock-Mali-Modern` reached `39.1 FPS` avg / `36.2–45.2 FPS` in battle (`281` pipes = `403 ms`) before a manual pre-compile wiped the cache, then regressed to `10.4–12.1 s` of cold `sync_pipes` every session (`max 157 ms`) because `state_cache_workers=0` never flushed `VkPipelineCache` back to disk, and `FpsCap=30` (`ADPF target=33.33 ms`) dropped even `424x240` to `18.6–21.0 FPS`.
+
+### Fixed
+- **Gameplay-Compiled Pipelines Never Persisted When `state_cache_workers=0` ([dxvk_graphics_async.cpp](android/jni/dxvk_patches/dxvk_graphics_async.cpp), [dxvk_pipecache_custom.cpp](android/jni/dxvk_patches/dxvk_pipecache_custom.cpp), [d3d9_bridge.cpp](runtime/graphics/d3d9_bridge.cpp), [rt.h](runtime/loader/rt.h), [platform_sdl.c](runtime/platform/platform_sdl.c)):**
+  - Root cause: `ff13_dxvk_flush_pipeline_cache()` was only called from `DxvkStateCache` workers and `:precompile`, while `:game` exits via `killProcess()` (skipping `~DxvkPipelineCache`). On `Stock-Mali-Modern` (`state_cache_workers=0`), pipelines compiled during `z017` battles were discarded on exit and recompiled cold (`10.4–12.1 s`, `max 157 ms`) on every launch.
+  - Trigger non-blocking `ff13_dxvk_flush_pipeline_cache()` (`60 s` cooldown, lowered async growth threshold `64 KiB -> 16 KiB`) after newly compiled gameplay pipelines (sync and async), export `ff13_dxvk_flush_pipeline_cache_async()` for `nativeSetAppPaused(true)` (`onPause`, bypasses cooldown off the UI thread), and call synchronous `ff13_dxvk_force_flush_pipeline_cache()` inside `nativeFlushLog()` right before `Restart`/`Exit Game` `killProcess()` and `onDestroy()`.
+- **ADPF `33.33 ms` Target Downclocking Dimensity Big Cores Under `FpsCap=30` & `[perf]` Cap-Sleep Accounting ([d3d9_bridge.cpp](runtime/graphics/d3d9_bridge.cpp)):**
+  - `NativeAdpfState::targetNsForCap()` now always reports a `16.67 ms` active-work budget instead of relaxing to `33.33 ms` at `FpsCap=30` (actual frame pacing remains enforced by `enforce_fps_cap()`).
+  - Measured `cap_sleep_us` around `enforce_fps_cap()` and moved it into `wait` instead of `busy` in `[perf]` telemetry.
+
+### Added & Changed
+- **`Stock-Mali-Modern` Loading-Only Pipeline Materialization ([ff13_gpu_profile.h](android/jni/dxvk_patches/ff13_gpu_profile.h)):** enabled `gameplayWarmWorkers = 1` + `warmWorkersLoadingOnly = true` exclusively on `GPU_PROFILE_STOCK_MALI_MODERN` (1 LITTLE-core worker at `nice +12` running only during the `1.5 s` window after shader creation; `T1` never blocks; `Stock-Mali-Legacy` and low-RAM stay `0`).
+- **Multi-Big-Core `DxvkCsThread` Pin for Custom PanVK ([ff13_gpu_profile.h](android/jni/dxvk_patches/ff13_gpu_profile.h)):** set `csThreadBigCorePin = true` on `Custom-PanVK-*` profiles (`d3d9_bridge.cpp` only pins when `nbig >= 3`, so 4-big Dimensity 7300 PanVK keeps `DxvkCsThread` on big cores while 2-big Helio G99/Unisoc stays unpinned).
+- **Thermal Transition Log ([kernel32.c](runtime/win32/kernel32.c)):** `rt_k32_set_thermal_level()` now logs `[thermal] level=<n> ctrl=<0|1>` on state transitions so OS thermal backoff is visible in `Logs/ff13.log`.
+
+### Verified (Isolated Checks & Build)
+- **Isolated checks:** C++20 per-path policy test on `ff13_gpu_profile.h` (`32/32 PASSED`, MSVC `cl /std:c++20 /W4 /WX`, `exit code 0`): `Stock-Mali-Modern` (`Mali-G615/G710/G720/G510/G310`) = `hybrid` + `csBigPin` + `1` loading-only worker; `Stock-Mali-Legacy` (`Mali-G57`), `Stock-Adreno-6xx`, `Turnip`, and `PowerVR` unchanged; `Custom-PanVK-*` = `direct` + `0` warm workers + `csBigPin=1` (gated on `nbig >= 3`).
+- **Host compile check:** Windows x64 `kernel32.c.obj` and `d3d9_bridge.cpp.obj` (`cmake --build build/win`, `exit code 0`).
+- **Build:** Android ARM64 Beta 19 `-O2 + PGO + ThinLTO` (`tools/build/build_android.ps1 -LiftedOpt -O2 -ThinLto -PgoProfile build/android/ff13_android.profdata -LiftedJobs 3 -Beta -BetaNumber 19`, `exit code 0`, `ff13-beta19-android-arm64.apk`, `138.76 MB`, `versionCode 19`, v3-signed).
+- **Not verified on a device yet:** no device attached; release gate is `naaaa_7` (Dimensity 7300 / `Mali-G615 MC2`, `Stock-Mali-Modern`) verifying `[dxvk] ... state_cache_workers=1 ... sc_loading_only=1`, persistent `VkPipelineCache` across sessions (dropping `sync_ms` on session #2), and `FpsCap=30` keeping `target=16.67 ms`.
+
+## [Beta 18] — 2026-12-21 (Per-Driver-Path Runtime Policies, Beta 14 Buffer Path Restored for Helio G99 / Mali-G57, PowerVR Pre-Compile Watchdog, FF13Fix Half-Pixel Quad)
 
 > **Scope note:** Beta 17 still lost FPS in battles on the reference devices (measured from Discord tester logs in `generated/data/issues/discord/` plus the Beta 17 uploads): Infinix X6837 (Helio G99, Mali-G57 MC2, Stock) Beta 14 `36–41 FPS` @720p (5 sessions, `8–20%` of time `< 20 FPS`) vs Beta 17 `31.2 FPS` @540p (`17%` `< 20 FPS`, `9%` in `>= 6 s` windows); realme RMX3371 (Adreno 650, Stock) Beta 14 `28.8–34.8 FPS` @720p vs Beta 17 `21.5 FPS` @540p (`48%` `< 20 FPS`). PowerVR BXM-8-256 (Dimensity 7025) never finished the mandatory pre-compile (7 attempts, stuck at `16,175 / 16,321`, Cancel hung). The driver-path separation introduced in Beta 15 now carries every runtime policy, so a change for one GPU family no longer changes the others.
 

@@ -463,6 +463,7 @@ inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
         out.preferEtc2OverBc       = !fristonerr_has_compressed_bc(in);
         out.useMesaShaderCache     = true;
         out.preferZeroStutterAsync = false;
+        out.csThreadBigCorePin     = true;  /* d3d9_bridge only pins when nbig >= 3 (e.g. Dimensity 7300 4xA78; 2-big G99 stays unpinned) */
         return out;
 
       case CUSTOM_DRIVER_PANVK_ZENITHBLUE:
@@ -473,6 +474,7 @@ inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
         out.preferEtc2OverBc       = !zenithblue_has_compressed_bc(in);
         out.useMesaShaderCache     = true;
         out.preferZeroStutterAsync = false;
+        out.csThreadBigCorePin     = true;
         return out;
 
       case CUSTOM_DRIVER_PANVK_JIMVULKAN:
@@ -483,6 +485,7 @@ inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
         out.preferEtc2OverBc       = true;  /* Upstream Mesa PanVK lacks ASTC/AFBC lowmem BC */
         out.useMesaShaderCache     = true;
         out.preferZeroStutterAsync = false;
+        out.csThreadBigCorePin     = true;
         return out;
 
       case CUSTOM_DRIVER_PANVK_GENERIC:
@@ -493,6 +496,7 @@ inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
         out.preferEtc2OverBc       = true;
         out.useMesaShaderCache     = true;
         out.preferZeroStutterAsync = false;
+        out.csThreadBigCorePin     = true;
         return out;
 
       default:
@@ -550,13 +554,17 @@ inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
       out.name                 = "Stock-Mali-Legacy";
       out.maliLegacyStrictD3d9 = true;
     } else {
-      out.id                 = GPU_PROFILE_STOCK_MALI_MODERN;
-      out.name               = "Stock-Mali-Modern";
-      out.maliModernFastD3d9 = true;
+      out.id                     = GPU_PROFILE_STOCK_MALI_MODERN;
+      out.name                   = "Stock-Mali-Modern";
+      out.maliModernFastD3d9     = true;
       /* Beta 15 introduced the partial-lock DISCARD upgrade and the big-core DxvkCsThread pin for
-       * Dimensity 7300 (Mali-G615, 4x A78). Keep both here, without the staging-copy placement. */
-      out.bufferLockPolicy   = BUFFER_LOCK_POLICY_HYBRID;
-      out.csThreadBigCorePin = true;
+       * Dimensity 7300 (Mali-G615, 4x A78). Keep both here, without the staging-copy placement.
+       * Run 1 loading-only LITTLE-core worker (nice +12, 1.5 s window after shader creation, T1 never
+       * blocks) so zone/battle loads materialize warm VkPipelineCache entries before first draw. */
+      out.gameplayWarmWorkers    = 1u;
+      out.warmWorkersLoadingOnly = true;
+      out.bufferLockPolicy       = BUFFER_LOCK_POLICY_HYBRID;
+      out.csThreadBigCorePin     = true;
     }
     return out;
   }

@@ -33,7 +33,8 @@
 #include "dxvk_spec_const.h"
 #include "dxvk_state_cache.h"
 
-extern "C" int ff13_dxvk_prefer_zero_stutter_async(void);
+extern "C" int  ff13_dxvk_prefer_zero_stutter_async(void);
+extern "C" void ff13_dxvk_flush_pipeline_cache(void);
 
 namespace dxvk {
 
@@ -377,6 +378,9 @@ extern "C" __attribute__((visibility("default"))) int ff13_dxvk_get_async_mode(v
       this->destroyPipeline(newPipelineHandle);
     } else if (newPipelineHandle != VK_NULL_HANDLE) {
       this->writePipelineStateToCache(state, renderPass->format());
+      // Persist newly compiled gameplay pipelines even when state_cache_workers == 0
+      // (non-blocking background thread with 60 s cooldown).
+      ff13_dxvk_flush_pipeline_cache();
     }
     return result;
   }
@@ -431,8 +435,11 @@ extern "C" __attribute__((visibility("default"))) int ff13_dxvk_get_async_mode(v
         m_pipelines.emplace_back(state, renderPass, newPipelineHandle);
       }
     }
-    if (duplicate)
+    if (duplicate) {
       this->destroyPipeline(newPipelineHandle);
+    } else if (newPipelineHandle != VK_NULL_HANDLE) {
+      ff13_dxvk_flush_pipeline_cache();
+    }
   }
 
 

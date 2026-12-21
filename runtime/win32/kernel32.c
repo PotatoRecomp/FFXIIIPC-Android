@@ -1040,8 +1040,12 @@ static volatile int g_thermal_ctrl  = 1;
 void rt_k32_set_thermal_level(int level, int control_enabled) {
     if (level < 0) level = 0;
     if (level > 4) level = 4;
-    __atomic_store_n(&g_thermal_level, level, __ATOMIC_RELEASE);
-    __atomic_store_n(&g_thermal_ctrl, control_enabled ? 1 : 0, __ATOMIC_RELEASE);
+    int ctrl = control_enabled ? 1 : 0;
+    int prev_lvl  = __atomic_exchange_n(&g_thermal_level, level, __ATOMIC_ACQ_REL);
+    int prev_ctrl = __atomic_exchange_n(&g_thermal_ctrl, ctrl, __ATOMIC_ACQ_REL);
+    if (prev_lvl != level || prev_ctrl != ctrl) {
+        LOG("[thermal] level=%d ctrl=%d", level, ctrl);
+    }
 }
 
 #ifndef _WIN32

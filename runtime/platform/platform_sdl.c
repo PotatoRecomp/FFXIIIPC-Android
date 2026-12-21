@@ -237,6 +237,7 @@ Java_com_shiinobu_ff13_FF13Activity_nativeSetAppPaused(JNIEnv *env, jclass cls, 
     (void)env; (void)cls;
     rt_xaudio2_set_paused(paused ? 1 : 0);
     if (paused) {
+        rt_d3d9_flush_pipeline_cache(0);
         rt_pgo_flush();
         rt_log_sync_to_master(0);
     }
@@ -253,6 +254,7 @@ Java_com_shiinobu_ff13_FF13Activity_nativeSetGamePaused(JNIEnv *env, jclass cls,
 JNIEXPORT void JNICALL
 Java_com_shiinobu_ff13_FF13Activity_nativeFlushLog(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;
+    rt_d3d9_flush_pipeline_cache(1);
     rt_pgo_flush();
     rt_log_sync_to_master(1);
 }

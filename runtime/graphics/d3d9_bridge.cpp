@@ -100,6 +100,8 @@ extern "C" int      ff13_dxvk_get_buffer_lock_policy(void);
 extern "C" int      ff13_dxvk_get_cs_big_core_pin(void);
 extern "C" int      ff13_dxvk_state_cache_loading_only(void);
 extern "C" void     ff13_dxvk_take_sync_pipeline_stats(uint32_t *count, uint64_t *total_us, uint32_t *max_us);
+extern "C" void     ff13_dxvk_flush_pipeline_cache_async(void);
+extern "C" void     ff13_dxvk_force_flush_pipeline_cache(void);
 #endif
 
 /* Backbuffer size of the game's real device (not the 1x1 probe), for resolution-dependent fixes. */
@@ -1036,6 +1038,15 @@ extern "C" void rt_d3d9_set_game_paused(int paused) {
     g_game_paused.store(paused ? 1 : 0, std::memory_order_release);
 }
 
+extern "C" void rt_d3d9_flush_pipeline_cache(int synchronous) {
+#ifdef __ANDROID__
+    if (synchronous) ff13_dxvk_force_flush_pipeline_cache();
+    else             ff13_dxvk_flush_pipeline_cache_async();
+#else
+    (void)synchronous;
+#endif
+}
+
 static void enforce_fps_cap(void) {
     int cap = g_fps_cap.load(std::memory_order_relaxed);
     if (cap <= 0) return;
@@ -1111,9 +1122,12 @@ struct NativeAdpfState {
     }
 
     static int64_t targetNsForCap(int fpsCap) {
-        if (fpsCap > 0 && fpsCap <= 35)
-            return 1000000000LL / (int64_t)fpsCap;
-        return 16666667LL; /* 60 FPS nominal budget when uncapped or > 35 */
+        /* Always report a 16.67 ms active-work budget to ADPF even when FpsCap=30:
+         * enforce_fps_cap() already sleeps for the remaining frame period, and relaxing the
+         * ADPF target to 33.33 ms caused MediaTek Dimensity Power HAL to downclock big cores
+         * below battle requirements (Infinix X6876: 36 FPS uncapped vs 16-21 FPS at FpsCap=30). */
+        (void)fpsCap;
+        return 16666667LL;
     }
 
     void initOrUpdate(int fpsCap) {
@@ -1278,8 +1292,8 @@ static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uin
     static uint32_t s_perf_frames = 0;
     static uint32_t s_slow_34 = 0, s_slow_51 = 0, s_slow_100 = 0;
 
-#ifdef __ANDROID__
     uint64_t pre_cap_us = d3d_now_us();
+#ifdef __ANDROID__
     if (s_adpf_work_start_us != 0 && pre_cap_us > s_adpf_work_start_us &&
         !g_game_paused.load(std::memory_order_relaxed)) {
         g_native_adpf.reportWorkUs(pre_cap_us - s_adpf_work_start_us,
@@ -1287,14 +1301,16 @@ static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uin
     }
 #endif
     enforce_fps_cap();
+    uint64_t post_cap_us = d3d_now_us();
+    uint64_t cap_sleep_us = (post_cap_us > pre_cap_us) ? (post_cap_us - pre_cap_us) : 0ull;
 #ifdef __ANDROID__
-    s_adpf_work_start_us = d3d_now_us();
+    s_adpf_work_start_us = post_cap_us;
 #endif
     rt_gfx_latch_frame();
     uint64_t n = g_present_count.fetch_add(1u, std::memory_order_relaxed) + 1u;
     uint32_t now_ms = d3d_now_ms();
-    uint64_t now_us = d3d_now_us();
-    uint64_t t1_wait_us = rt_perf_take_t1_wait_us();
+    uint64_t now_us = post_cap_us;
+    uint64_t t1_wait_us = rt_perf_take_t1_wait_us() + cap_sleep_us;
 
     if (s_last_frame_us != 0 && perf_stats_enabled()) {
         uint64_t wall_us = (now_us > s_last_frame_us) ? (now_us - s_last_frame_us) : 0ull;

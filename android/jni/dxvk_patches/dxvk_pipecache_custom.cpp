@@ -191,7 +191,7 @@ void save_cache_async_worker() {
       g_pc_async_busy.store(false, std::memory_order_release);
       return;
     }
-    if (g_pc_loaded_ok && g_pc_saved_size >= 64u && sz <= g_pc_saved_size + 65536u) {
+    if (g_pc_loaded_ok && g_pc_saved_size >= 64u && sz <= g_pc_saved_size + 16384u) {
       g_pc_async_busy.store(false, std::memory_order_release);
       return;
     }
@@ -237,18 +237,11 @@ extern "C" __attribute__((visibility("default"))) void ff13_dxvk_set_active_gpu_
     std::memset(g_pc_gpu.uuid, 0, VK_UUID_SIZE);
 }
 
-extern "C" __attribute__((visibility("default"))) void ff13_dxvk_flush_pipeline_cache(void) {
-  const char *preMode = std::getenv("FF13_PRECOMPILE_MODE");
-  if (preMode && preMode[0] == '1') {
-    join_async_saver();
-    std::lock_guard<std::mutex> lk(g_pc_mtx);
-    save_cache_locked(false);
-    return;
-  }
-  // Mid-gameplay: non-blocking background flush with 60s cooldown so disk I/O never hitches frames.
+namespace {
+void trigger_async_pipeline_cache_flush(bool ignoreCooldown) {
   const int64_t nowMs = pc_now_ms();
   const int64_t prevMs = g_pc_last_async_ms.load(std::memory_order_relaxed);
-  if (prevMs != 0 && (nowMs - prevMs) < 60000)
+  if (!ignoreCooldown && prevMs != 0 && (nowMs - prevMs) < 60000)
     return;
   if (g_pc_async_busy.exchange(true, std::memory_order_acq_rel))
     return;
@@ -258,6 +251,24 @@ extern "C" __attribute__((visibility("default"))) void ff13_dxvk_flush_pipeline_
     g_pc_save_thread.join();
   }
   g_pc_save_thread = std::thread(save_cache_async_worker);
+}
+} // namespace
+
+extern "C" __attribute__((visibility("default"))) void ff13_dxvk_flush_pipeline_cache(void) {
+  const char *preMode = std::getenv("FF13_PRECOMPILE_MODE");
+  if (preMode && preMode[0] == '1') {
+    join_async_saver();
+    std::lock_guard<std::mutex> lk(g_pc_mtx);
+    save_cache_locked(false);
+    return;
+  }
+  // Mid-gameplay: non-blocking background flush with 60s cooldown so disk I/O never hitches frames.
+  trigger_async_pipeline_cache_flush(false);
+}
+
+extern "C" __attribute__((visibility("default"))) void ff13_dxvk_flush_pipeline_cache_async(void) {
+  // Lifecycle pause hook (onPause): non-blocking background flush bypassing the 60s gameplay cooldown.
+  trigger_async_pipeline_cache_flush(true);
 }
 
 extern "C" __attribute__((visibility("default"))) void ff13_dxvk_force_flush_pipeline_cache(void) {
