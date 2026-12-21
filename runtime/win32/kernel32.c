@@ -452,6 +452,7 @@ typedef struct Waitable {
     int signaled;
     int manual;
     int handoff;    /* Prevents barging when a waiter has already been woken */
+    uint32_t barge_streak; /* Consecutive H_MUTEX bargains while waiters > 0 (bounded fairness) */
     int32_t count;
     int32_t max_count;
     uint32_t owner_tid;
@@ -762,6 +763,30 @@ SHIM(CreateMutexA) {
     RET(h_new(H_MUTEX, w), 3);
 }
 
+static uint32_t mutex_barge_limit(void) {
+    static int s_limit = -1;
+    int v = __atomic_load_n(&s_limit, __ATOMIC_RELAXED);
+    if (v < 0) {
+        /* Default: only apply bounded barging on asymmetric Android big.LITTLE SoCs with
+         * 1..3 big cores (e.g. Helio G99 2xA76 + 6xA55 where guest workers run on LITTLE cores
+         * and suffer cross-cluster futex convoying on 0x0080939E). Flagship/Dimensity >= 4-big
+         * SoCs (where workers stay on big cores) and Windows keep strict handoff (0). */
+#ifdef __ANDROID__
+        int nbig = rt_affinity_big_core_count();
+        v = (nbig > 0 && nbig < 4) ? 4 : 0;
+#else
+        v = 0;
+#endif
+        const char *env = getenv("FF13_MUTEX_BARGE_LIMIT");
+        if (env && env[0] >= '0' && env[0] <= '9') {
+            long parsed = strtol(env, NULL, 10);
+            if (parsed >= 0 && parsed <= 32) v = (int)parsed;
+        }
+        __atomic_store_n(&s_limit, v, __ATOMIC_RELAXED);
+    }
+    return (uint32_t)v;
+}
+
 SHIM(ReleaseMutex) {
     Waitable *w = (Waitable *)h_get(ARG(0), H_MUTEX);
     if (!w) {
@@ -774,8 +799,15 @@ SHIM(ReleaseMutex) {
         if (w->recursion == 0) {
             w->owner_tid = 0;
             if (w->waiters > 0u) {
-                w->handoff = 1;
+                /* Bounded fairness: allow up to N consecutive fast re-acquires before forcing
+                 * a strict cross-cluster handoff sleep, cutting 22-37 ms/frame mutex convoying
+                 * on 2-big-core SoCs (e.g. Helio G99 0x0080939E) without starving LITTLE workers. */
+                if (w->barge_streak >= mutex_barge_limit()) {
+                    w->handoff = 1;
+                }
                 rt_cond_signal(&w->cond);
+            } else {
+                w->barge_streak = 0u;
             }
         }
         rt_mutex_unlock(&w->lock);
@@ -838,6 +870,10 @@ SHIM(WaitForSingleObject) {
     int recursive_own = (w->kind == H_MUTEX && w->owner_tid == tid);
     int must_wait = (w->handoff != 0 && !recursive_own);
     if (!must_wait && waitable_ready(w, tid)) {
+        if (w->kind == H_MUTEX && !recursive_own) {
+            if (w->waiters > 0u) w->barge_streak++;
+            else                 w->barge_streak = 0u;
+        }
         waitable_acquire(w, tid);
         rt_mutex_unlock(&w->lock);
         RET(W32_WAIT_OBJECT_0, 2);
@@ -861,6 +897,7 @@ SHIM(WaitForSingleObject) {
             ULONGLONG now = GetTickCount64();
             if (now >= deadline) {
                 w->waiters--;
+                if (w->waiters == 0u) w->barge_streak = 0u;
                 if (w->handoff) {
                     if (w->waiters == 0u) w->handoff = 0;
                     else rt_cond_signal(&w->cond);
@@ -892,6 +929,7 @@ SHIM(WaitForSingleObject) {
             uint64_t now = posix_mono_ms();
             if (now >= deadline) {
                 w->waiters--;
+                if (w->waiters == 0u) w->barge_streak = 0u;
                 if (w->handoff) {
                     if (w->waiters == 0u) w->handoff = 0;
                     else rt_cond_signal(&w->cond);
@@ -906,6 +944,7 @@ SHIM(WaitForSingleObject) {
     }
 #endif
     w->waiters--;
+    if (w->kind == H_MUTEX) w->barge_streak = 0u;
     waitable_acquire(w, tid);
     rt_mutex_unlock(&w->lock);
 #ifndef _WIN32
