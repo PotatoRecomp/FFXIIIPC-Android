@@ -930,7 +930,9 @@ static std::atomic<uint64_t> g_last_present_us{0};
 static std::atomic<int>      g_fps_cap{0};
 static std::atomic<int>      g_game_paused{0};
 
-static constexpr int kFtRingLen = 64;
+/* 256 samples so the HUD "1% Low" is a real 99th percentile (3rd-worst frame); the overlay
+ * graph still reads only the last <= 64 entries. */
+static constexpr int kFtRingLen = 256;
 static std::mutex g_ft_mtx;
 static float      g_ft_ring[kFtRingLen] = {};
 static int        g_ft_head = 0;
@@ -1328,7 +1330,7 @@ static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uin
         if (prev_frame_us != 0 && now_us > prev_frame_us) {
             float ft_ms = (float)(now_us - prev_frame_us) * 0.001f;
             if (ft_ms < 0.1f) ft_ms = 0.1f;
-            if (ft_ms > 500.0f) ft_ms = 500.0f;
+            if (ft_ms > 2000.0f) ft_ms = 2000.0f; /* keep 0.5-2 s hitches visible in MAX / 1% Low */
             {
                 std::lock_guard<std::mutex> lk(g_ft_mtx);
                 g_ft_ring[g_ft_head] = ft_ms;
@@ -1346,7 +1348,7 @@ static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uin
             float real_avg_ft = (float)(s_win_ft_sum_ms / (double)s_win_frames);
             float real_max_ft = s_win_ft_max_ms;
 
-            /* Real 1% Low FPS from the actual last <=64 frame times */
+            /* Real 1% Low FPS (99th-percentile frame time) from the last <= 256 frame times */
             float one_pct_low = real_fps;
             float tmp_ft[kFtRingLen];
             int cnt = 0;

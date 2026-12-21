@@ -33,6 +33,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 - **Modern Mali `G310`/`G510`/`G710`/`G720` Classified as Legacy ([ff13_gpu_profile.h](android/jni/dxvk_patches/ff13_gpu_profile.h)):**
   - Root cause: `is_legacy_mali_name()` used plain substring matching, so `"Mali-G31"`/`"Mali-G51"`/`"Mali-G71"`/`"Mali-G72"` also matched `Mali-G310`/`G510`/`G710`/`G720` and forced the slow G99-stable preset on Valhall Gen 3+ GPUs.
   - `Mali-Gxx` tokens now require a non-digit after the token (`str_contains_model_token_ci()`); Midgard `Mali-T7`/`Mali-T8` stay prefix matches. The Java mirror `DeviceProfile.isNativeLegacyMaliName()` uses the same rule.
+- **HUD "1% Low" Was the Worst Frame and Hitches Were Capped at `500 ms` ([d3d9_bridge.cpp](runtime/graphics/d3d9_bridge.cpp)):**
+  - Root cause: the percentile ran over a `64`-frame ring (`p99` index `63` = the single worst frame) and every frame time was clamped to `500 ms`, so `MAX`/`1%L` hid the `0.5–2 s` stalls testers reported.
+  - The frame-time ring now holds `256` samples (`p99` = 3rd-worst frame, a real 1% low; the overlay graph still reads the last `<= 64`), and the clamp is `2000 ms`.
 
 ### Added & Changed
 - **Delta Hybrid Pre-Compile After Seed Bumps ([AppSettings.java](android/app/src/main/java/com/shiinobu/ff13/AppSettings.java), [ShaderPrecompileActivity.java](android/app/src/main/java/com/shiinobu/ff13/ShaderPrecompileActivity.java), [LauncherActivity.java](android/app/src/main/java/com/shiinobu/ff13/LauncherActivity.java), [dxvk_precompile.cpp](android/jni/dxvk_patches/dxvk_precompile.cpp)):**
