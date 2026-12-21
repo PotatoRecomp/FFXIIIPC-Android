@@ -502,7 +502,14 @@ int ff13_dxvk_precompile_white_data(
   setenv("FF13_PRECOMPILE_MODE", "1", 1);
   // Start fresh :precompile with an empty VkPipelineCache so Turnip/Adreno/Mali drivers
   // never concatenate duplicate entries onto an older blob (preventing 112 MB -> 224 MB bloat).
-  setenv("FF13_PRECOMPILE_RESET_CACHE", "1", 1);
+  // Exception: FF13_PRECOMPILE_DELTA=1 (set by ShaderPrecompileActivity only when the existing
+  // Hybrid cache was built for identical shaders) keeps the warm blob so a seed bump only
+  // compiles the new pipelines; the old ones are driver cache hits.
+  const char *deltaEnv = std::getenv("FF13_PRECOMPILE_DELTA");
+  const bool deltaPrecompile = (deltaEnv && deltaEnv[0] == '1');
+  setenv("FF13_PRECOMPILE_RESET_CACHE", deltaPrecompile ? "0" : "1", 1);
+  __android_log_print(ANDROID_LOG_INFO, "FF13Shader", "Pre-compile mode: %s",
+    deltaPrecompile ? "delta (keep warm VkPipelineCache)" : "clean (reset VkPipelineCache)");
   // Decide up front whether to enable DxvkStateCache (Hybrid Seed pre-warm for non-GPL drivers)
   // or disable it (pure standalone GPL library compilation for Vulkan 1.3 GPL drivers).
   const int probeMode = ff13_dxvk_probe_gpl_support(nullptr, 0);

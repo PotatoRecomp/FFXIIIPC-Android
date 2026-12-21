@@ -1453,6 +1453,32 @@ public final class AppSettings {
         return hyb.isFile() && matchesHybridMarker(ctx, readFirstLine(hyb));
     }
 
+    /** "Full-vN" generation of a marker line "Full-vN[sig] ...", or null when the line is not a marker. */
+    static String markerBase(String line) {
+        if (line == null || !line.startsWith("Full-v")) return null;
+        int open = line.indexOf('[');
+        if (open <= "Full-v".length()) return null;
+        for (int i = "Full-v".length(); i < open; i++) {
+            if (!Character.isDigit(line.charAt(i))) return null;
+        }
+        return line.substring(0, open);
+    }
+
+    /**
+     * True when the existing Hybrid VkPipelineCache was built (by any marker generation) for shaders
+     * identical to the current config, so a mandatory re-compile after a seed bump only has to add the
+     * new pipelines: the old entries are driver cache hits instead of a reset and full ~7 min compile.
+     */
+    public boolean canDeltaPrecompile(Context ctx) {
+        File cacheBin = vkPipelineCacheFile(ctx);
+        if (!cacheBin.isFile() || cacheBin.length() < 64L) return false;
+        File hyb = gplHybridMarkerFile(ctx);
+        if (!hyb.isFile()) return false;
+        String line = readFirstLine(hyb);
+        String base = markerBase(line);
+        return base != null && markerMatches(ctx, line, base);
+    }
+
     /** Full 1x shader pre-compile is mandatory once per active GPU driver + shader config (no quick/skip bypass). */
     public boolean needsFirstTimePrecompile(Context ctx) {
         File cacheBin = vkPipelineCacheFile(ctx);

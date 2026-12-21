@@ -917,6 +917,7 @@ public class LauncherActivity extends Activity {
                     pi.putExtra(ShaderPrecompileActivity.EXTRA_SAVE_DIR, saveDir);
                     pi.putExtra(ShaderPrecompileActivity.EXTRA_LAUNCH_AFTER, true);
                     pi.putExtra(ShaderPrecompileActivity.EXTRA_MODE, 0);
+                    pi.putExtra(ShaderPrecompileActivity.EXTRA_ALLOW_DELTA, true);
                     startActivity(pi);
                     finish();
                     return;
@@ -948,6 +949,8 @@ public class LauncherActivity extends Activity {
         intent.putExtra(ShaderPrecompileActivity.EXTRA_SAVE_DIR, saveDir);
         intent.putExtra(ShaderPrecompileActivity.EXTRA_LAUNCH_AFTER, launchAfter);
         intent.putExtra(ShaderPrecompileActivity.EXTRA_MODE, 0);
+        // launchAfter == true only for the mandatory pre-compile before Play.
+        intent.putExtra(ShaderPrecompileActivity.EXTRA_ALLOW_DELTA, launchAfter);
         startActivity(intent);
         if (launchAfter) finish();
     }

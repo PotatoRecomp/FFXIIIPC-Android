@@ -42,6 +42,8 @@ public class ShaderPrecompileActivity extends Activity {
     public static final String EXTRA_SAVE_DIR     = "save_dir";
     public static final String EXTRA_LAUNCH_AFTER = "launch_after";
     public static final String EXTRA_MODE         = "precompile_mode"; // 0=Full, 1=Quick (Ch.1)
+    /** Automatic mandatory runs may reuse a compatible warm cache; the manual Settings button always starts clean. */
+    public static final String EXTRA_ALLOW_DELTA  = "precompile_allow_delta";
 
     public interface ProgressCallback {
         void onProgress(int stage, int current, int total, int vs, int ps, int failed, String text);
@@ -144,6 +146,7 @@ public class ShaderPrecompileActivity extends Activity {
         settings.applyEnvToProcess(this);
         configurePrecompileMemoryGuard();
         GpuDrivers.applyToGame(this, settings);
+        configureDeltaPrecompile();
 
         gameDir = getIntent().getStringExtra(EXTRA_GAME_DIR);
         if (gameDir == null || gameDir.isEmpty()) gameDir = settings.gameDir();
@@ -187,6 +190,20 @@ public class ShaderPrecompileActivity extends Activity {
         if (lowRam) {
             FF13Log.logEvent(this, settings, "PRECOMPILE",
                 "Low-RAM guard active (totalMem=" + totalMb + " MB): capping compiler threads to 2");
+        }
+    }
+
+    private void configureDeltaPrecompile() {
+        boolean delta = getIntent().getBooleanExtra(EXTRA_ALLOW_DELTA, false)
+            && settings.canDeltaPrecompile(this);
+        try {
+            Os.setenv("FF13_PRECOMPILE_DELTA", delta ? "1" : "0", true);
+        } catch (Throwable ignored) {}
+        if (delta) {
+            File hyb = settings.gplHybridMarkerFile(this);
+            FF13Log.logEvent(this, settings, "PRECOMPILE",
+                "Delta pre-compile: keeping warm VkPipelineCache built for identical shaders ("
+                + hyb.getName() + "); only new seed pipelines need a real compile");
         }
     }
 
