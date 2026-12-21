@@ -5,13 +5,17 @@ import android.app.ActivityManager;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.ClipDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
 import android.system.Os;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -66,6 +70,7 @@ public class ShaderPrecompileActivity extends Activity {
     private TextView badgeView;
     private TextView titleView;
     private TextView statusView;
+    private TextView pctView;
     private TextView countsView;
     private TextView elapsedView;
     private ProgressBar progressBar;
@@ -75,18 +80,54 @@ public class ShaderPrecompileActivity extends Activity {
     private volatile boolean cancelledByUser = false;
     private volatile boolean finished = false;
     private long startMs = 0L;
+    private long compileStartMs = 0L;
+    private volatile int lastStage = 0;
+    private volatile int lastCur = 0;
+    private volatile int lastTotal = 0;
 
     private final Runnable elapsedTicker = new Runnable() {
         @Override
         public void run() {
             if (finished) return;
-            long sec = Math.max(0L, (System.currentTimeMillis() - startMs) / 1000L);
-            if (elapsedView != null) {
-                elapsedView.setText(String.format(Locale.ROOT, "Elapsed: %d:%02d", sec / 60L, sec % 60L));
-            }
+            updateTimeLabel();
             ui.postDelayed(this, 500L);
         }
     };
+
+    private void updateTimeLabel() {
+        if (elapsedView == null) return;
+        long sec = Math.max(0L, (System.currentTimeMillis() - startMs) / 1000L);
+        String el = String.format(Locale.ROOT, "%d:%02d", sec / 60L, sec % 60L);
+        if (lastStage == 2 && compileStartMs > 0L && lastTotal > 0 && lastCur > 0 && lastCur < lastTotal) {
+            long cMs = System.currentTimeMillis() - compileStartMs;
+            if (cMs >= 3000L && lastCur >= Math.max(20, lastTotal / 100)) {
+                long remSec = Math.max(1L, ((long) (lastTotal - lastCur) * cMs) / ((long) lastCur * 1000L));
+                String rem = String.format(Locale.ROOT, "~%d:%02d left", remSec / 60L, remSec % 60L);
+                elapsedView.setText(el + "  \u00B7  " + rem);
+                return;
+            }
+        }
+        elapsedView.setText("Elapsed " + el);
+    }
+
+    private static String formatCleanDriverBadge(String rawDriver, boolean isHybridPath) {
+        String s = (rawDriver != null) ? rawDriver.trim() : "Vulkan GPU";
+        String vkVer = "";
+        int vkIdx = s.indexOf("Vk ");
+        if (vkIdx >= 0) {
+            int end = s.indexOf(')', vkIdx);
+            vkVer = (end > vkIdx ? s.substring(vkIdx, end) : s.substring(vkIdx)).trim();
+            vkVer = vkVer.replace("Vk ", "Vulkan ");
+        }
+        int par = s.indexOf('(');
+        String gpu = (par > 0 ? s.substring(0, par) : s).trim();
+        gpu = gpu.replace("(TM)", "").replace("  ", " ").trim();
+        if (gpu.isEmpty()) gpu = "Vulkan GPU";
+        StringBuilder out = new StringBuilder("\u25CF  ").append(gpu);
+        if (!vkVer.isEmpty()) out.append("  \u00B7  ").append(vkVer);
+        out.append(isHybridPath ? "  \u00B7  Standard" : "  \u00B7  Fast-Link");
+        return out.toString();
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -157,53 +198,83 @@ public class ShaderPrecompileActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(BG);
         root.setGravity(Gravity.CENTER_VERTICAL);
-        root.setPadding(dp(22), dp(28), dp(22), dp(28));
+        root.setPadding(dp(20), dp(28), dp(20), dp(28));
 
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(20), dp(20), dp(20), dp(20));
-        card.setBackground(roundBox(CARD, 18, LINE));
+        card.setPadding(dp(22), dp(22), dp(22), dp(22));
+        card.setBackground(roundBox(CARD, 20, LINE));
         root.addView(card, matchWrap());
 
-        badgeView = text("PROBING VULKAN DRIVER...", 11.5f, ACCENT, true);
-        badgeView.setPadding(dp(10), dp(4), dp(10), dp(4));
-        badgeView.setBackground(roundBox(CARD_ALT, 10, LINE));
+        badgeView = text("\u25CF  Checking GPU driver...", 12f, ACCENT, true);
+        badgeView.setSingleLine(true);
+        badgeView.setEllipsize(TextUtils.TruncateAt.END);
+        badgeView.setPadding(dp(12), dp(6), dp(12), dp(6));
+        badgeView.setBackground(roundBox(CARD_ALT, 12, LINE));
         LinearLayout.LayoutParams bLp = wrap();
-        bLp.bottomMargin = dp(12);
+        bLp.bottomMargin = dp(16);
         card.addView(badgeView, bLp);
 
-        titleView = text("Pre-Compiling All Built-In Shaders (1\u00D7 Required)", 18f, TEXT, true);
+        titleView = text("Optimizing Shaders", 21f, TEXT, true);
         card.addView(titleView, matchWrap());
 
         TextView sub = text(
-            "Compiles all Square Enix SM3.0 shaders from your White_Data/ into GPU machine code once per driver " +
-            "for smooth stutter-free gameplay across all chapters.",
-            12.5f, SUB, false);
-        sub.setPadding(0, dp(6), 0, dp(16));
+            "One-time setup for this GPU driver to make gameplay smoother. Please keep the screen on.",
+            13.5f, 0xFFB8C2D4, false);
+        sub.setLineSpacing(0f, 1.25f);
+        sub.setPadding(0, dp(8), 0, dp(20));
         card.addView(sub, matchWrap());
+
+        LinearLayout headerRow = new LinearLayout(this);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.BOTTOM);
+        LinearLayout.LayoutParams hrLp = matchWrap();
+        hrLp.bottomMargin = dp(10);
+
+        statusView = text("Preparing...", 14.5f, TEXT, true);
+        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        headerRow.addView(statusView, stLp);
+
+        pctView = text("0%", 22f, ACCENT, true);
+        pctView.setPadding(dp(12), 0, 0, 0);
+        headerRow.addView(pctView, wrap());
+        card.addView(headerRow, hrLp);
 
         progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progressBar.setMax(1000);
         progressBar.setIndeterminate(true);
+        GradientDrawable pbTrack = roundBox(0xFF232B3D, 8, 0);
+        GradientDrawable pbFill = roundBox(ACCENT, 8, 0);
+        ClipDrawable pbClip = new ClipDrawable(pbFill, Gravity.START, ClipDrawable.HORIZONTAL);
+        LayerDrawable pbDrawable = new LayerDrawable(new Drawable[] { pbTrack, pbClip });
+        pbDrawable.setId(0, android.R.id.background);
+        pbDrawable.setId(1, android.R.id.progress);
+        progressBar.setProgressDrawable(pbDrawable);
         LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(10));
-        pbLp.bottomMargin = dp(12);
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(12));
+        pbLp.bottomMargin = dp(14);
         card.addView(progressBar, pbLp);
 
-        statusView = text("Initializing Vulkan driver...", 13.5f, TEXT, false);
-        card.addView(statusView, matchWrap());
+        LinearLayout metaRow = new LinearLayout(this);
+        metaRow.setOrientation(LinearLayout.HORIZONTAL);
+        metaRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams mrLp = matchWrap();
+        mrLp.bottomMargin = dp(22);
 
-        countsView = text("VS: 0  \u00B7  PS: 0", 12.5f, SUB, false);
-        countsView.setPadding(0, dp(4), 0, dp(2));
-        card.addView(countsView, matchWrap());
+        countsView = text("Starting...", 13.5f, 0xFFD2DAE8, false);
+        LinearLayout.LayoutParams cntLp = new LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        metaRow.addView(countsView, cntLp);
 
-        elapsedView = text("Elapsed: 0:00", 12f, SUB, false);
-        elapsedView.setPadding(0, 0, 0, dp(18));
-        card.addView(elapsedView, matchWrap());
+        elapsedView = text("Elapsed 0:00", 13f, SUB, false);
+        elapsedView.setPadding(dp(10), 0, 0, 0);
+        metaRow.addView(elapsedView, wrap());
+        card.addView(metaRow, mrLp);
 
-        actionBtn = text("Cancel (Return to Launcher)", 14f, TEXT, true);
+        actionBtn = text("Cancel", 14.5f, TEXT, true);
         actionBtn.setGravity(Gravity.CENTER);
-        actionBtn.setPadding(dp(16), dp(12), dp(16), dp(12));
+        actionBtn.setPadding(dp(16), dp(13), dp(16), dp(13));
         actionBtn.setBackground(roundBox(CARD_ALT, 14, LINE));
         actionBtn.setOnClickListener(v -> triggerCancel());
         card.addView(actionBtn, matchWrap());
@@ -255,18 +326,11 @@ public class ShaderPrecompileActivity extends Activity {
                 return;
             }
 
-            if (isHybridPath) {
-                ui.post(() -> {
-                    badgeView.setText("\u25CF  HYBRID CACHE PRE-WARM \u00B7 " + fDriver);
-                    badgeView.setTextColor(WARN);
-                    titleView.setText("Pre-Warming Hybrid GPU Cache (Non-GPL Driver)");
-                });
-            } else {
-                ui.post(() -> {
-                    badgeView.setText("\u25CF  GPL FAST-LINK ACTIVE \u00B7 " + fDriver);
-                    badgeView.setTextColor(OK);
-                });
-            }
+            final String badgeText = formatCleanDriverBadge(fDriver, isHybridPath);
+            ui.post(() -> {
+                badgeView.setText(badgeText);
+                badgeView.setTextColor(isHybridPath ? ACCENT : OK);
+            });
 
             final int[] lastVs = new int[] { 0 };
             final int[] lastPs = new int[] { 0 };
@@ -277,54 +341,70 @@ public class ShaderPrecompileActivity extends Activity {
                     lastVs[0] = vs;
                     lastPs[0] = ps;
                     lastFail[0] = failed;
+                    if (stage == 2 && compileStartMs == 0L && total > 0) {
+                        compileStartMs = System.currentTimeMillis();
+                    }
+                    lastStage = stage;
+                    lastCur = cur;
+                    lastTotal = total;
                     ui.post(() -> {
                         if (finished) return;
+                        int pct = 0;
                         if (stage == 1 && total > 0) {
                             progressBar.setIndeterminate(false);
-                            int p = Math.min(200, (int) ((cur * 200L) / total));
+                            int p = Math.min(150, (int) ((cur * 150L) / total));
                             progressBar.setProgress(p);
+                            pct = p / 10;
+                            statusView.setText("Step 1/2  \u00B7  Scanning game files");
+                            countsView.setText(String.format(Locale.US, "%,d / %,d files", cur, total));
                         } else if (stage == 2 && total > 0) {
                             progressBar.setIndeterminate(false);
-                            int p = 200 + Math.min(780, (int) ((cur * 780L) / total));
+                            int p = 150 + Math.min(840, (int) ((cur * 840L) / total));
                             progressBar.setProgress(p);
-                        } else if (stage >= 3) {
+                            pct = Math.min(99, p / 10);
+                            statusView.setText("Step 2/2  \u00B7  Compiling shaders");
+                            countsView.setText(String.format(Locale.US, "%,d / %,d shaders", cur, total));
+                        } else if (stage == 3) {
+                            progressBar.setIndeterminate(false);
+                            progressBar.setProgress(990);
+                            pct = 99;
+                            statusView.setText("Saving shader cache...");
+                            countsView.setText(String.format(Locale.US, "%,d shaders compiled", Math.max(cur, vs + ps)));
+                        } else if (stage >= 4) {
                             progressBar.setIndeterminate(false);
                             progressBar.setProgress(1000);
-                        }
-                        statusView.setText(txt);
-                        String pctStr = (stage == 2 && total > 0)
-                            ? String.format(Locale.ROOT, " (%d%%)", (int) ((cur * 100L) / total))
-                            : "";
-                        if (isHybridPath && stage >= 2) {
-                            countsView.setText(String.format(Locale.ROOT,
-                                "Pipelines: %d%s", vs, pctStr));
+                            pct = 100;
+                            pctView.setTextColor(OK);
+                            statusView.setText("Done!");
+                            countsView.setText("Launching game...");
                         } else {
-                            countsView.setText(String.format(Locale.ROOT,
-                                "VS: %d  \u00B7  PS: %d%s%s",
-                                vs, ps, pctStr, failed > 0 ? ("  \u00B7  Skip: " + failed) : ""));
+                            statusView.setText("Preparing...");
                         }
+                        pctView.setText(pct + "%");
+                        updateTimeLabel();
                     });
                 });
 
             long sec = Math.max(1L, (System.currentTimeMillis() - startMs) / 1000L);
-            String mPrefix = settings.precompileMarkerPrefix();
+            String gplPrefix = settings.precompileMarkerPrefix();
+            String hybPrefix = settings.hybridPrecompileMarkerPrefix();
             boolean readyToLaunch = false;
             if (rc == 0) {
                 String summary = String.format(Locale.ROOT, "%s \u00B7 %d shaders (%ds) \u00B7 %s",
-                    mPrefix, lastVs[0] + lastPs[0], sec, fDriver);
+                    gplPrefix, lastVs[0] + lastPs[0], sec, fDriver);
                 try { settings.gplHybridMarkerFile(this).delete(); } catch (Exception ignored) {}
                 writeMarker(settings.gplPrecompileMarkerFile(this), summary);
                 FF13Log.logEvent(this, settings, "PRECOMPILE", "Complete (GPL Full): " + summary);
                 readyToLaunch = true;
             } else if (rc == 2) {
                 String summary = String.format(Locale.ROOT, "%s \u00B7 Hybrid %d pipelines (%ds) \u00B7 %s",
-                    mPrefix, lastVs[0], sec, fDriver);
+                    hybPrefix, lastVs[0], sec, fDriver);
                 try { settings.gplPrecompileMarkerFile(this).delete(); } catch (Exception ignored) {}
                 writeMarker(settings.gplHybridMarkerFile(this), summary);
                 FF13Log.logEvent(this, settings, "PRECOMPILE", "Complete (Hybrid Full): " + summary);
                 readyToLaunch = true;
             } else if (rc == 3) {
-                String summary = mPrefix + " \u00B7 Hybrid (GPL auto-disabled) \u00B7 " + fDriver;
+                String summary = hybPrefix + " \u00B7 Hybrid (GPL auto-disabled) \u00B7 " + fDriver;
                 try { settings.gplPrecompileMarkerFile(this).delete(); } catch (Exception ignored) {}
                 writeMarker(settings.gplHybridMarkerFile(this), summary);
                 FF13Log.logEvent(this, settings, "PRECOMPILE", summary);

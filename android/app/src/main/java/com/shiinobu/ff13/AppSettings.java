@@ -1295,8 +1295,19 @@ public final class AppSettings {
         return fallback;
     }
 
+    /** GPL pre-compile marker (compiles 100% of White_Data directly; independent of Hybrid seed bumps). */
     public String precompileMarkerPrefix() {
         return "Full-v6[" + shaderConfigSignature() + "]";
+    }
+
+    /** Hybrid pre-compile marker (bumped to Full-v7 for the 16,328-pipeline Ch.1-12 seed & Mali-Modern fix). */
+    public String hybridPrecompileMarkerPrefix() {
+        return "Full-v7[" + shaderConfigSignature() + "]";
+    }
+
+    private boolean matchesGplMarker(String line) {
+        if (line == null) return false;
+        return line.startsWith(precompileMarkerPrefix()) || line.startsWith(hybridPrecompileMarkerPrefix());
     }
 
     /** True when Hybrid (non-GPL) 1x pre-compile has already warmed vk_pipeline_cache_<driver>.bin. */
@@ -1304,23 +1315,21 @@ public final class AppSettings {
         File cacheBin = vkPipelineCacheFile(ctx);
         if (!cacheBin.isFile() || cacheBin.length() < 64L) return false;
         File hyb = gplHybridMarkerFile(ctx);
-        return hyb.isFile() && readFirstLine(hyb).startsWith(precompileMarkerPrefix());
+        return hyb.isFile() && readFirstLine(hyb).startsWith(hybridPrecompileMarkerPrefix());
     }
 
     /** Full 1x shader pre-compile is mandatory once per active GPU driver + shader config (no quick/skip bypass). */
     public boolean needsFirstTimePrecompile(Context ctx) {
         File cacheBin = vkPipelineCacheFile(ctx);
         if (!cacheBin.isFile() || cacheBin.length() < 64L) return true;
-        String expected = precompileMarkerPrefix();
         File done = gplPrecompileMarkerFile(ctx);
-        if (done.isFile() && readFirstLine(done).startsWith(expected)) return false;
+        if (done.isFile() && matchesGplMarker(readFirstLine(done))) return false;
         File hyb = gplHybridMarkerFile(ctx);
-        if (hyb.isFile() && readFirstLine(hyb).startsWith(expected)) return false;
+        if (hyb.isFile() && readFirstLine(hyb).startsWith(hybridPrecompileMarkerPrefix())) return false;
         return true;
     }
 
     public String gplPrecompileStatusLabel(Context ctx) {
-        String expected = precompileMarkerPrefix();
         boolean hasOverride = new File(configDir(), "dxvk_override.conf").isFile();
         String ovNote = hasOverride
             ? " \u00B7 Custom Config/dxvk_override.conf active"
@@ -1330,7 +1339,7 @@ public final class AppSettings {
         File done = gplPrecompileMarkerFile(ctx);
         if (hasCache && done.isFile()) {
             String line = readFirstLine(done);
-            if (line.startsWith(expected)) {
+            if (matchesGplMarker(line)) {
                 return "Ready \u00B7 " + line + ovNote;
             }
             if (line.startsWith("Full")) {
@@ -1340,7 +1349,7 @@ public final class AppSettings {
         File hyb = gplHybridMarkerFile(ctx);
         if (hasCache && hyb.isFile()) {
             String line = readFirstLine(hyb);
-            if (line.startsWith(expected)) {
+            if (line.startsWith(hybridPrecompileMarkerPrefix())) {
                 return "Hybrid Ready \u00B7 " + line + ovNote;
             }
             if (line.startsWith("Full")) {
