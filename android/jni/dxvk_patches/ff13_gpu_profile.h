@@ -3,7 +3,8 @@
  * Strictly separates System Stock Vulkan drivers from Custom AdrenoTools drivers and maps
  * each major custom driver family individually (verified directly against real release packages):
  *   - Stock paths (DRIVER_ORIGIN_STOCK):
- *       Stock-Adreno-6xx, Stock-Adreno-7xx, Stock-Mali-Legacy, Stock-Mali-Modern, Stock-Generic
+ *       Stock-Adreno-6xx, Stock-Adreno-7xx, Stock-Mali-Legacy, Stock-Mali-Modern,
+ *       Stock-PowerVR, Stock-Generic
  *   - Custom paths (DRIVER_ORIGIN_CUSTOM):
  *       Custom-Qualcomm-AdPkg     (K11MCH1 Qualcomm proprietary v800..v840, QGLC notllvm-glnext)
  *       Custom-Turnip-Kimchi      (K11MCH1 Mesa Turnip regular / a8xx, vulkan.ad07xx.so)
@@ -59,6 +60,7 @@ enum GpuProfileId : int {
   GPU_PROFILE_STOCK_ADRENO_7XX            = 2,
   GPU_PROFILE_STOCK_MALI_LEGACY           = 3, /* Bifrost / Valhall Gen 1-2: G52, G57, G68, G76, G77 */
   GPU_PROFILE_STOCK_MALI_MODERN           = 4, /* Valhall Gen 3-4 / 5th-Gen: G610, G615, G710, G715, G720, Immortalis */
+  GPU_PROFILE_STOCK_POWERVR               = 5, /* Imagination PowerVR B-Series / Rogue (e.g. BXM-8-256 / Dimensity 7025) */
   /* Custom AdrenoTools Vulkan driver profiles */
   GPU_PROFILE_CUSTOM_QUALCOMM_ADPKG       = 10,
   GPU_PROFILE_CUSTOM_TURNIP_KIMCHI        = 11,
@@ -118,6 +120,7 @@ struct GpuProfileConfig {
   bool             csThreadBigCorePin;    /* Keep DxvkCsThread on big cores (SoCs with >= 3 big cores only) */
   bool             warmWorkersLoadingOnly;/* Gameplay state-cache workers run only right after shader creation */
   uint32_t         precompileMaxWorkers;  /* :precompile state-cache worker cap; 0 = generic policy (6, low-RAM 2) */
+  bool             skipMandatoryPrecompile;/* Skip 16K upfront :precompile when driver OOMs/stalls (compile on-demand async) */
 };
 
 /* Vertex/index buffer policy applied by runtime/graphics/d3d9_bridge.cpp. */
@@ -569,13 +572,27 @@ inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
     return out;
   }
 
+  if (in.vendorId == kVendorImgTec) {
+    /* Imagination PowerVR (e.g. BXM-8-256 on Dimensity 7025 / Poco M7 Pro 5G):
+     * Measured on field logs: vkCreateGraphicsPipelines averages ~264 ms/pipe and retains
+     * ~200 KB of driver compiler heap per pipeline, so 16K Hybrid :precompile takes ~59 min,
+     * hits 2.7-3.0 GB PSS (LMK SIGKILL / EXCESSIVE_CPU), and stalls inside the driver.
+     * Bypass upfront 16K :precompile, compile only live gameplay shaders on-demand with
+     * Mode 2 (Full 3D Async) capped to 2 LITTLE-core workers, and persist them into
+     * vk_pipeline_cache_<driver>.bin incrementally via async/onPause/exit flush hooks. */
+    out.id                      = GPU_PROFILE_STOCK_POWERVR;
+    out.name                    = "Stock-PowerVR";
+    out.allowGpl                = false;
+    out.preferZeroStutterAsync  = true;
+    out.gameplayWarmWorkers     = 0u;
+    out.precompileMaxWorkers    = 2u;
+    out.skipMandatoryPrecompile = true;
+    return out;
+  }
+
   out.id       = GPU_PROFILE_STOCK_GENERIC;
   out.name     = "Stock-Generic";
   out.allowGpl = true; /* Dynamically gated on fastLinking=1 (e.g. Xclipse/RDNA) */
-  /* PowerVR BXM-8-256 (Dimensity 7025) :precompile reached PSS ~3 GB with 6 workers, LMK killed the
-   * launcher and 197 pipelines failed with VK_ERROR_UNKNOWN. */
-  if (in.vendorId == kVendorImgTec)
-    out.precompileMaxWorkers = 2u;
   return out;
 }
 

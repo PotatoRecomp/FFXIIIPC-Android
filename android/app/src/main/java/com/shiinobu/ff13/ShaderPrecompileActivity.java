@@ -426,6 +426,12 @@ public class ShaderPrecompileActivity extends Activity {
                 writeMarker(settings.gplHybridMarkerFile(this), summary);
                 FF13Log.logEvent(this, settings, "PRECOMPILE", "Complete with watchdog stop: " + summary);
                 readyToLaunch = true;
+            } else if (rc == 5) {
+                String summary = hybPrefix + " \u00B7 On-Demand Async (PowerVR) \u00B7 " + fDriver;
+                try { settings.gplPrecompileMarkerFile(this).delete(); } catch (Exception ignored) {}
+                writeMarker(settings.gplHybridMarkerFile(this), summary);
+                FF13Log.logEvent(this, settings, "PRECOMPILE", "Complete (PowerVR On-Demand Async): " + summary);
+                readyToLaunch = true;
             } else if (rc == 3) {
                 String summary = hybPrefix + " \u00B7 Hybrid (GPL auto-disabled) \u00B7 " + fDriver;
                 try { settings.gplPrecompileMarkerFile(this).delete(); } catch (Exception ignored) {}

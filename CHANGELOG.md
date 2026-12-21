@@ -6,7 +6,31 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 
 ---
 
-## [Unreleased] — Beta 21 (Fix `sleep0_adaptive()` Thermal Stall on Poco X6 Pro / Dimensity 8300-Ultra, Thermal Temp/OS Logging, Verified Dimensity Defaults)
+## [Beta 22] — 2026-12-21 (Stock-PowerVR On-Demand Async, Null-Surface `SIGSEGV` Fix, Shadow ON/OFF & LSFG HUD Arrow)
+
+### Added & Changed
+- **Dedicated `Stock-PowerVR` (`kVendorImgTec 0x1010`) Profile & On-Demand Async Pipeline Path ([ff13_gpu_profile.h](android/jni/dxvk_patches/ff13_gpu_profile.h), [dxvk_precompile.cpp](android/jni/dxvk_patches/dxvk_precompile.cpp), [dxvk_graphics_async.cpp](android/jni/dxvk_patches/dxvk_graphics_async.cpp), [dxvk_adapter_ahb.cpp](android/jni/dxvk_patches/dxvk_adapter_ahb.cpp), [dxvk_pipecache_custom.cpp](android/jni/dxvk_patches/dxvk_pipecache_custom.cpp), [ShaderPrecompileActivity.java](android/app/src/main/java/com/shiinobu/ff13/ShaderPrecompileActivity.java), [DeviceProfile.java](android/app/src/main/java/com/shiinobu/ff13/DeviceProfile.java)):**
+  - Root cause from `mibane404` Beta 18 logs (`Xiaomi 2409FPCC4G`, Dimensity 7025 / PowerVR BXM-8-256): `vkCreateGraphicsPipelines` averages `~264 ms/pipe` and retains ~200 KB of driver compiler heap per pipeline, causing 16K upfront `:precompile` to take `3531 s` (~59 min), hit `2.67–3.05 GB PSS` (`SIGKILL`/`EXCESSIVE_CPU`), and stall in-driver (`2,390` skipped).
+  - Added isolated `GPU_PROFILE_STOCK_POWERVR` (`skipMandatoryPrecompile=1`, `preferZeroStutterAsync=1` Mode 2 3D async capped to `2` LITTLE-core workers, `gameplayWarmWorkers=0`, `allowGpl=0`) and `DeviceProfile.PROFILE_POWERVR` (`960x540`, `FSR_RCAS`, `Performance` preset with Shadows OFF, `compilerThreads=2`). Upfront 16K `:precompile` exits immediately with `rc=5` (without resetting any existing gameplay `VkPipelineCache`) while gameplay pipelines compile asynchronously and persist incrementally to `vk_pipeline_cache_<driver>.bin`.
+  - Mirrored `VkPipelineCache` load/save sizes to `dxvk::Logger::info` (`app_process64_d3d9.log`) for field diagnostics.
+
+### Fixed
+- **Null `ANativeWindow*` `SIGSEGV (host 0x98)` in `CreateAndroidSurfaceKHR` ([wsi_presenter_sdl2_custom.cpp](android/jni/dxvk_patches/wsi_presenter_sdl2_custom.cpp), [vulkan_presenter_lsfg.cpp](android/jni/dxvk_patches/vulkan_presenter_lsfg.cpp)):**
+  - Root cause from `mibane404` `last_crash_tombstone.pb` (and `azuhase` startup log): when Android temporarily lacked an `ANativeWindow*` (during `:precompile` -> `:game` handoff or backgrounding), `wsi::createSurface()` fell through to `SDL_Vulkan_CreateSurface()` with `native_window = NULL`, crashing at `libvulkan.so!CreateAndroidSurfaceKHR+0x90` (`SEGV_MAPERR` `0x98`).
+  - Removed the unsafe Android fallthrough, added a brief 600 ms wait for `SurfaceView.surfaceCreated` startup races, and handled `VK_ERROR_SURFACE_LOST_KHR` cleanly in `Presenter` (`m_info.imageCount = 0` when surface-less) so `D3D9SwapChainEx::Present()` skips presenting without crashing.
+- **Character Shadow Flicker Removed by Replacing Half-Rate Shadows with ON/OFF ([AppSettings.java](android/app/src/main/java/com/shiinobu/ff13/AppSettings.java), [SettingsPanel.java](android/app/src/main/java/com/shiinobu/ff13/SettingsPanel.java), [crt_overrides.c](runtime/loader/crt_overrides.c), [rt.h](runtime/loader/rt.h), [xrc_bvh_simd_overrides.c](runtime/loader/xrc_bvh_simd_overrides.c)):**
+  - Removed Half-Rate Shadows (`shadows=2`), which caused alternating-frame black character shadow strobing across Adreno, Mali/PanVK, and PowerVR in `#tester-report` (`yunarukami7371`, `kitakatarashimaiy`, `tako_14`, `mibane404`).
+  - Simplified Shadows to a clean binary ON/OFF toggle (`Balanced` -> Shadows ON, `Performance` -> Shadows OFF for lighter GPU load, legacy saved `gfx_shadows_mode=2` / `FF13_GFX_SHADOWS=2` auto-migrated to `1=ON`) without altering any stable GPU/driver runtime paths.
+- **Garbled `→` (`'n`) Glyph in LSFG Performance Overlay ([TouchOverlayView.java](android/app/src/main/java/com/shiinobu/ff13/TouchOverlayView.java), [SettingsPanel.java](android/app/src/main/java/com/shiinobu/ff13/SettingsPanel.java)):**
+  - Root cause: `TouchOverlayView` concatenated raw Unicode `U+2192` (`→`) into `fpsTextPaint` which enables OpenType tabular numerals (`setFontFeatureSettings("tnum")`). On Android OEM/custom system fonts with broken `tnum` GSUB or symbol fallback tables, `U+2192` rendered as a garbled `'n` glyph (`FPS 24'n 45`).
+  - Replaced the Unicode `→` string in `drawPerformanceOverlay()` with a Canvas-drawn vector right-arrow (`hudArrowPaint`) positioned cleanly between the pure-ASCII native and LSFG FPS digits, and replaced the only other `\u2192` in the Android Java UI (`SettingsPanel.showRemapDialog()`) with ASCII `->`.
+
+### Verified (Build & Isolated Checks)
+- **Isolated tests:** MSVC `/std:c++20 /W4 /WX` unit test on `ff13_gpu_profile.h` (`27/27 PASSED`); host Windows x64 compile check on `crt_overrides.c.obj` and `xrc_bvh_simd_overrides.c.obj` (`exit code 0`); DEX/SO inspection confirmed `Stock-PowerVR`, `skipMandatoryPrecompile`, `Android ANativeWindow is null`, `On-Demand Async (PowerVR)`, `0` `Half-Rate`, and `0` `U+2192` occurrences.
+- **Build:** Android ARM64 Beta 22 `-O2 + PGO + ThinLTO` (`tools/build/build_android.ps1 -LiftedOpt -O2 -ThinLto -PgoProfile build/android/ff13_android.profdata -LiftedJobs 3 -Beta -BetaNumber 22`, `exit code 0`, `1m 8s`, `ff13-beta22-android-arm64.apk`, `138.84 MB`, `versionCode 22`, v3-signed).
+- **Not verified on a device yet:** no device attached.
+
+## [Beta 21] — 2026-12-21 (Fix `sleep0_adaptive()` Thermal Stall on Poco X6 Pro / Dimensity 8300-Ultra, Thermal Temp/OS Logging, Verified Dimensity Defaults)
 
 > **Scope note:** Fixes the `wfso = 27.1–39.5 ms` (`15.0–17.6 FPS`, `pres = 0.22 ms`) drop caught by `[thermal]` + `[perf-wait]` in `Henn`'s Poco X6 Pro (`Xiaomi 2311DRK48G` / `duchamp`, Dimensity 8300-Ultra `mt6897`, `Mali-G615 MC6`, HyperOS Android 16, `ff13-log-20261221-222952.zip`) while locking `naaaa_7`'s verified Beta 20 Dimensity 7300 settings (`40.4–40.5 FPS` avg @576p, `37.9 FPS` @1080p, `ff13-log-20261221-224158.zip`) as the clean default for `PROFILE_MALI_DIMENSITY_MODERN`.
 

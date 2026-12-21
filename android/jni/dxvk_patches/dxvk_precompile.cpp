@@ -491,7 +491,8 @@ int ff13_dxvk_probe_gpl_support(char *driver_name_out, size_t driver_name_cap) {
 
 /* Returns 0 = GPL complete, 1 = cancelled (partial cache saved), 2 = Hybrid complete,
  * 3 = GPL aborted -> Hybrid, 4 = Hybrid finished by the no-progress watchdog (cache saved,
- * the driver never returned for the remaining pipelines), < 0 = error. */
+ * the driver never returned for the remaining pipelines), 5 = skipped by GPU profile policy
+ * (e.g. Stock-PowerVR on-demand async mode), < 0 = error. */
 extern "C" __attribute__((visibility("default")))
 int ff13_dxvk_precompile_white_data(
     const char              *white_data_dir,
@@ -535,6 +536,41 @@ int ff13_dxvk_precompile_white_data(
     dxvk::Rc<dxvk::DxvkInstance> inst = new dxvk::DxvkInstance();
     dxvk::Rc<dxvk::DxvkAdapter> adapter = inst->enumAdapters(0);
     if (adapter == nullptr) return -2;
+
+    // Evaluate GPU profile BEFORE creating DxvkDevice or resetting VkPipelineCache so GPUs
+    // that bypass 16K upfront pre-compile (e.g. Stock-PowerVR) exit immediately without
+    // wiping an existing warm gameplay vk_pipeline_cache_<driver>.bin on disk.
+    {
+      const auto& props    = adapter->deviceProperties();
+      const auto& drvProps = adapter->devicePropertiesExt().khrDeviceDriverProperties;
+      const char* envCustomDrv = std::getenv("FF13_GPU_DRIVER");
+      ff13::GpuProfileInput profIn{};
+      profIn.vendorId          = props.vendorID;
+      profIn.driverId          = static_cast<uint32_t>(drvProps.driverID);
+      profIn.apiVersion        = props.apiVersion;
+      profIn.shaderClipDist    = (adapter->features().core.features.shaderClipDistance == VK_TRUE);
+      profIn.isCustomDriver    = (envCustomDrv != nullptr && envCustomDrv[0] != '\0');
+      profIn.deviceName        = props.deviceName;
+      profIn.driverName        = drvProps.driverName;
+      profIn.driverInfo        = drvProps.driverInfo;
+      profIn.customKindHint    = std::getenv("FF13_GPU_DRIVER_KIND");
+      profIn.customMetaName    = std::getenv("FF13_GPU_DRIVER_META_NAME");
+      profIn.customMetaAuthor  = std::getenv("FF13_GPU_DRIVER_META_AUTHOR");
+      profIn.customMetaVersion = std::getenv("FF13_GPU_DRIVER_META_VER");
+      profIn.customLibName     = std::getenv("FF13_GPU_DRIVER_LIB_NAME");
+      const ff13::GpuProfileConfig gpuProf = ff13::classify_gpu_profile(profIn);
+      const char *forcePreEnv = std::getenv("FF13_PRECOMPILE_FORCE");
+      const bool forcePrecompile = (forcePreEnv && forcePreEnv[0] == '1');
+      if (gpuProf.skipMandatoryPrecompile && !forcePrecompile) {
+#ifdef __ANDROID__
+        __android_log_print(ANDROID_LOG_INFO, "FF13Precompile",
+          "Profile %s requests skipMandatoryPrecompile=1; using on-demand async + persistent VkPipelineCache",
+          gpuProf.name ? gpuProf.name : "?");
+#endif
+        emitProg(4, 1, 1, 0, 0, 0, "On-demand async shader cache enabled.");
+        return 5;
+      }
+    }
 
     dxvk::Rc<dxvk::DxvkDevice> device = adapter->createDevice(
       inst, dxvk::D3D9DeviceEx::GetDeviceFeatures(adapter));

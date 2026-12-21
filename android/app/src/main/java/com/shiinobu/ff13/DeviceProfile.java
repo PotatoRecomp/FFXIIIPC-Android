@@ -35,6 +35,7 @@ public final class DeviceProfile {
     public static final int PROFILE_MALI_LOW_END          = 3; /* Mali-G52/G51/Unisoc T6xx/Helio G85/<5 GB */
     public static final int PROFILE_MALI_MID_G57          = 4; /* Mali-G57/G68/G76/G77 (Helio G99, etc.) */
     public static final int PROFILE_MALI_DIMENSITY_MODERN = 5; /* Mali-G610/G615/G710/G715/G720/Immortalis (Dimensity 7000/8000/9000) */
+    public static final int PROFILE_POWERVR               = 6; /* Imagination PowerVR B-Series / Rogue (e.g. BXM-8-256 / Dimensity 7025) */
 
     public final int     profileId;
     public final String  profileCode;
@@ -394,7 +395,19 @@ public final class DeviceProfile {
             );
         }
 
-        // Generic / Xclipse / PowerVR / Maleoon
+        boolean isPowerVr = rl.contains("powervr") || rl.contains("bxm") || rl.contains("rogue")
+            || vl.contains("imagination") || sl.contains("mt6855");
+        if (isPowerVr) {
+            return new DeviceProfile(
+                PROFILE_POWERVR, "powervr", "PowerVR (Imagination B-Series / Rogue)",
+                r, v, s, ramMb, bigCount, maxMhz, false, false, false,
+                960, 540, 512, AppSettings.FSR_RCAS, 2,
+                true, false, false, 2, 2,
+                "540p FSR RCAS \u00B7 Performance \u00B7 PowerVR On-Demand Async"
+            );
+        }
+
+        // Generic / Xclipse / Maleoon
         if (bigCount >= 3 && (ramMb == 0 || ramMb >= 7000)) {
             return new DeviceProfile(
                 PROFILE_GENERIC_MOBILE, "generic_high", "Mobile High-Tier (" + (r.isEmpty() ? "Vulkan" : r) + ")",

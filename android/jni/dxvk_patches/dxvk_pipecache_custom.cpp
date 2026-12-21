@@ -8,6 +8,8 @@
  * overwriting a warm larger cache with an empty 0-byte blob on shutdown.
  */
 #include "dxvk_pipecache.h"
+#include "../util/log/log.h"
+#include "../util/util_string.h"
 
 #include <atomic>
 #include <chrono>
@@ -169,6 +171,7 @@ void save_cache_locked(bool force) {
   __android_log_print(ANDROID_LOG_INFO, "FF13Shader",
     "Saved VkPipelineCache: %.1f KB -> %s", (double)sz / 1024.0, g_pc_path.c_str());
 #endif
+  dxvk::Logger::info(dxvk::str::format("VkPipelineCache: saved ", (sz / 1024u), " KB"));
 }
 
 /* Snapshot VkPipelineCache bytes under g_pc_mtx, then release g_pc_mtx BEFORE writing
@@ -215,6 +218,7 @@ void save_cache_async_worker() {
     __android_log_print(ANDROID_LOG_INFO, "FF13Shader",
       "Async saved VkPipelineCache: %.1f KB -> %s", (double)data.size() / 1024.0, pathCopy.c_str());
 #endif
+    dxvk::Logger::info(dxvk::str::format("VkPipelineCache: async saved ", (data.size() / 1024u), " KB"));
   }
   g_pc_async_busy.store(false, std::memory_order_release);
 }
@@ -347,6 +351,8 @@ namespace dxvk {
       "Loaded VkPipelineCache: %.1f KB from %s",
       (double)initial.size() / 1024.0, path.empty() ? "<memory>" : path.c_str());
 #endif
+    dxvk::Logger::info(dxvk::str::format("VkPipelineCache: loaded ", (initial.size() / 1024u), " KB (",
+      loadedValid ? "warm" : "cold", ")"));
 
     std::lock_guard<std::mutex> lk(g_pc_mtx);
     g_pc_vkd        = m_vkd;

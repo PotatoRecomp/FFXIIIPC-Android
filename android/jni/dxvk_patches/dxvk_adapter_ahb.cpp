@@ -448,7 +448,8 @@ namespace dxvk {
       " csBigPin=", gpuProf.csThreadBigCorePin ? 1 : 0,
       " warmWorkers=", gpuProf.gameplayWarmWorkers,
       gpuProf.warmWorkersLoadingOnly ? "(loading-only)" : "",
-      " preMaxWorkers=", gpuProf.precompileMaxWorkers, "]"));
+      " preMaxWorkers=", gpuProf.precompileMaxWorkers,
+      " skipPre=", gpuProf.skipMandatoryPrecompile ? 1 : 0, "]"));
     __android_log_print(ANDROID_LOG_INFO, "FF13Vk",
       "GPU Profile: %s (origin=%s kind=%d dev='%s' drv='%s' info='%s' drvId=%u clipDist=%d preferEtc2=%d maliStrict=%d maliModernFast=%d zeroStutterAsync=%d)",
       gpuProf.name,

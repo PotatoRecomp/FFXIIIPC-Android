@@ -32,11 +32,14 @@
 #include "dxvk_pipemanager.h"
 #include "dxvk_spec_const.h"
 #include "dxvk_state_cache.h"
+#include "ff13_gpu_profile.h"
 
 extern "C" int  ff13_dxvk_prefer_zero_stutter_async(void);
 extern "C" void ff13_dxvk_flush_pipeline_cache(void);
 
 namespace dxvk {
+
+extern ff13::GpuProfileConfig g_dxvkGpuProfile;
 
 namespace {
 
@@ -154,8 +157,11 @@ private:
     if (m_started)
       return;
     m_started = true;
-    m_workers.reserve(kWorkerCount);
-    for (size_t i = 0; i < kWorkerCount; ++i) {
+    size_t workers = kWorkerCount;
+    if (g_dxvkGpuProfile.precompileMaxWorkers > 0u && g_dxvkGpuProfile.precompileMaxWorkers < workers)
+      workers = g_dxvkGpuProfile.precompileMaxWorkers;
+    m_workers.reserve(workers);
+    for (size_t i = 0; i < workers; ++i) {
       m_workers.emplace_back([this]() { this->workerLoop(); });
     }
   }
