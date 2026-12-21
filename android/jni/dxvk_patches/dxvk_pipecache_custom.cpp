@@ -221,8 +221,8 @@ void save_cache_async_worker() {
       g_pc_async_busy.store(false, std::memory_order_release);
       return;
     }
-    const bool grewEnough  = (!g_pc_loaded_ok || g_pc_saved_size < 64u || sz > g_pc_saved_size + 16384u);
-    const bool dirtyEnough = (dirtySnap >= (forcedPause ? 1u : 8u) && sz >= 4096u);
+    const bool grewEnough  = (!g_pc_loaded_ok || g_pc_saved_size < 64u || sz > g_pc_saved_size + 131072u);
+    const bool dirtyEnough = (dirtySnap >= (forcedPause ? 1u : 64u) && sz >= 4096u);
     if (!grewEnough && !dirtyEnough) {
       g_pc_async_busy.store(false, std::memory_order_release);
       return;
@@ -279,7 +279,10 @@ namespace {
 void trigger_async_pipeline_cache_flush(bool ignoreCooldown) {
   const int64_t nowMs = pc_now_ms();
   const int64_t prevMs = g_pc_last_async_ms.load(std::memory_order_relaxed);
-  if (!ignoreCooldown && prevMs != 0 && (nowMs - prevMs) < 60000)
+  /* Mid-gameplay periodic saves run at most once every 3 minutes (180 s) so 145+ MB Mali
+   * VkPipelineCache blobs do not allocate transient heap copies and rewrite flash every minute
+   * for small compile trickle; onPause (ignoreCooldown=true) and device shutdown always flush. */
+  if (!ignoreCooldown && prevMs != 0 && (nowMs - prevMs) < 180000)
     return;
   if (g_pc_async_busy.exchange(true, std::memory_order_acq_rel))
     return;
