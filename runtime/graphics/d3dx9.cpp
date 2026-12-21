@@ -804,6 +804,9 @@ static void shim_D3DXLoadSurfaceFromMemory(CPU *c) {
     (void)dst_pal; (void)src_pal; (void)filter; (void)colorkey;
     D3DSURFACE_DESC dd{};
     dst->GetDesc(&dd);
+    if (dd.Pool == D3DPOOL_MANAGED) {
+        d3d9_note_managed_surface_lock(dst, 0u);
+    }
     uint32_t sw = src_rc ? (uint32_t)(src_rc->right - src_rc->left) : dd.Width;
     uint32_t sh = src_rc ? (uint32_t)(src_rc->bottom - src_rc->top) : dd.Height;
     uint32_t bpp = (dd.Format == D3DFMT_A8 || dd.Format == D3DFMT_L8) ? 1u

@@ -103,6 +103,7 @@ extern "C" int      ff13_dxvk_state_cache_loading_only(void);
 extern "C" void     ff13_dxvk_take_sync_pipeline_stats(uint32_t *count, uint64_t *total_us, uint32_t *max_us);
 extern "C" void     ff13_dxvk_get_mem_stats(uint64_t *vk_alloc_bytes, uint64_t *vk_used_bytes,
                                             uint32_t *gfx_pipelines, uint32_t *fb_cache_count);
+extern "C" void     ff13_dxvk_get_reclaimed_mem_stats(uint32_t *chunks_out, uint64_t *bytes_out);
 extern "C" void     ff13_dxvk_flush_pipeline_cache_async(void);
 extern "C" void     ff13_dxvk_force_flush_pipeline_cache(void);
 #endif
@@ -1469,8 +1470,11 @@ static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uin
 #endif
                     uint64_t vk_alloc = 0ull, vk_used = 0ull;
                     uint32_t vk_pipes = 0u, vk_fb = 0u;
+                    uint32_t vk_rec_ch = 0u;
+                    uint64_t vk_rec_b = 0ull;
 #ifdef __ANDROID__
                     ff13_dxvk_get_mem_stats(&vk_alloc, &vk_used, &vk_pipes, &vk_fb);
+                    ff13_dxvk_get_reclaimed_mem_stats(&vk_rec_ch, &vk_rec_b);
 #endif
                     RtMemStats ms{};
                     rt_mem_get_stats(&ms);
@@ -1480,11 +1484,12 @@ static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uin
                     uint64_t mlocks = 0ull, mrelocks = 0ull;
                     shadow_get_stats(&persist_cnt, &bufm_cnt, &bc_cnt, &mlocks, &mrelocks);
                     uint32_t ctab_live = rt_d3dx9_get_ctab_live_count();
-                    LOG("[perf-mem] f=%llu..%llu rss=%uMB(anon=%u file=%u) swap=%uMB vk=%u/%uMB pipes=%u fb=%u "
+                    LOG("[perf-mem] f=%llu..%llu rss=%uMB(anon=%u file=%u) swap=%uMB vk=%u/%uMB(rec=%u/%uMB) pipes=%u fb=%u "
                         "heap=%u/%uMB misc=%u/%uKB va=%uMB(%u) com=%u/%u ctab=%u persist=%u bufm=%u bc=%u mlock=%llu/%llu",
                         (unsigned long long)(n - s_perf_frames + 1u), (unsigned long long)n,
                         rss_kb >> 10, anon_kb >> 10, file_kb >> 10, swap_kb >> 10,
-                        (unsigned)(vk_used >> 20), (unsigned)(vk_alloc >> 20), vk_pipes, vk_fb,
+                        (unsigned)(vk_used >> 20), (unsigned)(vk_alloc >> 20),
+                        vk_rec_ch, (unsigned)(vk_rec_b >> 20), vk_pipes, vk_fb,
                         ms.heap_top_kb >> 10, ms.heap_committed_kb >> 10,
                         ms.misc_used_kb, ms.misc_cap_kb,
                         ms.va_reserved_kb >> 10, ms.va_regions_used,
@@ -3244,6 +3249,15 @@ bool d3d9_is_etc2_format(D3DFORMAT fmt) {
         return true;
     default:
         return false;
+    }
+}
+
+void d3d9_note_managed_surface_lock(void *obj, uint32_t sub) {
+    if (!obj) return;
+    std::lock_guard<std::mutex> lock(g_shadow_lock);
+    g_managed_tex_locks++;
+    if (!g_managed_locked_subs.insert({obj, sub}).second) {
+        g_managed_tex_relocks++;
     }
 }
 
