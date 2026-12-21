@@ -30,7 +30,14 @@ namespace dxvk::vk {
     }
 #endif
 
-    if (createSurface() != VK_SUCCESS)
+    VkResult surfStatus = createSurface();
+    if (surfStatus == VK_ERROR_SURFACE_LOST_KHR) {
+      m_info.imageCount  = 0;
+      m_info.imageExtent = { 0, 0 };
+      m_info.format      = { VK_FORMAT_UNDEFINED, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR };
+      return;
+    }
+    if (surfStatus != VK_SUCCESS)
       throw DxvkError("Failed to create surface");
 
     if (recreateSwapChain(desc) != VK_SUCCESS)
@@ -55,6 +62,9 @@ namespace dxvk::vk {
 
 
   VkResult Presenter::acquireNextImage(PresenterSync& sync, uint32_t& index) {
+    if (m_swapchain == VK_NULL_HANDLE || m_semaphores.empty())
+      return VK_ERROR_SURFACE_LOST_KHR;
+
     sync = m_semaphores.at(m_frameIndex);
 
     // Don't acquire more than one image at a time
@@ -154,6 +164,7 @@ namespace dxvk::vk {
 
   
   VkResult Presenter::recreateSwapChain(const PresenterDesc& desc) {
+    const bool hadSwapchain = (m_swapchain != VK_NULL_HANDLE);
     if (m_swapchain)
       destroySwapchain();
 
@@ -164,21 +175,37 @@ namespace dxvk::vk {
     std::vector<VkSurfaceFormatKHR> formats;
     std::vector<VkPresentModeKHR>   modes;
 
-    VkResult status;
-    
-    if ((status = m_vki->vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
-        m_device.adapter, m_surface, &caps)) != VK_SUCCESS) {
+    VkResult status = VK_SUCCESS;
+    if (m_surface == VK_NULL_HANDLE) {
+      status = createSurface();
+    }
+    if (status == VK_SUCCESS) {
+      status = m_vki->vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
+          m_device.adapter, m_surface, &caps);
       if (status == VK_ERROR_SURFACE_LOST_KHR) {
         // Recreate the surface and try again.
         if (m_surface)
           destroySurface();
-        if ((status = createSurface()) != VK_SUCCESS)
-          return status;
-        status = m_vki->vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
-            m_device.adapter, m_surface, &caps);
+        if ((status = createSurface()) == VK_SUCCESS) {
+          status = m_vki->vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
+              m_device.adapter, m_surface, &caps);
+        }
       }
-      if (status != VK_SUCCESS)
-        return status;
+    }
+    if (status != VK_SUCCESS) {
+      if (status == VK_ERROR_SURFACE_LOST_KHR) {
+        if (m_surface)
+          destroySurface();
+        m_info.imageCount  = 0;
+        m_info.imageExtent = { 0, 0 };
+        m_info.format      = { VK_FORMAT_UNDEFINED, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR };
+        // When called from Present() while already surface-less, return VK_SUCCESS with
+        // imageCount=0 so D3D9SwapChainEx::Present() skips presenting cleanly instead of
+        // returning D3DERR_DEVICEREMOVED. When called mid-PresentImage() loop (hadSwapchain),
+        // propagate VK_ERROR_SURFACE_LOST_KHR so PresentImage() exits its acquire loop cleanly.
+        return hadSwapchain ? VK_ERROR_SURFACE_LOST_KHR : VK_SUCCESS;
+      }
+      return status;
     }
 
     if ((status = getSupportedFormats(formats, desc)) != VK_SUCCESS)
