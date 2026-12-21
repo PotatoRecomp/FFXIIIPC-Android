@@ -553,9 +553,16 @@ inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
       is_legacy_mali_name(in.deviceName);
 
     if (legacy) {
-      out.id                   = GPU_PROFILE_STOCK_MALI_LEGACY;
-      out.name                 = "Stock-Mali-Legacy";
-      out.maliLegacyStrictD3d9 = true;
+      out.id                     = GPU_PROFILE_STOCK_MALI_LEGACY;
+      out.name                   = "Stock-Mali-Legacy";
+      out.maliLegacyStrictD3d9   = true;
+      /* 1 LITTLE-core loading-only worker (nice +12, 1.5 s window after shader creation, T1 never
+       * waits, automatically 0 on <= 4.5 GB low-RAM devices) mirrors Stock-Mali-Modern & Stock-Adreno
+       * so zone/battle loads pre-materialize warm pipelines off DxvkCsThread instead of stalling
+       * Helio G99 / Mali-G57 down to 4 FPS (Beta 20/21 logs: 37-51 s sync_pipes). Keeps Beta 14
+       * direct VB/IB and unpinned DxvkCsThread untouched. */
+      out.gameplayWarmWorkers    = 1u;
+      out.warmWorkersLoadingOnly = true;
     } else {
       out.id                     = GPU_PROFILE_STOCK_MALI_MODERN;
       out.name                   = "Stock-Mali-Modern";
