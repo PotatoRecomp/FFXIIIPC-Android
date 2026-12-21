@@ -99,9 +99,10 @@ std::atomic<int> g_perf{1};
 std::atomic<int> g_bypass_fmv{1};
 std::atomic<int> g_fmv_active{0};
 
-std::mutex         g_status_mtx;
-std::string        g_status = "Off";
-std::atomic<float> g_out_fps{0.0f};
+std::mutex           g_status_mtx;
+std::string          g_status = "Off";
+std::atomic<float>   g_out_fps{0.0f};
+std::atomic<int64_t> g_out_last_ns{0};
 
 void set_status(const std::string &s) {
     std::lock_guard<std::mutex> lk(g_status_mtx);
@@ -1060,9 +1061,13 @@ bool init_chain_locked(const FF13LsfgPresentArgs *args, int mult, int flow, int 
 
     auto isOomError = [](const std::string &msg) -> bool {
         return msg.find("error -2") != std::string::npos
+            || msg.find("-1000069000") != std::string::npos
             || msg.find("allocate memory") != std::string::npos
+            || msg.find("allocate descriptor set") != std::string::npos
+            || msg.find("create descriptor pool") != std::string::npos
             || msg.find("OUT_OF_DEVICE_MEMORY") != std::string::npos
-            || msg.find("OUT_OF_HOST_MEMORY") != std::string::npos;
+            || msg.find("OUT_OF_HOST_MEMORY") != std::string::npos
+            || msg.find("OUT_OF_POOL_MEMORY") != std::string::npos;
     };
 
     auto tryInitBackend = [&](uint32_t spvVer, bool useVmm, bool usePerfMode) {
@@ -1752,6 +1757,9 @@ void ff13_lsfg_get_status(char *buf, size_t buf_sz) {
 }
 
 float ff13_lsfg_get_output_fps(void) {
+    int64_t last = g_out_last_ns.load(std::memory_order_acquire);
+    if (last <= 0) return 0.0f;
+    if ((now_monotonic_ns() - last) > 1500000000ll) return 0.0f;
     return g_out_fps.load(std::memory_order_relaxed);
 }
 
@@ -2010,14 +2018,19 @@ int ff13_lsfg_present(const FF13LsfgPresentArgs *args) {
     S.perfWorkerFenceSumMs   += S.lastWorkerFenceMs;
     S.perfWorkerComputeSumMs += S.lastWorkerComputeMs;
 
-    if (S.fpsWinStartNs == 0) S.fpsWinStartNs = tEnd;
-    S.fpsWinOutputs += (uint32_t)totalOutputs;
-    int64_t dtWin = tEnd - S.fpsWinStartNs;
-    if (dtWin >= 500000000ll) {
-        float ofps = (float)((double)S.fpsWinOutputs * 1e9 / (double)dtWin);
-        g_out_fps.store(ofps, std::memory_order_relaxed);
+    g_out_last_ns.store(tEnd, std::memory_order_release);
+    if (S.fpsWinStartNs == 0) {
         S.fpsWinStartNs = tEnd;
         S.fpsWinOutputs = 0;
+    } else {
+        S.fpsWinOutputs += (uint32_t)totalOutputs;
+        int64_t dtWin = tEnd - S.fpsWinStartNs;
+        if (dtWin >= 500000000ll) {
+            float ofps = (float)((double)S.fpsWinOutputs * 1e9 / (double)dtWin);
+            g_out_fps.store(ofps, std::memory_order_relaxed);
+            S.fpsWinStartNs = tEnd;
+            S.fpsWinOutputs = 0;
+        }
     }
 
     if (S.perfSamples >= 120) {
