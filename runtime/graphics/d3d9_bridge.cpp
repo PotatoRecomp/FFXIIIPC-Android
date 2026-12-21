@@ -102,6 +102,12 @@ static uint32_t g_frame_draws     = 0;
 static uint32_t g_frame_consts    = 0;
 static uint32_t g_frame_states    = 0;
 static uint32_t g_frame_dedup     = 0;
+/* VB/IB Lock cost over the current [perf] window, measured before changing the lock policy. */
+static uint64_t g_perf_locks          = 0; /* Lock calls */
+static uint64_t g_perf_lock_us        = 0; /* time spent inside IDirect3D*Buffer9::Lock */
+static uint64_t g_perf_lock_sync      = 0; /* write locks without DISCARD/NOOVERWRITE (may wait on the GPU) */
+static uint64_t g_perf_lock_upg       = 0; /* partial flags==0 locks upgraded to full-buffer DISCARD */
+static uint64_t g_perf_lock_upg_extra = 0; /* bytes re-uploaded beyond the guest range by those upgrades */
 static std::atomic<uint32_t> g_shaders_created_burst{0};
 
 extern "C" uint32_t rt_d3d9_get_shader_compile_pending(void) {
@@ -1299,6 +1305,12 @@ static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uin
                 s_slow_34, s_slow_51, s_slow_100,
                 (double)s_perf_draws / nf, (double)s_perf_consts / nf,
                 (double)s_perf_states / nf, (double)s_perf_dedup / nf);
+            LOG("[perf-lock] f=%llu..%llu locks/f=%.1f lock_ms/f=%.3f sync/f=%.2f discard_upg/f=%.2f upg_extra_kb/f=%.1f",
+                (unsigned long long)(n - s_perf_frames + 1u), (unsigned long long)n,
+                (double)g_perf_locks / nf, (double)g_perf_lock_us / (1000.0 * nf),
+                (double)g_perf_lock_sync / nf, (double)g_perf_lock_upg / nf,
+                (double)g_perf_lock_upg_extra / (1024.0 * nf));
+            g_perf_locks = g_perf_lock_us = g_perf_lock_sync = g_perf_lock_upg = g_perf_lock_upg_extra = 0;
             s_perf_wall_us = s_perf_wait_us = s_perf_pres_us = 0;
             s_perf_draws = s_perf_consts = s_perf_states = s_perf_dedup = 0;
             s_perf_frames = 0;
