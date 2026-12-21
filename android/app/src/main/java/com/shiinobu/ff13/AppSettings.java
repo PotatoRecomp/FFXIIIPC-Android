@@ -1434,21 +1434,41 @@ public final class AppSettings {
     static final String GPL_MARKER_BASE = "Full-v6";
     /** Hybrid pre-compile marker generation (Full-v7: 16,328-pipeline Ch.1-12 seed & Mali-Modern fix). */
     static final String HYBRID_MARKER_BASE = "Full-v7";
+    /** Full-v8: Stock Mali-G310/G510/G710/G720 only, whose native D3D9 preset changed in Beta 17. */
+    static final String HYBRID_MARKER_BASE_MALI_RECLASSIFIED = "Full-v8";
+
+    /**
+     * True on Stock Mali GPUs (Vulkan 1.3+) that Beta 15/16 native code classified as Mali-Legacy
+     * through a substring match ("Mali-G71" inside "Mali-G710") and Beta 17 classifies as
+     * Mali-Modern: their compiled shaders changed, so their old Hybrid cache must be rebuilt once.
+     */
+    boolean isMaliReclassifiedInBeta17(Context ctx) {
+        if (ctx == null) return false;
+        if (GpuDrivers.find(ctx, gpuDriverId()) != null) return false;
+        DeviceProfile prof = DeviceProfile.detect(ctx);
+        if (!prof.isArmMali) return false;
+        if ((nativeForcedShaderKeys(ctx) & NATIVE_FORCES_STRICT_POW) != 0) return false; // still legacy
+        return DeviceProfile.wasLegacyMaliNameBeforeBeta17(prof.gpuRenderer);
+    }
+
+    String hybridMarkerBase(Context ctx) {
+        return isMaliReclassifiedInBeta17(ctx) ? HYBRID_MARKER_BASE_MALI_RECLASSIFIED : HYBRID_MARKER_BASE;
+    }
 
     public String precompileMarkerPrefix() {
         return GPL_MARKER_BASE + "[" + shaderConfigSignature() + "]";
     }
 
-    public String hybridPrecompileMarkerPrefix() {
-        return HYBRID_MARKER_BASE + "[" + shaderConfigSignature() + "]";
+    public String hybridPrecompileMarkerPrefix(Context ctx) {
+        return hybridMarkerBase(ctx) + "[" + shaderConfigSignature() + "]";
     }
 
     private boolean matchesGplMarker(Context ctx, String line) {
-        return markerMatches(ctx, line, GPL_MARKER_BASE) || markerMatches(ctx, line, HYBRID_MARKER_BASE);
+        return markerMatches(ctx, line, GPL_MARKER_BASE) || markerMatches(ctx, line, hybridMarkerBase(ctx));
     }
 
     private boolean matchesHybridMarker(Context ctx, String line) {
-        return markerMatches(ctx, line, HYBRID_MARKER_BASE);
+        return markerMatches(ctx, line, hybridMarkerBase(ctx));
     }
 
     /** True when Hybrid (non-GPL) 1x pre-compile has already warmed vk_pipeline_cache_<driver>.bin. */
@@ -1482,7 +1502,10 @@ public final class AppSettings {
         if (!hyb.isFile()) return false;
         String line = readFirstLine(hyb);
         String base = markerBase(line);
-        return base != null && markerMatches(ctx, line, base);
+        if (base == null) return false;
+        // A reclassified Mali GPU compiled different shaders before; start clean instead.
+        if (isMaliReclassifiedInBeta17(ctx) && !base.equals(HYBRID_MARKER_BASE_MALI_RECLASSIFIED)) return false;
+        return markerMatches(ctx, line, base);
     }
 
     /** Full 1x shader pre-compile is mandatory once per active GPU driver + shader config (no quick/skip bypass). */
