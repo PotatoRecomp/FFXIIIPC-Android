@@ -175,6 +175,16 @@ int      gvfree(uint32_t addr, uint32_t size, uint32_t free_type);
 uint32_t gmap_reserve_and_commit(uint32_t size);
 void     gmap_release(uint32_t addr);
 
+typedef struct {
+    uint32_t heap_top_kb;
+    uint32_t heap_committed_kb;
+    uint32_t misc_used_kb;
+    uint32_t misc_cap_kb;
+    uint32_t va_regions_used;
+    uint32_t va_reserved_kb;
+} RtMemStats;
+void     rt_mem_get_stats(RtMemStats *out);
+
 static inline char *GSTR(uint32_t a) { return a >= 0x10000u ? (char *)(MEM + a) : NULL; }
 static inline uint16_t *GWSTR(uint32_t a) { return a >= 0x10000u ? (uint16_t *)(MEM + a) : NULL; }
 static inline void *GHOST_PTR(uint32_t a) { return a >= 0x10000u ? (void *)(MEM + a) : NULL; }

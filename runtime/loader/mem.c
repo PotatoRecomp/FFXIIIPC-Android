@@ -294,3 +294,36 @@ uint32_t gmap_reserve_and_commit(uint32_t size) {
 void gmap_release(uint32_t addr) {
     gvfree(addr, 0, 0x8000u /* MEM_RELEASE */);
 }
+
+void rt_mem_get_stats(RtMemStats *out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    ensure_locks();
+
+    rt_mutex_lock(&g_heap_lock);
+    uint32_t htop = (g_heap_top > GUEST_HEAP_BASE) ? (g_heap_top - GUEST_HEAP_BASE) : 0u;
+    uint32_t hcom = (g_heap_committed_end > GUEST_HEAP_BASE) ? (g_heap_committed_end - GUEST_HEAP_BASE) : 0u;
+    rt_mutex_unlock(&g_heap_lock);
+
+    rt_mutex_lock(&g_misc_lock);
+    uint32_t mused = (g_misc_cur > GUEST_MISC_BASE) ? (g_misc_cur - GUEST_MISC_BASE) : 0u;
+    rt_mutex_unlock(&g_misc_lock);
+
+    uint32_t va_cnt = 0u;
+    uint64_t va_bytes = 0ull;
+    rt_mutex_lock(&g_va_lock);
+    for (int i = 0; i < MAX_VA_REGIONS; ++i) {
+        if (g_va_regions[i].used) {
+            va_cnt++;
+            va_bytes += (uint64_t)g_va_regions[i].size;
+        }
+    }
+    rt_mutex_unlock(&g_va_lock);
+
+    out->heap_top_kb       = htop >> 10;
+    out->heap_committed_kb = hcom >> 10;
+    out->misc_used_kb      = mused >> 10;
+    out->misc_cap_kb       = GUEST_MISC_SIZE >> 10;
+    out->va_regions_used   = va_cnt;
+    out->va_reserved_kb    = (uint32_t)(va_bytes >> 10);
+}

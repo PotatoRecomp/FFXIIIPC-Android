@@ -28,6 +28,8 @@ namespace dxvk {
 
   namespace {
     std::atomic<int32_t> g_dxvkCsThreadTid{0};
+    std::mutex           g_activeDevMutex;
+    DxvkDevice*          g_activeDxvkDevice = nullptr;
   }
 
   extern "C" __attribute__((visibility("default"))) int32_t ff13_dxvk_get_cs_thread_tid(void) {
@@ -124,10 +126,19 @@ namespace dxvk {
     auto queueFamilies = m_adapter->findQueueFamilies();
     m_queues.graphics = getQueue(queueFamilies.graphics, 0);
     m_queues.transfer = getQueue(queueFamilies.transfer, 0);
+    {
+      std::lock_guard<std::mutex> lock(g_activeDevMutex);
+      g_activeDxvkDevice = this;
+    }
   }
 
 
   DxvkDevice::~DxvkDevice() {
+    {
+      std::lock_guard<std::mutex> lock(g_activeDevMutex);
+      if (g_activeDxvkDevice == this)
+        g_activeDxvkDevice = nullptr;
+    }
     purgeDeviceFbCache(this);
 
     // Wait for all pending Vulkan commands to be
@@ -436,6 +447,37 @@ namespace dxvk {
     VkQueue queue = VK_NULL_HANDLE;
     m_vkd->vkGetDeviceQueue(m_vkd->device(), family, index, &queue);
     return DxvkDeviceQueue { queue, family, index };
+  }
+
+  extern "C" __attribute__((visibility("default"))) void ff13_dxvk_get_mem_stats(
+      uint64_t *vk_alloc_bytes,
+      uint64_t *vk_used_bytes,
+      uint32_t *gfx_pipelines,
+      uint32_t *fb_cache_count) {
+    uint64_t allocTotal = 0ull;
+    uint64_t usedTotal  = 0ull;
+    uint32_t pipes      = 0u;
+    uint32_t fbCount    = 0u;
+    {
+      std::lock_guard<std::mutex> lock(g_activeDevMutex);
+      if (g_activeDxvkDevice != nullptr) {
+        const auto memProps = g_activeDxvkDevice->adapter()->memoryProperties();
+        for (uint32_t h = 0u; h < memProps.memoryHeapCount; ++h) {
+          DxvkMemoryStats st = g_activeDxvkDevice->getMemoryStats(h);
+          allocTotal += st.memoryAllocated;
+          usedTotal  += st.memoryUsed;
+        }
+        pipes = g_activeDxvkDevice->getStatCounters().getCtr(DxvkStatCounter::PipeCountGraphics);
+      }
+    }
+    {
+      std::lock_guard<std::mutex> fbLock(g_fbCacheMutex);
+      fbCount = static_cast<uint32_t>(g_fbCache.size());
+    }
+    if (vk_alloc_bytes) *vk_alloc_bytes = allocTotal;
+    if (vk_used_bytes)  *vk_used_bytes  = usedTotal;
+    if (gfx_pipelines)  *gfx_pipelines  = pipes;
+    if (fb_cache_count) *fb_cache_count = fbCount;
   }
 
 }
