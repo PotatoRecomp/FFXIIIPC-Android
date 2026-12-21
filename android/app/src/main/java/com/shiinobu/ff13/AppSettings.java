@@ -1236,6 +1236,137 @@ public final class AppSettings {
      * comments, whitespace, or schema migrations) NEVER trigger false "Re-compile required" loops.
      */
     public String shaderConfigSignature() {
+        return readShaderConfig().signature();
+    }
+
+    /** DXSO shader-affecting options as written in the active dxvk.conf / dxvk_override.conf. */
+    static final class ShaderConfig {
+        boolean strictPow;
+        boolean floatEmu;
+        boolean samplerSpec;
+        boolean invPos;
+        boolean longMad;
+        boolean alphaWiggle;
+        boolean devLocalCb;
+        int shaderModel = 3;
+        boolean fp16;
+
+        ShaderConfig copy() {
+            ShaderConfig c = new ShaderConfig();
+            c.strictPow = strictPow; c.floatEmu = floatEmu; c.samplerSpec = samplerSpec;
+            c.invPos = invPos; c.longMad = longMad; c.alphaWiggle = alphaWiggle;
+            c.devLocalCb = devLocalCb; c.shaderModel = shaderModel; c.fp16 = fp16;
+            return c;
+        }
+
+        // Keep canonical default string identical to prior releases ("std:strictPow=0:floatEmu=0" -> b6f9af70)
+        // and append extra shader-affecting flags only when set to non-default values.
+        String signature() {
+            StringBuilder key = new StringBuilder();
+            key.append("std:strictPow=").append(strictPow ? '1' : '0')
+               .append(":floatEmu=").append(floatEmu ? '1' : '0');
+            if (samplerSpec) key.append(":samplerSpec=1");
+            if (invPos) key.append(":invPos=1");
+            if (longMad) key.append(":longMad=1");
+            if (alphaWiggle) key.append(":alphaWiggle=1");
+            if (devLocalCb) key.append(":devLocalCb=1");
+            if (shaderModel != 3) key.append(":sm=").append(shaderModel);
+            if (fp16) key.append(":fp16=2");
+            return fnv1aHex(key.toString());
+        }
+    }
+
+    /* Shader keys that d3d9_options_custom.cpp overrides natively for the active GPU profile, so
+     * their dxvk.conf value never changes the compiled shaders (ff13_gpu_profile.h is the source). */
+    static final int NATIVE_FORCES_STRICT_POW   = 1;
+    static final int NATIVE_FORCES_FLOAT_EMU    = 2;
+    static final int NATIVE_FORCES_SAMPLER_SPEC = 4;
+    static final int NATIVE_FORCES_INV_POS      = 8;
+    static final int NATIVE_FORCES_MALI_LEGACY  =
+        NATIVE_FORCES_STRICT_POW | NATIVE_FORCES_FLOAT_EMU | NATIVE_FORCES_SAMPLER_SPEC | NATIVE_FORCES_INV_POS;
+
+    /**
+     * Mirrors classify_gpu_profile(): Stock Adreno and Custom Qualcomm AdPkg force samplerSpec=0;
+     * Stock Mali-Legacy forces the G99-stable preset (all four keys); Stock Mali-Modern forces
+     * samplerSpec=0; Turnip / PanVK / other drivers force nothing.
+     */
+    int nativeForcedShaderKeys(Context ctx) {
+        if (ctx == null) return 0;
+        GpuDrivers.Driver drv = GpuDrivers.find(ctx, gpuDriverId());
+        if (drv != null) {
+            return "qualcomm_adpkg".equals(drv.kind) ? NATIVE_FORCES_SAMPLER_SPEC : 0;
+        }
+        DeviceProfile prof = DeviceProfile.detect(ctx);
+        if (prof.isQualcommAdreno) return NATIVE_FORCES_SAMPLER_SPEC;
+        if (prof.isArmMali) {
+            boolean vk13 = false;
+            try {
+                vk13 = ctx.getPackageManager().hasSystemFeature(
+                    android.content.pm.PackageManager.FEATURE_VULKAN_HARDWARE_VERSION, 0x00403000);
+            } catch (Throwable ignored) {}
+            boolean legacy = !vk13 || DeviceProfile.isNativeLegacyMaliName(prof.gpuRenderer);
+            return legacy ? NATIVE_FORCES_MALI_LEGACY : NATIVE_FORCES_SAMPLER_SPEC;
+        }
+        return 0;
+    }
+
+    /**
+     * True when a marker line "<base>[<sig>]..." was written for shaders identical to the current
+     * config: either the exact signature, or one that differs only in keys native code forces for
+     * this GPU (e.g. Auto-Optimize rewriting d3d9.strictPow on Mali-Legacy no longer looks like a
+     * config change). Markers keep the raw dxvk.conf signature so older builds still read them.
+     */
+    boolean markerMatches(Context ctx, String line, String base) {
+        if (line == null || !line.startsWith(base + "[")) return false;
+        int open = base.length() + 1;
+        int close = line.indexOf(']', open);
+        if (close < 0) return false;
+        String markerSig = line.substring(open, close);
+        ShaderConfig cur = readShaderConfig();
+        if (markerSig.equals(cur.signature())) return true;
+        return signatureEquivalent(markerSig, cur, nativeForcedShaderKeys(ctx));
+    }
+
+    /** Pure check: {@code markerSig} equals {@code cur} with any combination of the {@code forced} keys. */
+    static boolean signatureEquivalent(String markerSig, ShaderConfig cur, int forced) {
+        if (markerSig == null || cur == null) return false;
+        if (markerSig.equals(cur.signature())) return true;
+        if (forced == 0) return false;
+        for (int combo = 0; combo < 16; combo++) {
+            if ((combo & ~forced) != 0) continue;
+            ShaderConfig v = cur.copy();
+            if ((forced & NATIVE_FORCES_STRICT_POW) != 0)   v.strictPow   = (combo & NATIVE_FORCES_STRICT_POW) != 0;
+            if ((forced & NATIVE_FORCES_FLOAT_EMU) != 0)    v.floatEmu    = (combo & NATIVE_FORCES_FLOAT_EMU) != 0;
+            if ((forced & NATIVE_FORCES_SAMPLER_SPEC) != 0) v.samplerSpec = (combo & NATIVE_FORCES_SAMPLER_SPEC) != 0;
+            if ((forced & NATIVE_FORCES_INV_POS) != 0)      v.invPos      = (combo & NATIVE_FORCES_INV_POS) != 0;
+            if (markerSig.equals(v.signature())) return true;
+        }
+        return false;
+    }
+
+    /** Re-applies shader-affecting keys from {@code prev} to Config/dxvk.conf (after an Auto-Optimize rewrite). */
+    void restoreShaderConfig(ShaderConfig prev) {
+        if (prev == null) return;
+        ShaderConfig cur = readShaderConfig();
+        if (cur.strictPow != prev.strictPow)
+            patchDxvkConfKey("d3d9.strictPow", prev.strictPow ? "True" : "False");
+        if (cur.floatEmu != prev.floatEmu)
+            patchDxvkConfKey("d3d9.floatEmulation", prev.floatEmu ? "True" : "False");
+        if (cur.samplerSpec != prev.samplerSpec)
+            patchDxvkConfKey("d3d9.forceSamplerTypeSpecConstants", prev.samplerSpec ? "True" : "False");
+        if (cur.invPos != prev.invPos)
+            patchDxvkConfKey("d3d9.invariantPosition", prev.invPos ? "True" : "False");
+        if (cur.longMad != prev.longMad)
+            patchDxvkConfKey("d3d9.longMad", prev.longMad ? "True" : "False");
+        if (cur.alphaWiggle != prev.alphaWiggle)
+            patchDxvkConfKey("d3d9.alphaTestWiggleRoom", prev.alphaWiggle ? "True" : "False");
+        if (cur.devLocalCb != prev.devLocalCb)
+            patchDxvkConfKey("d3d9.deviceLocalConstantBuffers", prev.devLocalCb ? "True" : "False");
+        if (cur.shaderModel != prev.shaderModel)
+            patchDxvkConfKey("d3d9.shaderModel", String.valueOf(prev.shaderModel));
+    }
+
+    ShaderConfig readShaderConfig() {
         boolean strictPow = false;
         boolean floatEmu = dxvkFloatEmu();
         boolean samplerSpec = false;
@@ -1272,19 +1403,17 @@ public final class AppSettings {
             }
         }
 
-        // Keep canonical default string identical to prior releases ("std:strictPow=0:floatEmu=0" -> b6f9af70)
-        // and append extra shader-affecting flags only when set to non-default values.
-        StringBuilder key = new StringBuilder();
-        key.append("std:strictPow=").append(strictPow ? '1' : '0')
-           .append(":floatEmu=").append(floatEmu ? '1' : '0');
-        if (samplerSpec) key.append(":samplerSpec=1");
-        if (invPos) key.append(":invPos=1");
-        if (longMad) key.append(":longMad=1");
-        if (alphaWiggle) key.append(":alphaWiggle=1");
-        if (devLocalCb) key.append(":devLocalCb=1");
-        if (shaderModel != 3) key.append(":sm=").append(shaderModel);
-        if (dxvkFp16()) key.append(":fp16=2");
-        return fnv1aHex(key.toString());
+        ShaderConfig c = new ShaderConfig();
+        c.strictPow = strictPow;
+        c.floatEmu = floatEmu;
+        c.samplerSpec = samplerSpec;
+        c.invPos = invPos;
+        c.longMad = longMad;
+        c.alphaWiggle = alphaWiggle;
+        c.devLocalCb = devLocalCb;
+        c.shaderModel = shaderModel;
+        c.fp16 = dxvkFp16();
+        return c;
     }
 
     private static boolean parseDxvkBool(String v, boolean fallback) {
@@ -1295,19 +1424,25 @@ public final class AppSettings {
         return fallback;
     }
 
-    /** GPL pre-compile marker (compiles 100% of White_Data directly; independent of Hybrid seed bumps). */
+    /** GPL pre-compile marker generation (compiles 100% of White_Data directly; independent of Hybrid seed bumps). */
+    static final String GPL_MARKER_BASE = "Full-v6";
+    /** Hybrid pre-compile marker generation (Full-v7: 16,328-pipeline Ch.1-12 seed & Mali-Modern fix). */
+    static final String HYBRID_MARKER_BASE = "Full-v7";
+
     public String precompileMarkerPrefix() {
-        return "Full-v6[" + shaderConfigSignature() + "]";
+        return GPL_MARKER_BASE + "[" + shaderConfigSignature() + "]";
     }
 
-    /** Hybrid pre-compile marker (bumped to Full-v7 for the 16,328-pipeline Ch.1-12 seed & Mali-Modern fix). */
     public String hybridPrecompileMarkerPrefix() {
-        return "Full-v7[" + shaderConfigSignature() + "]";
+        return HYBRID_MARKER_BASE + "[" + shaderConfigSignature() + "]";
     }
 
-    private boolean matchesGplMarker(String line) {
-        if (line == null) return false;
-        return line.startsWith(precompileMarkerPrefix()) || line.startsWith(hybridPrecompileMarkerPrefix());
+    private boolean matchesGplMarker(Context ctx, String line) {
+        return markerMatches(ctx, line, GPL_MARKER_BASE) || markerMatches(ctx, line, HYBRID_MARKER_BASE);
+    }
+
+    private boolean matchesHybridMarker(Context ctx, String line) {
+        return markerMatches(ctx, line, HYBRID_MARKER_BASE);
     }
 
     /** True when Hybrid (non-GPL) 1x pre-compile has already warmed vk_pipeline_cache_<driver>.bin. */
@@ -1315,7 +1450,7 @@ public final class AppSettings {
         File cacheBin = vkPipelineCacheFile(ctx);
         if (!cacheBin.isFile() || cacheBin.length() < 64L) return false;
         File hyb = gplHybridMarkerFile(ctx);
-        return hyb.isFile() && readFirstLine(hyb).startsWith(hybridPrecompileMarkerPrefix());
+        return hyb.isFile() && matchesHybridMarker(ctx, readFirstLine(hyb));
     }
 
     /** Full 1x shader pre-compile is mandatory once per active GPU driver + shader config (no quick/skip bypass). */
@@ -1323,9 +1458,9 @@ public final class AppSettings {
         File cacheBin = vkPipelineCacheFile(ctx);
         if (!cacheBin.isFile() || cacheBin.length() < 64L) return true;
         File done = gplPrecompileMarkerFile(ctx);
-        if (done.isFile() && matchesGplMarker(readFirstLine(done))) return false;
+        if (done.isFile() && matchesGplMarker(ctx, readFirstLine(done))) return false;
         File hyb = gplHybridMarkerFile(ctx);
-        if (hyb.isFile() && readFirstLine(hyb).startsWith(hybridPrecompileMarkerPrefix())) return false;
+        if (hyb.isFile() && matchesHybridMarker(ctx, readFirstLine(hyb))) return false;
         return true;
     }
 
@@ -1339,7 +1474,7 @@ public final class AppSettings {
         File done = gplPrecompileMarkerFile(ctx);
         if (hasCache && done.isFile()) {
             String line = readFirstLine(done);
-            if (matchesGplMarker(line)) {
+            if (matchesGplMarker(ctx, line)) {
                 return "Ready \u00B7 " + line + ovNote;
             }
             if (line.startsWith("Full")) {
@@ -1349,7 +1484,7 @@ public final class AppSettings {
         File hyb = gplHybridMarkerFile(ctx);
         if (hasCache && hyb.isFile()) {
             String line = readFirstLine(hyb);
-            if (line.startsWith(hybridPrecompileMarkerPrefix())) {
+            if (matchesHybridMarker(ctx, line)) {
                 return "Hybrid Ready \u00B7 " + line + ovNote;
             }
             if (line.startsWith("Full")) {

@@ -156,6 +156,12 @@ public final class DeviceProfile {
      */
     public void applyOptimal(Context ctx, AppSettings s, boolean clearManualOverride) {
         if (s == null) return;
+        // Never invalidate a finished shader pre-compile: keep every shader-affecting option
+        // (floatEmulation, FP16, strictPow, ...) when the current cache is already valid.
+        final boolean keepShaders = ctx != null && !s.needsFirstTimePrecompile(ctx);
+        final AppSettings.ShaderConfig prevShaders = keepShaders ? s.readShaderConfig() : null;
+        final boolean prevFloatEmu = s.dxvkFloatEmu();
+        final boolean prevFp16 = s.dxvkFp16();
         boolean hasTurnip = false;
         if (ctx != null && supportsTurnip) {
             GpuDrivers.Driver drv = GpuDrivers.find(ctx, s.gpuDriverId());
@@ -203,13 +209,16 @@ public final class DeviceProfile {
         s.setDxvkMaxLatency(recDxvkMaxLatency);
         s.setDxvkVsync(false);
         s.setDxvkLenientClear(recDxvkLenientClear);
-        s.setDxvkFloatEmu(recDxvkFloatEmu);
+        s.setDxvkFloatEmu(keepShaders ? prevFloatEmu : recDxvkFloatEmu);
         s.setDxvkCompilerThreads(recDxvkCompilerThreads);
         s.setDxvkTbdrOpt(true);
         s.setDxvkAsync(true);
         s.setDxvkGpl(recDxvkGpl);
-        s.setDxvkFp16(false);
+        s.setDxvkFp16(keepShaders && prevFp16);
         s.rewriteAutoDxvkConfNow();
+        if (keepShaders && s.needsFirstTimePrecompile(ctx)) {
+            s.restoreShaderConfig(prevShaders);
+        }
         s.markAutoProfileApplied(profileCode);
     }
 
@@ -221,8 +230,28 @@ public final class DeviceProfile {
         if (new File(s.configDir(), "dxvk_override.conf").isFile()) return false;
         return s.dxvkTbdrOpt() && s.dxvkAsync() && !s.dxvkVsync()
             && s.dxvkMaxLatency() == recDxvkMaxLatency
-            && s.dxvkLenientClear() == recDxvkLenientClear
-            && s.dxvkFloatEmu() == recDxvkFloatEmu;
+            && s.dxvkLenientClear() == recDxvkLenientClear;
+    }
+
+    /**
+     * Mirrors ff13_gpu_profile.h is_legacy_mali_name(): Bifrost / Valhall Gen 1-2 tokens, where a
+     * "Mali-Gxx" token must not be followed by another digit (Mali-G71 is legacy, Mali-G710 is not).
+     */
+    public static boolean isNativeLegacyMaliName(String name) {
+        if (name == null) return false;
+        String n = name.toLowerCase(Locale.ROOT);
+        final String[] gTokens = { "mali-g31", "mali-g51", "mali-g52", "mali-g57", "mali-g68",
+                                   "mali-g71", "mali-g72", "mali-g76", "mali-g77", "mali-g78" };
+        for (String tok : gTokens) {
+            int from = 0;
+            int idx;
+            while ((idx = n.indexOf(tok, from)) >= 0) {
+                int end = idx + tok.length();
+                if (end >= n.length() || !Character.isDigit(n.charAt(end))) return true;
+                from = idx + 1;
+            }
+        }
+        return n.contains("mali-t7") || n.contains("mali-t8");
     }
 
     private static DeviceProfile probeNow(Context ctx) {
