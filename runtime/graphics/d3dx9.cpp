@@ -204,8 +204,20 @@ struct GuestConstantTable {
 };
 
 static uint32_t g_ctab_vtbl = 0;
+static uint32_t g_ctab_default_creator_va = 0;
+static uint32_t g_ctab_empty_str_va = 0;
 static std::mutex g_ctab_lock;
 static std::unordered_map<uint32_t, GuestConstantTable *> g_ctabs;
+
+static void ensure_ctab_static_strings(void) {
+    if (!g_ctab_default_creator_va) g_ctab_default_creator_va = gmisc_strdup("ff13-recomp");
+    if (!g_ctab_empty_str_va)       g_ctab_empty_str_va       = gmisc_strdup("");
+}
+
+uint32_t rt_d3dx9_get_ctab_live_count(void) {
+    std::lock_guard<std::mutex> lock(g_ctab_lock);
+    return (uint32_t)g_ctabs.size();
+}
 
 static GuestConstantTable *get_ctab(uint32_t g) {
     std::lock_guard<std::mutex> lock(g_ctab_lock);
@@ -381,15 +393,24 @@ static uint32_t parse_shader_ctab(uint32_t func_va) {
         }
     }
 
+    {
+        std::lock_guard<std::mutex> lock(g_ctab_lock);
+        ensure_ctab_static_strings();
+    }
+
     auto *ct = new GuestConstantTable{};
     ct->refcount = 1u;
     ct->version = version;
-    ct->creator_va = gmisc_strdup("ff13-recomp");
+    ct->creator_va = g_ctab_default_creator_va;
 
     if (ctab_base && ctab_size >= 28u) {
-        ct->buf_va = gmalloc(ctab_size);
+        /* Allocate +1 NUL sentinel byte inside ct->buf_va so creator/name pointers can reference
+         * the constant table's own guest buffer directly (freed on Release) without leaking into
+         * the fixed 14 MiB GUEST_MISC bump arena across long multi-zone sessions. */
+        ct->buf_va = gmalloc(ctab_size + 1u);
         if (ct->buf_va) {
             memcpy(MEM + ct->buf_va, ctab_base, ctab_size);
+            MEM[ct->buf_va + ctab_size] = 0u;
             ct->buf_size = ctab_size;
         }
         // D3DXSHADER_CONSTANTTABLE header (28 bytes):
@@ -399,8 +420,8 @@ static uint32_t parse_shader_ctab(uint32_t func_va) {
         uint32_t nconst      = *(const uint32_t *)(ctab_base + 12u);
         uint32_t info_off    = *(const uint32_t *)(ctab_base + 16u);
         ct->flags            = *(const uint32_t *)(ctab_base + 20u);
-        if (creator_off < ctab_size) {
-            ct->creator_va = gmisc_strdup((const char *)(ctab_base + creator_off));
+        if (ct->buf_va && creator_off < ctab_size) {
+            ct->creator_va = ct->buf_va + creator_off;
         }
         if (nconst > 0u && nconst < 4096u && info_off + nconst * 20u <= ctab_size) {
             ct->count = nconst;
@@ -415,10 +436,12 @@ static uint32_t parse_shader_ctab(uint32_t func_va) {
                 uint32_t def_off  = *(const uint32_t *)(ci + 16u);
 
                 CtabEntry &e = ct->entries[i];
-                if (name_off < ctab_size) {
-                    snprintf(e.name, sizeof(e.name), "%s", (const char *)(ctab_base + name_off));
+                if (ct->buf_va && name_off < ctab_size) {
+                    snprintf(e.name, sizeof(e.name), "%s", (const char *)(MEM + ct->buf_va + name_off));
+                    e.name_va = ct->buf_va + name_off;
+                } else {
+                    e.name_va = g_ctab_empty_str_va;
                 }
-                e.name_va = gmisc_strdup(e.name);
                 e.reg_set = reg_set;
                 e.reg_index = reg_idx;
                 e.reg_count = reg_cnt;
@@ -441,6 +464,7 @@ static uint32_t parse_shader_ctab(uint32_t func_va) {
 
     uint32_t g = gmalloc(16u);
     if (!g) {
+        if (ct->buf_va) gfree(ct->buf_va);
         delete[] ct->entries;
         delete ct;
         return 0u;
