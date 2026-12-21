@@ -37,26 +37,120 @@ public final class GpuDrivers {
         public final String name;
         public final String description;
         public final String author;
+        public final String vendor;
         public final String version;
         public final String library;
+        public final String kind;
         public final File dir;
 
         public Driver(String id, String name, String description, String author,
-                      String version, String library, File dir) {
+                      String vendor, String version, String library, String kind, File dir) {
             this.id = id;
             this.name = name;
             this.description = description;
             this.author = author;
+            this.vendor = vendor != null ? vendor : "";
             this.version = version;
             this.library = library;
+            this.kind = (kind != null && !kind.isEmpty()) ? kind : "custom_unknown";
             this.dir = dir;
         }
 
         public File lib() { return new File(dir, library); }
 
+        public boolean isMesa() {
+            return kind.startsWith("turnip_") || kind.startsWith("panvk_");
+        }
+
+        public boolean isTurnip() {
+            return kind.startsWith("turnip_");
+        }
+
+        public boolean isPanVk() {
+            return kind.startsWith("panvk_");
+        }
+
+        public boolean isTuDebugHardcoded() {
+            if ("turnip_kimchi_gmem".equals(kind) || "turnip_kimchi_sysmem".equals(kind)) return true;
+            String lo = (name + " " + description).toLowerCase(Locale.ROOT);
+            return "turnip_weabchan".equals(kind) && (lo.contains("experimental") || lo.contains("sysmem"));
+        }
+
+        public String kindLabel() {
+            switch (kind) {
+                case "qualcomm_adpkg":       return "Qualcomm Proprietary AdPkg";
+                case "turnip_kimchi":        return "Kimchi Turnip";
+                case "turnip_kimchi_gmem":   return "Kimchi Turnip (GMEM)";
+                case "turnip_kimchi_sysmem": return "Kimchi Turnip (SYSMEM)";
+                case "turnip_mrpurple":      return "MrPurple Turnip";
+                case "turnip_weabchan":      return "Weab-chan Turnip CI";
+                case "turnip_whitebelyash":  return "whitebelyash Turnip Gen8";
+                case "turnip_nihui":         return "nihui Mesa Turnip";
+                case "turnip_generic":       return "Mesa Turnip";
+                case "panvk_fristonerr":     return "FristOneRR PanVK";
+                case "panvk_zenithblue":     return "zenithblue PanVK-kbase";
+                case "panvk_jimvulkan":      return "JimVulkan PanVK";
+                case "panvk_generic":        return "Mesa PanVK";
+                default:                     return "Custom Vulkan";
+            }
+        }
+
         public String label() {
             return (version == null || version.isEmpty()) ? name : (name + " " + version);
         }
+    }
+
+    /** Classifies an installed custom driver pack from meta.json fields + library filename + sibling files. */
+    public static String classifyKind(String name, String description, String author,
+                                      String vendor, String version, String library, File dir) {
+        String n = name != null ? name : "";
+        String d = description != null ? description : "";
+        String a = author != null ? author : "";
+        String v = vendor != null ? vendor : "";
+        String ver = version != null ? version : "";
+        String lib = library != null ? library : "";
+        String allLo = (n + " " + d + " " + a + " " + v + " " + ver).toLowerCase(Locale.ROOT);
+        String libLo = lib.toLowerCase(Locale.ROOT);
+
+        boolean hasQualcommQglc = (dir != null) && (
+            new File(dir, "notllvm-glnext.so").isFile() ||
+            new File(dir, "notllvm-qgl.so").isFile() ||
+            new File(dir, "notgsl.so").isFile());
+        if (hasQualcommQglc || "qualcomm".equalsIgnoreCase(v) || "vulkan.adreno.so".equals(libLo)) {
+            if (!allLo.contains("turnip") && !allLo.contains("mesa") && !allLo.contains("freedreno")) {
+                return "qualcomm_adpkg";
+            }
+        }
+
+        boolean isPanVk = libLo.contains("panfrost") || libLo.contains("panvk")
+                || allLo.contains("panvk") || allLo.contains("panfrost")
+                || a.equalsIgnoreCase("FristOneRR") || a.equalsIgnoreCase("JimVulkan")
+                || a.equalsIgnoreCase("panvk-kbase-android");
+        if (isPanVk) {
+            if (allLo.contains("fristonerr")) return "panvk_fristonerr";
+            if (allLo.contains("panvk-kbase") || allLo.contains("zenithblue")
+                    || ver.toLowerCase(Locale.ROOT).contains("p01")) return "panvk_zenithblue";
+            if (allLo.contains("jimvulkan") || allLo.contains("bifrost and valhall")) return "panvk_jimvulkan";
+            return "panvk_generic";
+        }
+
+        boolean isTurnip = libLo.contains("freedreno") || libLo.contains("purple")
+                || libLo.contains("ad07xx") || allLo.contains("turnip") || allLo.contains("freedreno");
+        if (isTurnip) {
+            if (libLo.contains("purple") || allLo.contains("purple")) return "turnip_mrpurple";
+            if (allLo.contains("whitebelyash") || allLo.contains("mainline turnip")
+                    || allLo.contains("stable turnip")) return "turnip_whitebelyash";
+            if (allLo.contains("kimchi") || "vulkan.ad07xx.so".equals(lib)) {
+                if (allLo.contains("gmem")) return "turnip_kimchi_gmem";
+                if (allLo.contains("sysmem")) return "turnip_kimchi_sysmem";
+                return "turnip_kimchi";
+            }
+            if ("vulkan.ad07XX.so".equals(lib) || allLo.contains("weab")) return "turnip_weabchan";
+            if (allLo.contains("nihui") || allLo.contains("mesa-turnip-android")) return "turnip_nihui";
+            return "turnip_generic";
+        }
+
+        return "custom_unknown";
     }
 
     private GpuDrivers() {}
@@ -105,22 +199,24 @@ public final class GpuDrivers {
             JSONObject meta = new JSONObject(new String(readAll(new FileInputStream(metaFile)), StandardCharsets.UTF_8));
             String lib = meta.optString("libraryName", "");
             if (lib.isEmpty() || !new File(dir, lib).isFile()) return null;
-            return new Driver(
-                dir.getName(),
-                meta.optString("name", dir.getName()),
-                meta.optString("description", ""),
-                meta.optString("author", ""),
-                meta.optString("driverVersion", ""),
-                lib,
-                dir
-            );
+            String name = meta.optString("name", dir.getName());
+            String desc = meta.optString("description", "");
+            String author = meta.optString("author", "");
+            String vendor = meta.optString("vendor", "");
+            String version = meta.optString("driverVersion", "");
+            String kind = classifyKind(name, desc, author, vendor, version, lib, dir);
+            return new Driver(dir.getName(), name, desc, author, vendor, version, lib, kind, dir);
         } catch (Exception e) {
             return null;
         }
     }
 
-    /** Installs an adrenotools driver .zip from an InputStream (SAF Uri or local File). */
+    /** Installs an adrenotools driver .zip (or raw single-.so Mesa zip like nihui Turnip). */
     public static Driver install(Context ctx, InputStream zipStream) throws IOException {
+        return install(ctx, zipStream, "");
+    }
+
+    public static Driver install(Context ctx, InputStream zipStream, String sourceFileName) throws IOException {
         Map<String, byte[]> files = new HashMap<>();
         try (ZipInputStream in = new ZipInputStream(zipStream)) {
             ZipEntry entry;
@@ -135,14 +231,22 @@ public final class GpuDrivers {
         }
 
         byte[] metaBytes = files.get("meta.json");
-        if (metaBytes == null) {
-            throw new IOException("No meta.json found inside .zip (not a valid Turnip/adrenotools driver pack).");
-        }
         JSONObject meta;
-        try {
-            meta = new JSONObject(new String(metaBytes, StandardCharsets.UTF_8));
-        } catch (Exception e) {
-            throw new IOException("Invalid meta.json inside driver pack.");
+        if (metaBytes != null) {
+            try {
+                meta = new JSONObject(new String(metaBytes, StandardCharsets.UTF_8));
+            } catch (Exception e) {
+                throw new IOException("Invalid meta.json inside driver pack.");
+            }
+        } else {
+            // Support clean upstream Mesa .zip packs that ship libvulkan_freedreno.so /
+            // libvulkan_panfrost.so without a meta.json (e.g. nihui/mesa-turnip-android-driver).
+            String candidateSo = pickPrimaryVulkanSo(files);
+            if (candidateSo == null) {
+                throw new IOException("No meta.json or Vulkan driver .so found inside .zip.");
+            }
+            meta = synthesizeMetaJson(candidateSo, sourceFileName);
+            files.put("meta.json", meta.toString().getBytes(StandardCharsets.UTF_8));
         }
         String lib = meta.optString("libraryName", "");
         if (lib.isEmpty() || !files.containsKey(lib)) {
@@ -177,9 +281,60 @@ public final class GpuDrivers {
         return d;
     }
 
+    private static String pickPrimaryVulkanSo(Map<String, byte[]> files) {
+        String[] preferred = new String[] {
+            "libvulkan_freedreno.so", "libvulkan_panfrost.so",
+            "vulkan.purple.so", "vulkan.ad07xx.so", "vulkan.ad07XX.so", "vulkan.adreno.so"
+        };
+        for (String p : preferred) {
+            if (files.containsKey(p)) return p;
+        }
+        String onlySo = null;
+        int soCount = 0;
+        for (String k : files.keySet()) {
+            if (k.toLowerCase(Locale.ROOT).endsWith(".so")) {
+                onlySo = k;
+                soCount++;
+            }
+        }
+        return soCount == 1 ? onlySo : null;
+    }
+
+    private static JSONObject synthesizeMetaJson(String soName, String sourceFileName) {
+        String src = sourceFileName != null ? sourceFileName : "";
+        String base = src.toLowerCase(Locale.ROOT).endsWith(".zip")
+                ? src.substring(0, src.length() - 4) : src;
+        String srcLo = src.toLowerCase(Locale.ROOT);
+        String soLo = soName.toLowerCase(Locale.ROOT);
+
+        String vendor = (soLo.contains("freedreno") || soLo.contains("panfrost") || srcLo.contains("turnip") || srcLo.contains("mesa"))
+                ? "Mesa" : "Custom";
+        String author = (srcLo.contains("nihui") || srcLo.contains("mesa-turnip-android"))
+                ? "nihui" : "custom";
+        String displayName = !base.isEmpty() ? base : soName;
+        String ver = "";
+        int dashIdx = base.lastIndexOf('-');
+        if (dashIdx > 0 && dashIdx + 1 < base.length() && Character.isDigit(base.charAt(dashIdx + 1))) {
+            ver = base.substring(dashIdx + 1);
+        }
+        JSONObject meta = new JSONObject();
+        try {
+            meta.put("schemaVersion", 1);
+            meta.put("name", displayName);
+            meta.put("description", "Auto-imported Vulkan driver (" + soName + ")");
+            meta.put("author", author);
+            meta.put("vendor", vendor);
+            meta.put("driverVersion", ver);
+            meta.put("minApi", 28);
+            meta.put("libraryName", soName);
+            meta.put("synthesized", true);
+        } catch (Exception ignored) {}
+        return meta;
+    }
+
     public static Driver install(Context ctx, File zipFile) throws IOException {
         try (InputStream in = new FileInputStream(zipFile)) {
-            return install(ctx, in);
+            return install(ctx, in, zipFile != null ? zipFile.getName() : "");
         }
     }
 
@@ -284,12 +439,28 @@ public final class GpuDrivers {
         return sb.toString();
     }
 
+    /** Human-readable Stock vs Custom summary for logs and diagnostics. */
+    public static String activeDriverSummary(Context ctx, AppSettings settings) {
+        if (ctx == null || settings == null || settings.gpuDriverId().isEmpty()) {
+            return "Stock Vulkan";
+        }
+        Driver d = find(ctx, settings.gpuDriverId());
+        if (d == null) return "Stock Vulkan";
+        return "Custom (" + d.kindLabel() + "): " + d.label();
+    }
+
     /** Configures FF13_GPU_* environment variables before native libs initialize Vulkan. */
     public static void applyToGame(Context ctx, AppSettings settings) {
         try {
             Os.unsetenv("FF13_GPU_DRIVER");
             Os.unsetenv("FF13_GPU_HOOK_DIR");
             Os.unsetenv("FF13_GPU_DRIVER_MARKER");
+            Os.unsetenv("FF13_GPU_DRIVER_KIND");
+            Os.unsetenv("FF13_GPU_DRIVER_META_NAME");
+            Os.unsetenv("FF13_GPU_DRIVER_META_AUTHOR");
+            Os.unsetenv("FF13_GPU_DRIVER_META_VER");
+            Os.unsetenv("FF13_GPU_DRIVER_LIB_NAME");
+            Os.unsetenv("TU_DEBUG");
             File sysCaps = new File(root(ctx), "system_caps.txt");
             if (sysCaps.getParentFile() != null) sysCaps.getParentFile().mkdirs();
             Os.setenv("FF13_SYS_GPU_CAPS", sysCaps.getAbsolutePath(), true);
@@ -298,6 +469,13 @@ public final class GpuDrivers {
         Driver driver = find(ctx, settings.gpuDriverId());
         if (driver == null) {
             if (!settings.gpuDriverId().isEmpty()) settings.setGpuDriverId("");
+            // Stock System Vulkan: clear Mesa-specific shader cache env vars so vendor drivers never see them.
+            try {
+                Os.unsetenv("MESA_SHADER_CACHE_DIR");
+                Os.unsetenv("MESA_SHADER_CACHE_DISABLE");
+                Os.unsetenv("MESA_GLSL_CACHE_DISABLE");
+                Os.unsetenv("MESA_SHADER_CACHE_MAX_SIZE");
+            } catch (Exception ignored) {}
             return;
         }
         String nativeLibDir = ctx.getApplicationInfo().nativeLibraryDir;
@@ -315,10 +493,25 @@ public final class GpuDrivers {
             Os.setenv("FF13_GPU_DRIVER", driver.lib().getAbsolutePath(), true);
             Os.setenv("FF13_GPU_HOOK_DIR", nativeLibDir, true);
             Os.setenv("FF13_GPU_DRIVER_MARKER", m.getAbsolutePath(), true);
-            if (settings.tuDebugSysmem()) {
+            Os.setenv("FF13_GPU_DRIVER_KIND", driver.kind, true);
+            Os.setenv("FF13_GPU_DRIVER_META_NAME", driver.name != null ? driver.name : "", true);
+            Os.setenv("FF13_GPU_DRIVER_META_AUTHOR", driver.author != null ? driver.author : "", true);
+            Os.setenv("FF13_GPU_DRIVER_META_VER", driver.version != null ? driver.version : "", true);
+            Os.setenv("FF13_GPU_DRIVER_LIB_NAME", driver.library != null ? driver.library : "", true);
+
+            // Clear Mesa disk cache env vars for non-Mesa custom drivers (e.g. Qualcomm Proprietary AdPkg).
+            if (!driver.isMesa()) {
+                Os.unsetenv("MESA_SHADER_CACHE_DIR");
+                Os.unsetenv("MESA_SHADER_CACHE_DISABLE");
+                Os.unsetenv("MESA_GLSL_CACHE_DISABLE");
+                Os.unsetenv("MESA_SHADER_CACHE_MAX_SIZE");
+            }
+
+            // Only apply TU_DEBUG=sysmem on Turnip builds that do not already hard-bake GMEM/SYSMEM.
+            if (settings.tuDebugSysmem() && driver.isTurnip() && !driver.isTuDebugHardcoded()) {
                 Os.setenv("TU_DEBUG", "sysmem", true);
             }
-            Log.i(TAG, "Custom Vulkan driver armed: " + driver.label() + " -> " + driver.lib());
+            Log.i(TAG, "Custom Vulkan driver armed [" + driver.kind + "]: " + driver.label() + " -> " + driver.lib());
         } catch (Exception e) {
             Log.e(TAG, "Failed to arm custom GPU driver", e);
         }

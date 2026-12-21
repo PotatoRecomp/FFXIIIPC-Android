@@ -14,12 +14,25 @@
 #include "dxvk_instance.h"
 
 #include <array>
+#include <atomic>
 #include <cstring>
 #include <mutex>
 #include <vector>
+#ifdef __ANDROID__
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 namespace dxvk {
 
+
+  namespace {
+    std::atomic<int32_t> g_dxvkCsThreadTid{0};
+  }
+
+  extern "C" __attribute__((visibility("default"))) int32_t ff13_dxvk_get_cs_thread_tid(void) {
+    return g_dxvkCsThreadTid.load(std::memory_order_acquire);
+  }
 
   namespace {
 
@@ -334,6 +347,13 @@ namespace dxvk {
   void DxvkDevice::presentImage(
     const Rc<vk::Presenter>&        presenter,
           DxvkSubmitStatus*         status) {
+#ifdef __ANDROID__
+    if (g_dxvkCsThreadTid.load(std::memory_order_relaxed) == 0) {
+      int32_t tid = static_cast<int32_t>(syscall(SYS_gettid));
+      if (tid > 0)
+        g_dxvkCsThreadTid.store(tid, std::memory_order_release);
+    }
+#endif
     status->result = VK_NOT_READY;
 
     DxvkPresentInfo presentInfo;

@@ -142,7 +142,6 @@ public final class FF13Log {
           .append(" (").append(Build.DEVICE).append(", ").append(Build.HARDWARE).append(")")
           .append(" | Android ").append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT).append(")\n");
         if (settings != null && ctx != null) {
-            GpuDrivers.Driver drv = GpuDrivers.find(ctx, settings.gpuDriverId());
             DeviceProfile prof = DeviceProfile.detect(ctx);
             sb.append("Workspace: ").append(settings.gameDir())
               .append(" | Profile: ").append(prof.profileCode).append(" (").append(prof.gpuRenderer.isEmpty() ? "?" : prof.gpuRenderer).append(")")
@@ -156,7 +155,7 @@ public final class FF13Log {
               .append(" LSFG=").append(settings.lsfgMultiplier()).append("x")
               .append(" Cheats=").append(CheatGate.get(ctx).summary())
               .append(" Cfg=").append(settings.shaderConfigSignature())
-              .append(" | GPU: ").append(drv != null ? drv.label() : "System Stock Vulkan");
+              .append(" | GPU: ").append(GpuDrivers.activeDriverSummary(ctx, settings));
         }
         return sb.toString();
     }

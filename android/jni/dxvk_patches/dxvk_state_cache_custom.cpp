@@ -20,6 +20,7 @@
 namespace {
   std::atomic<uint32_t> g_ff13_sc_pending{0};
   std::atomic<uint32_t> g_ff13_sc_compiled{0};
+  std::atomic<bool>     g_ff13_sc_silent_warm{false};
 
   struct NeededShaderKey {
     uint32_t stage;
@@ -85,9 +86,15 @@ namespace {
 
 extern "C" void ff13_dxvk_flush_pipeline_cache(void);
 
-extern "C" void ff13_dxvk_get_shader_compile_status(uint32_t *pending, uint32_t *compiled) {
+extern "C" __attribute__((visibility("default"))) void ff13_dxvk_get_shader_compile_status(uint32_t *pending, uint32_t *compiled) {
   if (pending)  *pending  = g_ff13_sc_pending.load(std::memory_order_relaxed);
   if (compiled) *compiled = g_ff13_sc_compiled.load(std::memory_order_relaxed);
+}
+
+extern "C" __attribute__((visibility("default"))) uint32_t ff13_dxvk_get_hud_shader_pending(void) {
+  if (g_ff13_sc_silent_warm.load(std::memory_order_relaxed))
+    return 0u;
+  return g_ff13_sc_pending.load(std::memory_order_relaxed);
 }
 
 extern "C" int ff13_dxvk_state_cache_needs_shader(
@@ -333,23 +340,29 @@ namespace dxvk {
       numWorkers = device->config().numCompilerThreads;
 
 #ifdef __ANDROID__
-    // During standalone :precompile allow up to 6 compiler workers across all cores;
-    // during active gameplay, if Hybrid :precompile already warmed vk_pipeline_cache_<driver>.bin
-    // (FF13_HYBRID_PREWARMED=1), skip eager worker queuing completely (0 compiler threads,
-    // writer thread stays active to record newly discovered pipelines) so zone loads never
-    // re-queue 1,700+ cached pipelines or spam SHADERS <N> on the HUD.
+    // During standalone :precompile allow up to 4 compiler workers across all cores (2 on low-RAM).
+    // During active gameplay on Stock/non-GPL devices with a warm Hybrid VkPipelineCache
+    // (FF13_HYBRID_PREWARMED=1), keep 1-2 low-priority LITTLE-core workers active so zone-load
+    // CreateVertexShader/CreatePixelShader calls pre-materialize VkPipeline objects from
+    // vk_pipeline_cache_*.bin into RAM BEFORE first draw (eliminating 100-500 ms Present() stalls
+    // on DxvkCsThread when entering new zones/battles), while keeping the HUD shader counter silent.
     const char *preMode = std::getenv("FF13_PRECOMPILE_MODE");
     const bool inPrecompile = (preMode && preMode[0] == '1');
     const char *hybWarm = std::getenv("FF13_HYBRID_PREWARMED");
     const bool hybridPrewarmed = !inPrecompile && (hybWarm && hybWarm[0] == '1');
+    const char *lowRamEnv = std::getenv("FF13_PRECOMPILE_LOW_RAM");
+    const bool lowRam = (lowRamEnv && lowRamEnv[0] == '1');
     if (hybridPrewarmed) {
-      numWorkers = 0u;
-      Logger::info("DXVK: Hybrid VkPipelineCache prewarmed — skipping eager state-cache queue (0 workers, writer active)");
+      g_ff13_sc_silent_warm.store(true, std::memory_order_relaxed);
+      const uint32_t warmWorkers = (lowRam || !detect_cpu_split(nullptr)) ? 1u : 2u;
+      if (numWorkers > warmWorkers) numWorkers = warmWorkers;
+      if (numWorkers < 1u) numWorkers = 1u;
+      Logger::info(str::format("DXVK: Hybrid VkPipelineCache prewarmed — using ", numWorkers,
+        " silent LITTLE-core worker(s) for zero-stall VkPipeline materialization"));
     } else {
+      g_ff13_sc_silent_warm.store(false, std::memory_order_relaxed);
       // Cap Hybrid :precompile workers to 2 on low-RAM/Android Go devices (<= 4.5 GB)
       // and 4 on normal devices so Mali drivers never spike compiler heap arenas into LMK.
-      const char *lowRamEnv = std::getenv("FF13_PRECOMPILE_LOW_RAM");
-      const bool lowRam = (lowRamEnv && lowRamEnv[0] == '1');
       const uint32_t maxMobileWorkers = inPrecompile
         ? (lowRam ? 2u : 4u)
         : (detect_cpu_split(nullptr) ? 3u : 2u);
@@ -550,11 +563,20 @@ namespace dxvk {
     key.cs  = getShaderKey(item.cp.cs);
 
     auto markEntryDone = []() {
+      static const bool s_inPrecompile = []() {
+        const char* e = std::getenv("FF13_PRECOMPILE_MODE");
+        return (e != nullptr && e[0] == '1');
+      }();
       uint32_t doneCount = g_ff13_sc_compiled.fetch_add(1u, std::memory_order_relaxed) + 1u;
       uint32_t prev = g_ff13_sc_pending.load(std::memory_order_relaxed);
       while (prev > 0 && !g_ff13_sc_pending.compare_exchange_weak(
                prev, prev - 1u, std::memory_order_release, std::memory_order_relaxed)) {}
-      if ((prev == 1u && doneCount >= 8u) || (doneCount % 256u == 0u)) {
+      if (s_inPrecompile) {
+        if ((prev == 1u && doneCount >= 32u) || (doneCount % 1024u == 0u)) {
+          ff13_dxvk_flush_pipeline_cache();
+        }
+      } else if (prev == 1u && doneCount >= 32u) {
+        // Non-blocking background save with 60s cooldown (never stalls gameplay or workers).
         ff13_dxvk_flush_pipeline_cache();
       }
     };

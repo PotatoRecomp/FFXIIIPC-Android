@@ -37,6 +37,7 @@
 #include "dxvk_instance.h"
 #include "dxvk_pipelayout.h"
 #include "dxvk_spec_const.h"
+#include "ff13_gpu_profile.h"
 
 #include "../d3d9/d3d9_caps.h"
 #include "../d3d9/d3d9_constant_layout.h"
@@ -435,26 +436,26 @@ int ff13_dxvk_probe_gpl_support(char *driver_name_out, size_t driver_name_cap) {
     if (envGpl && envGpl[0] == '0')
       return 0;
 
-    // Mirror proprietary ARM Mali & PanVK safe gate from dxvk_adapter_ahb.cpp.
-    // PanVK's experimental 4-part GPL linking causes blackscreen/crash on Mali-G57;
-    // keep PanVK on proven Hybrid monolithic pre-compile unless FF13_DXVK_GPL_FORCE=1.
+    // Mirror unified Stock vs. Custom profile GPL gate from ff13_gpu_profile.h.
     const char* envGplForce = std::getenv("FF13_DXVK_GPL_FORCE");
     const bool forceGpl = (envGplForce && envGplForce[0] == '1');
-    const uint32_t drvId = static_cast<uint32_t>(drvProps.driverID);
-    const bool isPanVk =
-      std::strstr(props.deviceName, "PanVK") || std::strstr(props.deviceName, "Panfrost") ||
-      std::strstr(props.deviceName, "panvk") || std::strstr(drvProps.driverName, "panvk") ||
-      std::strstr(drvProps.driverName, "PanVK") || std::strstr(drvProps.driverName, "panfrost") ||
-      drvId == 20u;
-    const bool isMesaOrPanVk =
-      isPanVk ||
-      std::strstr(props.deviceName, "Turnip") ||
-      std::strstr(drvProps.driverName, "Mesa") || std::strstr(drvProps.driverName, "turnip") ||
-      drvId == 18u;
-    const bool isProprietaryMali =
-      (drvProps.driverID == VK_DRIVER_ID_ARM_PROPRIETARY) ||
-      ((props.vendorID == 0x13B5u) && !isMesaOrPanVk);
-    if ((isProprietaryMali || isPanVk) && !forceGpl)
+    const char* envCustomDrv = std::getenv("FF13_GPU_DRIVER");
+    ff13::GpuProfileInput profIn{};
+    profIn.vendorId          = props.vendorID;
+    profIn.driverId          = static_cast<uint32_t>(drvProps.driverID);
+    profIn.apiVersion        = props.apiVersion;
+    profIn.shaderClipDist    = (adapter->features().core.features.shaderClipDistance == VK_TRUE);
+    profIn.isCustomDriver    = (envCustomDrv != nullptr && envCustomDrv[0] != '\0');
+    profIn.deviceName        = props.deviceName;
+    profIn.driverName        = drvProps.driverName;
+    profIn.driverInfo        = drvProps.driverInfo;
+    profIn.customKindHint    = std::getenv("FF13_GPU_DRIVER_KIND");
+    profIn.customMetaName    = std::getenv("FF13_GPU_DRIVER_META_NAME");
+    profIn.customMetaAuthor  = std::getenv("FF13_GPU_DRIVER_META_AUTHOR");
+    profIn.customMetaVersion = std::getenv("FF13_GPU_DRIVER_META_VER");
+    profIn.customLibName     = std::getenv("FF13_GPU_DRIVER_LIB_NAME");
+    const ff13::GpuProfileConfig gpuProf = ff13::classify_gpu_profile(profIn);
+    if (!gpuProf.allowGpl && !forceGpl)
       return 0;
 
     auto exts = dxvk::DxvkNameSet::enumDeviceExtensions(adapter->vki(), adapter->handle());
@@ -499,6 +500,9 @@ int ff13_dxvk_precompile_white_data(
 #ifdef __ANDROID__
   ff13_gpu_driver_begin();
   setenv("FF13_PRECOMPILE_MODE", "1", 1);
+  // Start fresh :precompile with an empty VkPipelineCache so Turnip/Adreno/Mali drivers
+  // never concatenate duplicate entries onto an older blob (preventing 112 MB -> 224 MB bloat).
+  setenv("FF13_PRECOMPILE_RESET_CACHE", "1", 1);
   // Decide up front whether to enable DxvkStateCache (Hybrid Seed pre-warm for non-GPL drivers)
   // or disable it (pure standalone GPL library compilation for Vulkan 1.3 GPL drivers).
   const int probeMode = ff13_dxvk_probe_gpl_support(nullptr, 0);

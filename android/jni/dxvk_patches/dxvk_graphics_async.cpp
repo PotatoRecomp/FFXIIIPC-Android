@@ -32,24 +32,47 @@
 #include "dxvk_spec_const.h"
 #include "dxvk_state_cache.h"
 
+extern "C" int ff13_dxvk_prefer_zero_stutter_async(void);
+
 namespace dxvk {
 
 namespace {
 
-bool isAsyncPipelineEnabled() {
-  static int s_enabled = -1;
-  int v = s_enabled;
+/* Async pipeline compilation modes:
+ *   0 = Disabled (synchronous)
+ *   1 = Safe (blended 3D VFX + depth-only shadows only)
+ *   2 = Zero-Stutter 3D Async (all depth-buffered 3D cold misses offloaded to LITTLE-core
+ *       workers while 2D UI/HUD/FMV passes with depth==UNDEFINED stay 100% synchronous).
+ * Default: mode 2 on non-GPL Stock/PanVK profiles (eliminates 100-500 ms cold stalls),
+ * mode 1 on GPL fast-link profiles (where exact library hits link in <0.5 ms). */
+int getAsyncPipelineMode() {
+  static int s_mode = -1;
+  int v = s_mode;
   if (v < 0) {
     const char* env = std::getenv("FF13_DXVK_ASYNC");
-    v = (!env || !env[0] || std::strcmp(env, "0") != 0) ? 1 : 0;
-    s_enabled = v;
+    if (env && env[0] == '0') {
+      v = 0;
+    } else {
+      const char* modeEnv = std::getenv("FF13_DXVK_ASYNC_MODE");
+      if (modeEnv && modeEnv[0] >= '0' && modeEnv[0] <= '2') {
+        v = modeEnv[0] - '0';
+      } else {
+        const bool gplFast = (g_dxvkHasGpl && g_dxvkHasGplFastLink);
+        const bool preferZero = (ff13_dxvk_prefer_zero_stutter_async() != 0);
+        v = (!gplFast && preferZero) ? 2 : 1;
+      }
+    }
+    s_mode = v;
 #ifdef __ANDROID__
     __android_log_print(ANDROID_LOG_INFO, "FF13Async",
-                        "DXVK async graphics pipeline compilation: %s",
-                        v ? "ENABLED (2 background workers)" : "DISABLED (sync)");
+                        "DXVK async graphics pipeline mode: %d (%s)",
+                        v,
+                        v == 0 ? "DISABLED (sync)"
+                               : (v == 2 ? "ZERO_STUTTER_3D (universal non-GPL Stock/PanVK)"
+                                         : "SAFE_VFX_SHADOW (GPL fast-link)"));
 #endif
   }
-  return v != 0;
+  return v;
 }
 
 class AsyncPipelineCompiler {
@@ -262,26 +285,30 @@ AsyncPipelineCompiler& asyncCompiler() {
     if (!this->validatePipelineState(state) || renderPass == nullptr)
       return VK_NULL_HANDLE;
 
-    if (isAsyncPipelineEnabled()) {
+    const int asyncMode = getAsyncPipelineMode();
+    if (asyncMode > 0) {
       const DxvkRenderPassFormat passFmt = renderPass->format();
+      const bool hasDepth = (passFmt.depth.format != VK_FORMAT_UNDEFINED);
       const bool writesDepth = state.ds.enableDepthWrite()
                             && !util::isDepthReadOnlyLayout(passFmt.depth.layout);
-      // Never skip opaque color+depth 3D character/enemy/world geometry or 2D UI/FMV passes
-      // (skipping opaque color draws causes visible character/enemy blink-out on new permutations).
-      // Offload non-depth-writing alpha-blended 3D VFX / particle pipelines AND depth-only shadow
-      // map passes to async workers so mid-combat effect bursts and shadow toggles never stutter
-      // while characters & enemies stay 100% solid.
-      const bool isTransientBlendedVfx = (passFmt.depth.format != VK_FORMAT_UNDEFINED)
+      const bool isTransientBlendedVfx = hasDepth
                                       && state.omBlend[0].blendEnable()
                                       && !writesDepth;
-      const bool isDepthOnlyShadowPass = (passFmt.depth.format != VK_FORMAT_UNDEFINED)
+      const bool isDepthOnlyShadowPass = hasDepth
                                       && (passFmt.color[0].format == VK_FORMAT_UNDEFINED)
                                       && writesDepth;
-      // When GPL fast-linking already has the fragment shader library warm in memory,
-      // synchronous linking takes < 0.5 ms so we never even drop a single VFX frame.
-      const bool gplFsHot = gplIsEligiblePipeline(m_shaders, m_flags, state)
-                         && gplHasCachedFragmentShader(m_vkd->device(), m_shaders.fs->getShaderKey());
-      if ((isTransientBlendedVfx || isDepthOnlyShadowPass) && !gplFsHot) {
+      // Mode 2 (Zero-Stutter 3D Async, default on non-GPL Stock Mali/Adreno & PanVK):
+      // offload ALL depth-buffered 3D cold misses to LITTLE-core workers while keeping
+      // 2D UI / HUD / menus / FMV passes (depth == UNDEFINED) 100% synchronous.
+      // Mode 1 (GPL fast-link): offload VFX & shadow misses; exact FragKey hits link in <0.5 ms.
+      const bool candidateAsync = (asyncMode >= 2)
+        ? hasDepth
+        : (isTransientBlendedVfx || isDepthOnlyShadowPass);
+      const bool gplExactFsHot = gplIsEligiblePipeline(m_shaders, m_flags, state)
+                              && gplHasExactFragmentLibrary(
+                                   m_vkd->device(), m_layout, m_shaders, state,
+                                   renderPass, m_fsOut, m_common.msSampleShadingEnable);
+      if (candidateAsync && !gplExactFsHot) {
         this->writePipelineStateToCache(state, passFmt);
         asyncCompiler().enqueue(this, state, renderPass);
         return VK_NULL_HANDLE;

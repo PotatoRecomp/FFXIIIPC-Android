@@ -1,64 +1,154 @@
-/* Unified non-overlapping mobile GPU/driver profile classifier for ff13-recomp DXVK.
+/* Unified non-overlapping Stock vs. Custom Android GPU/driver classifier for ff13-recomp DXVK.
  *
- * Classifies the active Vulkan physical device from measured driver properties & features
- * so Mali Legacy (G52/G57), Mali Modern (Valhall Gen 3-4 / 5th-Gen G610/G615/G710/G715/G720/Immortalis),
- * Mesa PanVK, Qualcomm Adreno Stock (6xx & 7xx+), Qualcomm Turnip, and Generic mobile GPUs
- * (Xclipse/PowerVR/Maleoon) each receive their own exact, verified, conflict-free settings.
+ * Strictly separates System Stock Vulkan drivers from Custom AdrenoTools drivers and maps
+ * each major custom driver family individually (verified directly against real release packages):
+ *   - Stock paths (DRIVER_ORIGIN_STOCK):
+ *       Stock-Adreno-6xx, Stock-Adreno-7xx, Stock-Mali-Legacy, Stock-Mali-Modern, Stock-Generic
+ *   - Custom paths (DRIVER_ORIGIN_CUSTOM):
+ *       Custom-Qualcomm-AdPkg     (K11MCH1 Qualcomm proprietary v800..v840, QGLC notllvm-glnext)
+ *       Custom-Turnip-Kimchi      (K11MCH1 Mesa Turnip regular / a8xx, vulkan.ad07xx.so)
+ *       Custom-Turnip-Kimchi-GMEM (K11MCH1 _Gmem hard-baked GMEM)
+ *       Custom-Turnip-Kimchi-SYSMEM (K11MCH1 _Sysmem hard-baked SYSMEM)
+ *       Custom-Turnip-MrPurple    (MrPurple666 purple-turnip, vulkan.purple.so / PurpleVK)
+ *       Custom-Turnip-WeabChan    (Weab-chan freedreno_turnip-CI, vulkan.ad07XX.so)
+ *       Custom-Turnip-Whitebelyash (whitebelyash mainline/gen8 Turnip, libvulkan_freedreno.so)
+ *       Custom-Turnip-Nihui       (nihui mesa-turnip-android-driver, libvulkan_freedreno.so)
+ *       Custom-Turnip-Generic     (any other Mesa Turnip build)
+ *       Custom-PanVK-FristOneRR   (FristOneRR PanVK: v4.0+ Kraid GPU BC->ASTC/EAC vs <4.0 ETC2)
+ *       Custom-PanVK-Zenithblue   (zenithblue panvk-kbase: v26.3+/lowmem AFBC/AFRC BC vs older)
+ *       Custom-PanVK-JimVulkan    (JimVulkan mali-panvk: upstream Mesa -> hardware BC->ETC2/EAC)
+ *       Custom-PanVK-Generic      (any other Mesa PanVK -> safe hardware BC->ETC2/EAC)
+ *       Custom-Unknown            (unrecognized custom ICD)
  */
 #ifndef FF13_GPU_PROFILE_H
 #define FF13_GPU_PROFILE_H
 
+#include <cctype>
 #include <cstdint>
 #include <cstring>
 
 namespace ff13 {
 
+enum GpuDriverOrigin : int {
+  DRIVER_ORIGIN_STOCK  = 0,
+  DRIVER_ORIGIN_CUSTOM = 1,
+};
+
+enum CustomDriverKind : int {
+  CUSTOM_DRIVER_NONE                = 0,
+  CUSTOM_DRIVER_QUALCOMM_ADPKG      = 1,
+  CUSTOM_DRIVER_TURNIP_KIMCHI       = 2,
+  CUSTOM_DRIVER_TURNIP_KIMCHI_GMEM  = 3,
+  CUSTOM_DRIVER_TURNIP_KIMCHI_SYSMEM= 4,
+  CUSTOM_DRIVER_TURNIP_MRPURPLE     = 5,
+  CUSTOM_DRIVER_TURNIP_WEABCHAN     = 6,
+  CUSTOM_DRIVER_TURNIP_WHITEBELYASH = 7,
+  CUSTOM_DRIVER_TURNIP_NIHUI        = 8,
+  CUSTOM_DRIVER_TURNIP_GENERIC      = 9,
+  CUSTOM_DRIVER_PANVK_FRISTONERR    = 10,
+  CUSTOM_DRIVER_PANVK_ZENITHBLUE    = 11,
+  CUSTOM_DRIVER_PANVK_JIMVULKAN     = 12,
+  CUSTOM_DRIVER_PANVK_GENERIC       = 13,
+  CUSTOM_DRIVER_UNKNOWN             = 14,
+};
+
 enum GpuProfileId : int {
-  GPU_PROFILE_GENERIC_MOBILE     = 0,
-  GPU_PROFILE_ADRENO_TURNIP      = 1,
-  GPU_PROFILE_ADRENO_STOCK_6XX   = 2,
-  GPU_PROFILE_ADRENO_STOCK_7XX   = 3,
-  GPU_PROFILE_MALI_LEGACY_PROP   = 4, /* Bifrost / Valhall Gen 1-2: G52, G57, G68, G76, G77 */
-  GPU_PROFILE_MALI_MODERN_PROP   = 5, /* Valhall Gen 3-4 / 5th-Gen: G610, G615, G710, G715, G720, Immortalis */
-  GPU_PROFILE_MALI_PANVK         = 6, /* Mesa PanVK on ARM Mali */
+  /* Stock System Vulkan profiles */
+  GPU_PROFILE_STOCK_GENERIC               = 0,
+  GPU_PROFILE_STOCK_ADRENO_6XX            = 1,
+  GPU_PROFILE_STOCK_ADRENO_7XX            = 2,
+  GPU_PROFILE_STOCK_MALI_LEGACY           = 3, /* Bifrost / Valhall Gen 1-2: G52, G57, G68, G76, G77 */
+  GPU_PROFILE_STOCK_MALI_MODERN           = 4, /* Valhall Gen 3-4 / 5th-Gen: G610, G615, G710, G715, G720, Immortalis */
+  /* Custom AdrenoTools Vulkan driver profiles */
+  GPU_PROFILE_CUSTOM_QUALCOMM_ADPKG       = 10,
+  GPU_PROFILE_CUSTOM_TURNIP_KIMCHI        = 11,
+  GPU_PROFILE_CUSTOM_TURNIP_KIMCHI_GMEM   = 12,
+  GPU_PROFILE_CUSTOM_TURNIP_KIMCHI_SYSMEM = 13,
+  GPU_PROFILE_CUSTOM_TURNIP_MRPURPLE      = 14,
+  GPU_PROFILE_CUSTOM_TURNIP_WEABCHAN      = 15,
+  GPU_PROFILE_CUSTOM_TURNIP_WHITEBELYASH  = 16,
+  GPU_PROFILE_CUSTOM_TURNIP_NIHUI         = 17,
+  GPU_PROFILE_CUSTOM_TURNIP_GENERIC       = 18,
+  GPU_PROFILE_CUSTOM_PANVK_FRISTONERR     = 19,
+  GPU_PROFILE_CUSTOM_PANVK_ZENITHBLUE     = 20,
+  GPU_PROFILE_CUSTOM_PANVK_JIMVULKAN      = 21,
+  GPU_PROFILE_CUSTOM_PANVK_GENERIC        = 22,
+  GPU_PROFILE_CUSTOM_UNKNOWN              = 23,
 };
 
 struct GpuProfileInput {
   uint32_t    vendorId;
-  uint32_t    driverId;        /* VkDriverId (18=Turnip, 20=PanVK, 9=ARM proprietary, etc.) */
-  uint32_t    apiVersion;      /* VK_MAKE_VERSION(major, minor, patch) */
-  bool        shaderClipDist;  /* VkPhysicalDeviceFeatures::shaderClipDistance */
+  uint32_t    driverId;         /* VkDriverId (8=Qualcomm, 9=ARM, 18=Turnip, 20=PanVK) */
+  uint32_t    apiVersion;       /* VK_MAKE_VERSION(major, minor, patch) */
+  bool        shaderClipDist;   /* VkPhysicalDeviceFeatures::shaderClipDistance */
+  bool        isCustomDriver;   /* true when loaded via libadrenotools (FF13_GPU_DRIVER) */
   const char* deviceName;
   const char* driverName;
+  const char* driverInfo;       /* VkPhysicalDeviceDriverProperties::driverInfo */
+  const char* customKindHint;   /* FF13_GPU_DRIVER_KIND from GpuDrivers.java */
+  const char* customMetaName;   /* FF13_GPU_DRIVER_META_NAME */
+  const char* customMetaAuthor; /* FF13_GPU_DRIVER_META_AUTHOR */
+  const char* customMetaVersion;/* FF13_GPU_DRIVER_META_VER */
+  const char* customLibName;    /* FF13_GPU_DRIVER_LIB_NAME */
 };
 
 struct GpuProfileConfig {
-  GpuProfileId id;
-  const char*  name;
-  bool         isProprietaryMali;
-  bool         isPanVk;
-  bool         disableRobustness2;    /* ARM proprietary VBO sub-alloc zero-clamping guard */
-  bool         allowGpl;              /* Allow VK_EXT_graphics_pipeline_library if fastLinking=1 */
-  bool         preferEtc2OverBc;      /* Force hardware BC->ETC2/EAC over software-emulated BC (PanVK) */
-  bool         maliLegacyStrictD3d9;  /* strictPow=1, floatEmu=1, lenientClear=0, invPos=1, samplerSpec=1 */
-  bool         maliModernFastD3d9;    /* Fast Mali Valhall/5th-Gen: lenientClear=1, floatEmu=0, strictPow=0 */
-  bool         disableSamplerSpec;    /* Qualcomm Adreno proprietary QGLCCompileToIRShader crash guard */
+  GpuProfileId     id;
+  GpuDriverOrigin  origin;
+  CustomDriverKind customKind;
+  const char*      name;
+  const char*      originName;
+  bool             isProprietaryMali;
+  bool             isPanVk;
+  bool             isTurnip;
+  bool             isQualcommProprietary;
+  bool             disableRobustness2;    /* ARM proprietary VBO sub-alloc zero-clamping guard */
+  bool             allowGpl;              /* Allow VK_EXT_graphics_pipeline_library if fastLinking=1 */
+  bool             preferEtc2OverBc;      /* Force hardware BC->ETC2/EAC over uncompressed SW BC */
+  bool             maliLegacyStrictD3d9;  /* strictPow=1, floatEmu=1, lenientClear=0, invPos=1, samplerSpec=1 */
+  bool             maliModernFastD3d9;    /* Fast Mali Valhall/5th-Gen: lenientClear=1, floatEmu=0, strictPow=0 */
+  bool             disableSamplerSpec;    /* Qualcomm QGLCCompileToIRShader SIGSEGV guard (Stock & AdPkg) */
+  bool             useMesaShaderCache;    /* Mesa Turnip / PanVK disk shader cache */
+  bool             preferZeroStutterAsync;/* Prefer Full 3D Async (non-UI) for non-GPL drivers */
+  bool             tuDebugHardcoded;      /* Turnip build has hard-baked GMEM/SYSMEM binning */
 };
 
-inline bool str_contains(const char* haystack, const char* needle) {
-  return (haystack && needle && std::strstr(haystack, needle) != nullptr);
+inline bool str_contains_ci(const char* haystack, const char* needle) {
+  if (!haystack || !needle || !needle[0]) return false;
+  const size_t nlen = std::strlen(needle);
+  for (const char* p = haystack; *p; ++p) {
+    size_t i = 0;
+    while (i < nlen && p[i] != '\0' &&
+           std::tolower(static_cast<unsigned char>(p[i])) ==
+           std::tolower(static_cast<unsigned char>(needle[i]))) {
+      ++i;
+    }
+    if (i == nlen) return true;
+  }
+  return false;
+}
+
+inline bool str_eq_ci(const char* a, const char* b) {
+  if (!a || !b) return false;
+  while (*a && *b) {
+    if (std::tolower(static_cast<unsigned char>(*a)) !=
+        std::tolower(static_cast<unsigned char>(*b)))
+      return false;
+    ++a;
+    ++b;
+  }
+  return *a == '\0' && *b == '\0';
 }
 
 inline bool is_legacy_mali_name(const char* devName) {
   if (!devName) return false;
-  /* Legacy Bifrost / Valhall Gen 1-2 models that benefit from the proven G99-stable strict preset */
   static const char* const kLegacyTokens[] = {
     "Mali-G31", "Mali-G51", "Mali-G52", "Mali-G57", "Mali-G68",
     "Mali-G71", "Mali-G72", "Mali-G76", "Mali-G77", "Mali-G78",
     "Mali-T7",  "Mali-T8"
   };
   for (const char* tok : kLegacyTokens) {
-    if (std::strstr(devName, tok) != nullptr)
+    if (str_contains_ci(devName, tok))
       return true;
   }
   return false;
@@ -69,67 +159,318 @@ inline bool is_adreno_7xx_or_newer(const char* devName) {
   const char* p = std::strstr(devName, "Adreno");
   if (!p) return false;
   while (*p && (*p < '0' || *p > '9')) ++p;
-  if (*p >= '7' && *p <= '9') return true;
+  return (*p >= '7' && *p <= '9');
+}
+
+/* Extracts major version integer after 'v'/'V' (e.g., "v4.0.1" -> 4, "V.3.5" -> 3),
+ * ignoring Vulkan strings like "vk1.4" / "Vulkan 1.4". Returns -1 if not found. */
+inline int parse_major_version_v(const char* s) {
+  if (!s) return -1;
+  for (const char* p = s; *p; ++p) {
+    char c = static_cast<char>(std::tolower(static_cast<unsigned char>(*p)));
+    if (c != 'v') continue;
+    if (p > s && std::isalpha(static_cast<unsigned char>(p[-1]))) continue;
+    const char* q = p + 1;
+    if (*q == 'k' || *q == 'K' || *q == 'u' || *q == 'U') continue;
+    if (*q == '.') ++q;
+    if (*q >= '0' && *q <= '9') {
+      int val = 0;
+      while (*q >= '0' && *q <= '9') {
+        val = val * 10 + (*q - '0');
+        ++q;
+      }
+      return val;
+    }
+  }
+  return -1;
+}
+
+inline bool fristonerr_has_compressed_bc(const GpuProfileInput& in) {
+  /* FristOneRR PanVK v4.0.0+ introduces the Kraid compiler and GPU-side BC->ASTC/EAC
+   * compressed texture conversion (README explicitly advises not to double-emulate BC). */
+  if (str_contains_ci(in.driverInfo, "kraid") || str_contains_ci(in.customMetaName, "kraid"))
+    return true;
+  int maj = parse_major_version_v(in.customMetaVersion);
+  if (maj >= 4) return true;
+  maj = parse_major_version_v(in.customMetaName);
+  if (maj >= 4) return true;
+  maj = parse_major_version_v(in.driverInfo);
+  if (maj >= 4) return true;
   return false;
 }
 
-inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
-  constexpr uint32_t kVendorArm      = 0x13B5u;
-  constexpr uint32_t kVendorQualcomm = 0x5143u;
-  constexpr uint32_t kDrvArmProp     = 9u;  /* VK_DRIVER_ID_ARM_PROPRIETARY */
-  constexpr uint32_t kDrvMesaTurnip  = 18u; /* VK_DRIVER_ID_MESA_TURNIP */
-  constexpr uint32_t kDrvMesaPanvk   = 20u; /* VK_DRIVER_ID_MESA_PANVK */
-  constexpr uint32_t kVk13           = (1u << 22) | (3u << 12);
+inline bool zenithblue_has_compressed_bc(const GpuProfileInput& in) {
+  /* zenithblue-oss/panvk-kbase-android beta.18+, RC3/RC4-lowmem, and v26.3.x+ decode BC
+   * into compact AFBC/AFRC shadow images on the GPU (38-65% less RAM, 2x sampling speed). */
+  const char* fields[4] = {
+    in.customMetaVersion, in.customMetaName, in.driverInfo, in.customKindHint
+  };
+  for (const char* f : fields) {
+    if (!f) continue;
+    if (str_contains_ci(f, "lowmem") ||
+        str_contains_ci(f, "26.3") ||
+        str_contains_ci(f, "27.") ||
+        str_contains_ci(f, "beta.18")) {
+      return true;
+    }
+  }
+  return false;
+}
 
-  GpuProfileConfig out{};
-  out.id       = GPU_PROFILE_GENERIC_MOBILE;
-  out.name     = "Generic-Mobile";
-  out.allowGpl = true;
+inline CustomDriverKind resolve_custom_kind(const GpuProfileInput& in,
+                                            bool isPanVk,
+                                            bool isTurnip,
+                                            bool isQualcommProp) {
+  /* 1. Explicit hint from GpuDrivers.java (derived from meta.json + zip contents) */
+  if (in.customKindHint && in.customKindHint[0]) {
+    if (str_eq_ci(in.customKindHint, "qualcomm_adpkg"))       return CUSTOM_DRIVER_QUALCOMM_ADPKG;
+    if (str_eq_ci(in.customKindHint, "turnip_kimchi_gmem"))   return CUSTOM_DRIVER_TURNIP_KIMCHI_GMEM;
+    if (str_eq_ci(in.customKindHint, "turnip_kimchi_sysmem")) return CUSTOM_DRIVER_TURNIP_KIMCHI_SYSMEM;
+    if (str_eq_ci(in.customKindHint, "turnip_kimchi"))        return CUSTOM_DRIVER_TURNIP_KIMCHI;
+    if (str_eq_ci(in.customKindHint, "turnip_mrpurple"))      return CUSTOM_DRIVER_TURNIP_MRPURPLE;
+    if (str_eq_ci(in.customKindHint, "turnip_weabchan"))      return CUSTOM_DRIVER_TURNIP_WEABCHAN;
+    if (str_eq_ci(in.customKindHint, "turnip_whitebelyash"))  return CUSTOM_DRIVER_TURNIP_WHITEBELYASH;
+    if (str_eq_ci(in.customKindHint, "turnip_nihui"))         return CUSTOM_DRIVER_TURNIP_NIHUI;
+    if (str_eq_ci(in.customKindHint, "turnip_generic"))       return CUSTOM_DRIVER_TURNIP_GENERIC;
+    if (str_eq_ci(in.customKindHint, "panvk_fristonerr"))     return CUSTOM_DRIVER_PANVK_FRISTONERR;
+    if (str_eq_ci(in.customKindHint, "panvk_zenithblue"))     return CUSTOM_DRIVER_PANVK_ZENITHBLUE;
+    if (str_eq_ci(in.customKindHint, "panvk_jimvulkan"))      return CUSTOM_DRIVER_PANVK_JIMVULKAN;
+    if (str_eq_ci(in.customKindHint, "panvk_generic"))        return CUSTOM_DRIVER_PANVK_GENERIC;
+  }
 
-  const bool isPanVk =
-    (in.driverId == kDrvMesaPanvk) ||
-    str_contains(in.deviceName, "PanVK") ||
-    str_contains(in.deviceName, "panvk") ||
-    str_contains(in.deviceName, "Panfrost") ||
-    str_contains(in.driverName, "panvk") ||
-    str_contains(in.driverName, "PanVK") ||
-    str_contains(in.driverName, "panfrost");
-
-  const bool isTurnip =
-    (in.driverId == kDrvMesaTurnip) ||
-    str_contains(in.deviceName, "Turnip") ||
-    str_contains(in.driverName, "turnip") ||
-    str_contains(in.driverName, "Turnip") ||
-    (in.vendorId == kVendorQualcomm && str_contains(in.driverName, "Mesa"));
-
+  /* 2. Runtime Vulkan properties + meta.json / .so fallback */
   if (isPanVk) {
-    out.id               = GPU_PROFILE_MALI_PANVK;
-    out.name             = "Mali-PanVK";
-    out.isPanVk          = true;
-    out.allowGpl         = false; /* PanVK 4-part GPL causes blackscreen & RAM bloat */
-    out.preferEtc2OverBc = true;  /* Skip PanVK software BC emulation; use hardware ETC2/EAC (-1 GB RAM) */
-    return out;
+    if (str_contains_ci(in.customMetaAuthor, "FristOneRR") ||
+        str_contains_ci(in.customMetaName, "FristOneRR") ||
+        str_contains_ci(in.driverInfo, "FristOneRR"))
+      return CUSTOM_DRIVER_PANVK_FRISTONERR;
+    if (str_contains_ci(in.customMetaAuthor, "panvk-kbase") ||
+        str_contains_ci(in.customMetaAuthor, "zenithblue") ||
+        str_contains_ci(in.customMetaName, "panvk-kbase") ||
+        str_contains_ci(in.driverInfo, "PanVK-kbase") ||
+        str_contains_ci(in.customMetaVersion, "p01"))
+      return CUSTOM_DRIVER_PANVK_ZENITHBLUE;
+    if (str_contains_ci(in.customMetaAuthor, "JimVulkan") ||
+        str_contains_ci(in.customMetaName, "Bifrost and Valhall"))
+      return CUSTOM_DRIVER_PANVK_JIMVULKAN;
+    return CUSTOM_DRIVER_PANVK_GENERIC;
   }
 
   if (isTurnip) {
-    out.id       = GPU_PROFILE_ADRENO_TURNIP;
-    out.name     = "Adreno-Turnip";
-    out.allowGpl = true;
-    return out;
+    if (str_contains_ci(in.customLibName, "purple") ||
+        str_contains_ci(in.customMetaAuthor, "purple") ||
+        str_contains_ci(in.customMetaName, "purple") ||
+        str_contains_ci(in.driverInfo, "Purple"))
+      return CUSTOM_DRIVER_TURNIP_MRPURPLE;
+    if (str_contains_ci(in.customMetaAuthor, "whitebelyash") ||
+        str_contains_ci(in.customMetaName, "Mainline Turnip") ||
+        str_contains_ci(in.customMetaName, "Stable Turnip"))
+      return CUSTOM_DRIVER_TURNIP_WHITEBELYASH;
+    if (str_contains_ci(in.customMetaAuthor, "KIMCHI") ||
+        str_contains_ci(in.customMetaName, "KIMCHI") ||
+        (in.customLibName && std::strcmp(in.customLibName, "vulkan.ad07xx.so") == 0)) {
+      if (str_contains_ci(in.customMetaName, "GMEM"))   return CUSTOM_DRIVER_TURNIP_KIMCHI_GMEM;
+      if (str_contains_ci(in.customMetaName, "SYSMEM")) return CUSTOM_DRIVER_TURNIP_KIMCHI_SYSMEM;
+      return CUSTOM_DRIVER_TURNIP_KIMCHI;
+    }
+    if ((in.customLibName && std::strcmp(in.customLibName, "vulkan.ad07XX.so") == 0) ||
+        str_contains_ci(in.customMetaAuthor, "weab"))
+      return CUSTOM_DRIVER_TURNIP_WEABCHAN;
+    if (str_contains_ci(in.customMetaAuthor, "nihui") ||
+        str_contains_ci(in.customMetaName, "mesa-turnip-android"))
+      return CUSTOM_DRIVER_TURNIP_NIHUI;
+    return CUSTOM_DRIVER_TURNIP_GENERIC;
   }
 
-  if (in.vendorId == kVendorQualcomm) {
+  if (isQualcommProp || str_contains_ci(in.customLibName, "vulkan.adreno.so")) {
+    return CUSTOM_DRIVER_QUALCOMM_ADPKG;
+  }
+
+  return CUSTOM_DRIVER_UNKNOWN;
+}
+
+inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
+  constexpr uint32_t kVendorArm       = 0x13B5u;
+  constexpr uint32_t kVendorQualcomm  = 0x5143u;
+  constexpr uint32_t kDrvQualcommProp = 8u;  /* VK_DRIVER_ID_QUALCOMM_PROPRIETARY */
+  constexpr uint32_t kDrvArmProp      = 9u;  /* VK_DRIVER_ID_ARM_PROPRIETARY */
+  constexpr uint32_t kDrvMesaTurnip   = 18u; /* VK_DRIVER_ID_MESA_TURNIP */
+  constexpr uint32_t kDrvMesaPanvk    = 20u; /* VK_DRIVER_ID_MESA_PANVK */
+  constexpr uint32_t kVk13            = (1u << 22) | (3u << 12);
+
+  const bool isPanVk =
+    (in.driverId == kDrvMesaPanvk) ||
+    str_contains_ci(in.deviceName, "PanVK") ||
+    str_contains_ci(in.deviceName, "Panfrost") ||
+    str_contains_ci(in.driverName, "panvk") ||
+    str_contains_ci(in.driverName, "panfrost");
+
+  const bool isTurnip =
+    (in.driverId == kDrvMesaTurnip) ||
+    str_contains_ci(in.deviceName, "Turnip") ||
+    str_contains_ci(in.driverName, "turnip") ||
+    (in.vendorId == kVendorQualcomm && str_contains_ci(in.driverName, "Mesa"));
+
+  const bool isQualcommProp =
+    !isTurnip && ((in.driverId == kDrvQualcommProp) || (in.vendorId == kVendorQualcomm));
+
+  /* Any Turnip / PanVK ICD is always treated as Custom even if isCustomDriver flag wasn't set. */
+  const bool isCustom = in.isCustomDriver || isTurnip || isPanVk;
+
+  GpuProfileConfig out{};
+
+  if (isCustom) {
+    out.origin     = DRIVER_ORIGIN_CUSTOM;
+    out.originName = "Custom";
+    out.customKind = resolve_custom_kind(in, isPanVk, isTurnip, isQualcommProp);
+
+    switch (out.customKind) {
+      case CUSTOM_DRIVER_QUALCOMM_ADPKG:
+        out.id                     = GPU_PROFILE_CUSTOM_QUALCOMM_ADPKG;
+        out.name                   = "Custom-Qualcomm-AdPkg";
+        out.isQualcommProprietary  = true;
+        out.allowGpl               = true;  /* Gated on fastLinking=1 */
+        out.disableSamplerSpec     = true;  /* QGLC notllvm-glnext SIGSEGV guard */
+        out.useMesaShaderCache     = false; /* Proprietary QGLC, NOT Mesa */
+        out.preferZeroStutterAsync = true;
+        return out;
+
+      case CUSTOM_DRIVER_TURNIP_KIMCHI:
+        out.id                     = GPU_PROFILE_CUSTOM_TURNIP_KIMCHI;
+        out.name                   = "Custom-Turnip-Kimchi";
+        out.isTurnip               = true;
+        out.allowGpl               = true;
+        out.useMesaShaderCache     = true;
+        return out;
+
+      case CUSTOM_DRIVER_TURNIP_KIMCHI_GMEM:
+        out.id                     = GPU_PROFILE_CUSTOM_TURNIP_KIMCHI_GMEM;
+        out.name                   = "Custom-Turnip-Kimchi-GMEM";
+        out.isTurnip               = true;
+        out.allowGpl               = true;
+        out.useMesaShaderCache     = true;
+        out.tuDebugHardcoded       = true;
+        return out;
+
+      case CUSTOM_DRIVER_TURNIP_KIMCHI_SYSMEM:
+        out.id                     = GPU_PROFILE_CUSTOM_TURNIP_KIMCHI_SYSMEM;
+        out.name                   = "Custom-Turnip-Kimchi-SYSMEM";
+        out.isTurnip               = true;
+        out.allowGpl               = true;
+        out.useMesaShaderCache     = true;
+        out.tuDebugHardcoded       = true;
+        return out;
+
+      case CUSTOM_DRIVER_TURNIP_MRPURPLE:
+        out.id                     = GPU_PROFILE_CUSTOM_TURNIP_MRPURPLE;
+        out.name                   = "Custom-Turnip-MrPurple";
+        out.isTurnip               = true;
+        out.allowGpl               = true;
+        out.useMesaShaderCache     = true;
+        return out;
+
+      case CUSTOM_DRIVER_TURNIP_WEABCHAN:
+        out.id                     = GPU_PROFILE_CUSTOM_TURNIP_WEABCHAN;
+        out.name                   = "Custom-Turnip-WeabChan";
+        out.isTurnip               = true;
+        out.allowGpl               = true;
+        out.useMesaShaderCache     = true;
+        out.tuDebugHardcoded       = str_contains_ci(in.customMetaName, "experimental");
+        return out;
+
+      case CUSTOM_DRIVER_TURNIP_WHITEBELYASH:
+        out.id                     = GPU_PROFILE_CUSTOM_TURNIP_WHITEBELYASH;
+        out.name                   = "Custom-Turnip-Whitebelyash";
+        out.isTurnip               = true;
+        out.allowGpl               = true;
+        out.useMesaShaderCache     = true;
+        return out;
+
+      case CUSTOM_DRIVER_TURNIP_NIHUI:
+        out.id                     = GPU_PROFILE_CUSTOM_TURNIP_NIHUI;
+        out.name                   = "Custom-Turnip-Nihui";
+        out.isTurnip               = true;
+        out.allowGpl               = true;
+        out.useMesaShaderCache     = true;
+        return out;
+
+      case CUSTOM_DRIVER_TURNIP_GENERIC:
+        out.id                     = GPU_PROFILE_CUSTOM_TURNIP_GENERIC;
+        out.name                   = "Custom-Turnip-Generic";
+        out.isTurnip               = true;
+        out.allowGpl               = true;
+        out.useMesaShaderCache     = true;
+        return out;
+
+      case CUSTOM_DRIVER_PANVK_FRISTONERR:
+        out.id                     = GPU_PROFILE_CUSTOM_PANVK_FRISTONERR;
+        out.name                   = "Custom-PanVK-FristOneRR";
+        out.isPanVk                = true;
+        out.allowGpl               = false; /* PanVK 4-part GPL unstable on mobile Mali */
+        out.preferEtc2OverBc       = !fristonerr_has_compressed_bc(in);
+        out.useMesaShaderCache     = true;
+        out.preferZeroStutterAsync = true;
+        return out;
+
+      case CUSTOM_DRIVER_PANVK_ZENITHBLUE:
+        out.id                     = GPU_PROFILE_CUSTOM_PANVK_ZENITHBLUE;
+        out.name                   = "Custom-PanVK-Zenithblue";
+        out.isPanVk                = true;
+        out.allowGpl               = false;
+        out.preferEtc2OverBc       = !zenithblue_has_compressed_bc(in);
+        out.useMesaShaderCache     = true;
+        out.preferZeroStutterAsync = true;
+        return out;
+
+      case CUSTOM_DRIVER_PANVK_JIMVULKAN:
+        out.id                     = GPU_PROFILE_CUSTOM_PANVK_JIMVULKAN;
+        out.name                   = "Custom-PanVK-JimVulkan";
+        out.isPanVk                = true;
+        out.allowGpl               = false;
+        out.preferEtc2OverBc       = true;  /* Upstream Mesa PanVK lacks ASTC/AFBC lowmem BC */
+        out.useMesaShaderCache     = true;
+        out.preferZeroStutterAsync = true;
+        return out;
+
+      case CUSTOM_DRIVER_PANVK_GENERIC:
+        out.id                     = GPU_PROFILE_CUSTOM_PANVK_GENERIC;
+        out.name                   = "Custom-PanVK-Generic";
+        out.isPanVk                = true;
+        out.allowGpl               = false;
+        out.preferEtc2OverBc       = true;
+        out.useMesaShaderCache     = true;
+        out.preferZeroStutterAsync = true;
+        return out;
+
+      default:
+        out.id                     = GPU_PROFILE_CUSTOM_UNKNOWN;
+        out.name                   = "Custom-Unknown";
+        out.allowGpl               = true;
+        out.preferZeroStutterAsync = true;
+        return out;
+    }
+  }
+
+  /* ---- System Stock Vulkan Baseline (Universal) ---- */
+  out.origin                 = DRIVER_ORIGIN_STOCK;
+  out.originName             = "Stock";
+  out.customKind             = CUSTOM_DRIVER_NONE;
+  out.useMesaShaderCache     = false;
+  out.preferZeroStutterAsync = true; /* Universal Stock non-GPL zero-stutter async baseline */
+
+  if (isQualcommProp) {
     const bool is7xx = is_adreno_7xx_or_newer(in.deviceName);
-    out.id                 = is7xx ? GPU_PROFILE_ADRENO_STOCK_7XX : GPU_PROFILE_ADRENO_STOCK_6XX;
-    out.name               = is7xx ? "Adreno-Stock-7xx" : "Adreno-Stock-6xx";
-    out.allowGpl           = true; /* Dynamically gated on fastLinking=1 */
-    out.disableSamplerSpec = true; /* Prevent QGLCCompileToIRShader SIGSEGV */
+    out.id                    = is7xx ? GPU_PROFILE_STOCK_ADRENO_7XX : GPU_PROFILE_STOCK_ADRENO_6XX;
+    out.name                  = is7xx ? "Stock-Adreno-7xx" : "Stock-Adreno-6xx";
+    out.isQualcommProprietary = true;
+    out.allowGpl              = is7xx; /* Only allow GPL probe on Adreno 7xx/8xx+ (6xx Stock lacks fastLinking) */
+    out.disableSamplerSpec    = true;  /* Prevent QGLCCompileToIRShader SIGSEGV */
     return out;
   }
 
   const bool isPropMali =
     (in.driverId == kDrvArmProp) ||
-    (in.vendorId == kVendorArm && !isPanVk && !isTurnip && !str_contains(in.driverName, "Mesa"));
+    (in.vendorId == kVendorArm && !str_contains_ci(in.driverName, "Mesa"));
 
   if (isPropMali) {
     out.isProprietaryMali  = true;
@@ -142,17 +483,20 @@ inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
       is_legacy_mali_name(in.deviceName);
 
     if (legacy) {
-      out.id                   = GPU_PROFILE_MALI_LEGACY_PROP;
-      out.name                 = "Mali-Legacy-Proprietary";
+      out.id                   = GPU_PROFILE_STOCK_MALI_LEGACY;
+      out.name                 = "Stock-Mali-Legacy";
       out.maliLegacyStrictD3d9 = true;
     } else {
-      out.id                 = GPU_PROFILE_MALI_MODERN_PROP;
-      out.name               = "Mali-Modern-Proprietary";
+      out.id                 = GPU_PROFILE_STOCK_MALI_MODERN;
+      out.name               = "Stock-Mali-Modern";
       out.maliModernFastD3d9 = true;
     }
     return out;
   }
 
+  out.id       = GPU_PROFILE_STOCK_GENERIC;
+  out.name     = "Stock-Generic";
+  out.allowGpl = true; /* Dynamically gated on fastLinking=1 (e.g. Xclipse/RDNA) */
   return out;
 }
 

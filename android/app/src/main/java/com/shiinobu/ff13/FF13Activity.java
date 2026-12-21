@@ -11,7 +11,6 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.PerformanceHintManager;
 import android.os.PowerManager;
 import android.util.DisplayMetrics;
 import android.view.ViewGroup;
@@ -68,12 +67,12 @@ public class FF13Activity extends SDLActivity {
     private boolean audioFocusDucked = false;
     private boolean audioFocusLost = false;
 
-    private PerformanceHintManager.Session adpfSession;
+    // Native NDK ADPF (d3d9_bridge.cpp) tracks T1 + DxvkCsThread per frame directly.
     private final Handler thermalHandler = new Handler(Looper.getMainLooper());
     private final Runnable thermalPoller = new Runnable() {
         @Override
         public void run() {
-            pollThermalAndAdpf();
+            pollThermal();
             thermalHandler.postDelayed(this, 2000);
         }
     };
@@ -164,7 +163,6 @@ public class FF13Activity extends SDLActivity {
             });
         }
 
-        initAdpfSession();
         applyLiveNativeSettings();
     }
 
@@ -205,21 +203,7 @@ public class FF13Activity extends SDLActivity {
         }
     }
 
-    private void initAdpfSession() {
-        if (Build.VERSION.SDK_INT < 31) return;
-        try {
-            PerformanceHintManager phm = getSystemService(PerformanceHintManager.class);
-            if (phm != null) {
-                int[] tids = new int[] { android.os.Process.myTid() };
-                long targetNs = 33333333L; // 30 FPS nominal 3D target
-                adpfSession = phm.createHintSession(tids, targetNs);
-            }
-        } catch (Exception ignored) {
-            adpfSession = null;
-        }
-    }
-
-    private void pollThermalAndAdpf() {
+    private void pollThermal() {
         if (settings == null) return;
         int thermalStatus = 0;
         if (Build.VERSION.SDK_INT >= 29) {
@@ -259,15 +243,6 @@ public class FF13Activity extends SDLActivity {
 
         if (touchOverlay != null) {
             touchOverlay.setThermalInfo(tempC, backoffLevel, batteryPct);
-        }
-
-        if (Build.VERSION.SDK_INT >= 31 && adpfSession != null && settings.thermalControl()) {
-            try {
-                float ftMs = nativeGetFrameTimeMs();
-                if (ftMs > 1.0f && ftMs < 250.0f) {
-                    adpfSession.reportActualWorkDuration((long) (ftMs * 1_000_000.0f));
-                }
-            } catch (Exception ignored) {}
         }
     }
 
@@ -470,10 +445,6 @@ public class FF13Activity extends SDLActivity {
     @Override
     protected void onDestroy() {
         thermalHandler.removeCallbacks(thermalPoller);
-        if (Build.VERSION.SDK_INT >= 31 && adpfSession != null) {
-            try { adpfSession.close(); } catch (Exception ignored) {}
-            adpfSession = null;
-        }
         abandonGameAudioFocus();
         try { nativeFlushLog(); } catch (UnsatisfiedLinkError ignored) {}
         GpuDrivers.endedOnPurpose(this);

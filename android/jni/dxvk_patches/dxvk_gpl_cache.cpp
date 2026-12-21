@@ -337,6 +337,78 @@ bool gplHasCachedFragmentShader(VkDevice device, const DxvkShaderKey& fsKey) {
   return st.cachedFsKeys.find(hashShaderKeyForDevice(device, fsKey)) != st.cachedFsKeys.end();
 }
 
+bool gplHasExactFragmentLibrary(
+        VkDevice                       device,
+  const Rc<DxvkPipelineLayout>&        layout,
+  const DxvkGraphicsPipelineShaders&   shaders,
+  const DxvkGraphicsPipelineStateInfo& state,
+  const DxvkRenderPass*                renderPass,
+        uint32_t                       fsOutMask,
+        bool                           sampleShadingEnable) {
+  if (shaders.vs == nullptr || shaders.fs == nullptr || renderPass == nullptr || layout == nullptr)
+    return false;
+
+  VkSampleCountFlagBits sampleCount = VK_SAMPLE_COUNT_1_BIT;
+  if (state.ms.sampleCount())
+    sampleCount = VkSampleCountFlagBits(state.ms.sampleCount());
+  else if (state.rs.sampleCount())
+    sampleCount = VkSampleCountFlagBits(state.rs.sampleCount());
+
+  DxvkSpecConstants specData;
+  specData.set(uint32_t(DxvkSpecConstantId::RasterizerSampleCount), sampleCount, VK_SAMPLE_COUNT_1_BIT);
+  for (uint32_t i = 0; i < layout->bindingCount(); i++)
+    specData.set(i, state.bsBindingMask.test(i), true);
+  for (uint32_t i = 0; i < MaxNumRenderTargets; i++) {
+    if ((fsOutMask & (1u << i)) != 0) {
+      specData.set(uint32_t(DxvkSpecConstantId::ColorComponentMappings) + i,
+        state.omSwizzle[i].rIndex() << 0 | state.omSwizzle[i].gIndex() << 4 |
+        state.omSwizzle[i].bIndex() << 8 | state.omSwizzle[i].aIndex() << 12, 0x3210u);
+    }
+  }
+  for (uint32_t i = 0; i < MaxNumSpecConstants; i++)
+    specData.set(getSpecId(i), state.sc.specConstants[i], 0u);
+  VkSpecializationInfo specInfo = specData.getSpecInfo();
+
+  DxvkRenderPassFormat passFormat = renderPass->format();
+  uint32_t fsConsumed = shaders.fs->interfaceSlots().inputSlots;
+  uint32_t fsProvided = shaders.vs->interfaceSlots().outputSlots;
+  uint32_t fsUndefined = (fsProvided & fsConsumed) ^ fsConsumed;
+
+  bool fsDualSrc = state.omBlend[0].blendEnable() && (
+    util::isDualSourceBlendFactor(state.omBlend[0].srcColorBlendFactor()) ||
+    util::isDualSourceBlendFactor(state.omBlend[0].dstColorBlendFactor()) ||
+    util::isDualSourceBlendFactor(state.omBlend[0].srcAlphaBlendFactor()) ||
+    util::isDualSourceBlendFactor(state.omBlend[0].dstAlphaBlendFactor()));
+
+  bool depthWrite = state.ds.enableDepthWrite() && !util::isDepthReadOnlyLayout(passFormat.depth.layout);
+
+  FragKey fsKey{};
+  fsKey.device                = device;
+  fsKey.fsKey                 = shaders.fs->getShaderKey();
+  fsKey.layoutSig             = gplComputeLayoutSignature(layout.ptr());
+  fsKey.renderPass            = renderPass->getDefaultHandle();
+  fsKey.specHash              = hashSpecInfo(specInfo);
+  fsKey.undefinedInputs       = fsUndefined;
+  fsKey.sampleCount           = static_cast<uint32_t>(sampleCount);
+  fsKey.sampleMask            = state.ms.sampleMask();
+  fsKey.depthCompareOp        = static_cast<uint32_t>(state.ds.depthCompareOp());
+  fsKey.front                 = state.dsFront.state();
+  fsKey.back                  = state.dsBack.state();
+  fsKey.depthTestEnable       = state.ds.enableDepthTest() ? 1 : 0;
+  fsKey.depthWriteEnable      = depthWrite ? 1 : 0;
+  fsKey.depthBoundsTestEnable = state.ds.enableDepthBoundsTest() ? 1 : 0;
+  fsKey.stencilTestEnable     = state.ds.enableStencilTest() ? 1 : 0;
+  fsKey.dynDepthBounds        = state.useDynamicDepthBounds() ? 1 : 0;
+  fsKey.dynStencilRef         = state.useDynamicStencilRef() ? 1 : 0;
+  fsKey.sampleShadingEnable   = sampleShadingEnable ? 1 : 0;
+  fsKey.alphaToCoverage       = state.ms.enableAlphaToCoverage() ? 1 : 0;
+  fsKey.fsDualSrcBlend        = fsDualSrc ? 1 : 0;
+
+  auto& st = gplState();
+  std::lock_guard<std::mutex> lk(st.mtx);
+  return st.fsLibs.find(fsKey) != st.fsLibs.end();
+}
+
 VkPipeline gplCreateOrLinkPipeline(
   const Rc<vk::DeviceFn>&              vkd,
         VkPipelineCache                pipeCache,

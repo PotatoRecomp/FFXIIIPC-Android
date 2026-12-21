@@ -15,11 +15,13 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
 #include <map>
 #include <mutex>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -29,6 +31,12 @@
 #include <errno.h>
 #include <sys/stat.h>
 #include <time.h>
+#ifdef __ANDROID__
+#include <dlfcn.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 #endif
 
 #ifdef FF13_PGO_GENERATE
@@ -78,10 +86,12 @@ static std::atomic<uint32_t> g_d3d9_create_count{0};
 static int      g_perf_stats_init = 0;
 static int      g_perf_stats_on   = 0;
 #ifdef __ANDROID__
-extern "C" void ff13_dxvk_get_shader_compile_status(uint32_t *pending, uint32_t *compiled);
-extern "C" void ff13_dxvk_wait_shader_prewarm(uint32_t max_ms);
-extern "C" int  ff13_dxvk_has_gpl(void);
-extern "C" int  ff13_dxvk_prefer_etc2(void);
+extern "C" void     ff13_dxvk_get_shader_compile_status(uint32_t *pending, uint32_t *compiled);
+extern "C" uint32_t ff13_dxvk_get_hud_shader_pending(void);
+extern "C" void     ff13_dxvk_wait_shader_prewarm(uint32_t max_ms);
+extern "C" int      ff13_dxvk_has_gpl(void);
+extern "C" int      ff13_dxvk_prefer_etc2(void);
+extern "C" int32_t  ff13_dxvk_get_cs_thread_tid(void);
 #endif
 
 static uint32_t g_frame_draws     = 0;
@@ -92,9 +102,7 @@ static std::atomic<uint32_t> g_shaders_created_burst{0};
 
 extern "C" uint32_t rt_d3d9_get_shader_compile_pending(void) {
 #ifdef __ANDROID__
-    uint32_t pending = 0, compiled = 0;
-    ff13_dxvk_get_shader_compile_status(&pending, &compiled);
-    return pending;
+    return ff13_dxvk_get_hud_shader_pending();
 #else
     return 0u;
 #endif
@@ -969,6 +977,126 @@ static void enforce_fps_cap(void) {
 #endif
 }
 
+#ifdef __ANDROID__
+/* Native NDK ADPF (APerformanceHintManager, Android 12+ / API 31+) tracking the REAL
+ * render threads (T1 + DxvkCsThread) per frame instead of the idle Java UI thread.
+ * Loaded dynamically via dlsym so minSdk stays 28 with zero link-time dependency. */
+namespace {
+struct APerformanceHintManager;
+struct APerformanceHintSession;
+using PfnAdpfGetMgr    = APerformanceHintManager *(*)(void);
+using PfnAdpfCreate    = APerformanceHintSession *(*)(APerformanceHintManager *, const int32_t *, size_t, int64_t);
+using PfnAdpfUpdTarget = int (*)(APerformanceHintSession *, int64_t);
+using PfnAdpfReport    = int (*)(APerformanceHintSession *, int64_t);
+using PfnAdpfClose     = void (*)(APerformanceHintSession *);
+
+struct NativeAdpfState {
+    bool                     probed = false;
+    bool                     enabled = true;
+    PfnAdpfGetMgr            fnGetMgr = nullptr;
+    PfnAdpfCreate            fnCreate = nullptr;
+    PfnAdpfUpdTarget         fnUpdTarget = nullptr;
+    PfnAdpfReport            fnReport = nullptr;
+    PfnAdpfClose             fnClose = nullptr;
+    APerformanceHintSession *session = nullptr;
+    int32_t                  t1Tid = 0;
+    int32_t                  csTid = 0;
+    int64_t                  targetNs = 0;
+
+    ~NativeAdpfState() {
+        if (session && fnClose) {
+            fnClose(session);
+            session = nullptr;
+        }
+    }
+
+    static int64_t targetNsForCap(int fpsCap) {
+        if (fpsCap > 0 && fpsCap <= 35)
+            return 1000000000LL / (int64_t)fpsCap;
+        return 16666667LL; /* 60 FPS nominal budget when uncapped or > 35 */
+    }
+
+    void initOrUpdate(int fpsCap) {
+        if (!probed) {
+            probed = true;
+            const char *tc = std::getenv("FF13_THERMAL_CTRL");
+            enabled = !(tc && tc[0] == '0');
+            void *libAnd = dlopen("libandroid.so", RTLD_NOW | RTLD_NOLOAD);
+            if (!libAnd) libAnd = dlopen("libandroid.so", RTLD_NOW);
+            void *symHandle = libAnd ? libAnd : RTLD_DEFAULT;
+            fnGetMgr    = (PfnAdpfGetMgr)dlsym(symHandle, "APerformanceHint_getManager");
+            fnCreate    = (PfnAdpfCreate)dlsym(symHandle, "APerformanceHint_createSession");
+            fnUpdTarget = (PfnAdpfUpdTarget)dlsym(symHandle, "APerformanceHint_updateTargetWorkDuration");
+            fnReport    = (PfnAdpfReport)dlsym(symHandle, "APerformanceHint_reportActualWorkDuration");
+            fnClose     = (PfnAdpfClose)dlsym(symHandle, "APerformanceHint_closeSession");
+            if (!enabled || !fnGetMgr || !fnCreate || !fnReport) {
+                LOG("[adpf] Native NDK ADPF unavailable (enabled=%d lib=%p getMgr=%p create=%p report=%p)",
+                    enabled ? 1 : 0, libAnd, (void *)fnGetMgr, (void *)fnCreate, (void *)fnReport);
+            }
+        }
+        if (!enabled || !fnGetMgr || !fnCreate || !fnReport) return;
+
+        int32_t curT1 = (int32_t)syscall(SYS_gettid);
+        int32_t curCs = ff13_dxvk_get_cs_thread_tid();
+        int64_t wantTarget = targetNsForCap(fpsCap);
+
+        /* Recreate session once DxvkCsThread TID becomes available (frame #1 -> #2). */
+        if (session == nullptr || (csTid == 0 && curCs > 0 && curCs != curT1)) {
+            if (session && fnClose) {
+                fnClose(session);
+                session = nullptr;
+            }
+            APerformanceHintManager *mgr = fnGetMgr();
+            if (!mgr) {
+                static int s_logged_nomgr = 0;
+                if (!s_logged_nomgr++) LOG("[adpf] APerformanceHint_getManager returned null on this ROM/SoC");
+                return;
+            }
+            int32_t tids[2];
+            size_t count = 0;
+            if (curT1 > 0) tids[count++] = curT1;
+            if (curCs > 0 && curCs != curT1) tids[count++] = curCs;
+            if (count == 0) return;
+            session = fnCreate(mgr, tids, count, wantTarget);
+            if (session) {
+                t1Tid = curT1;
+                csTid = curCs;
+                targetNs = wantTarget;
+                LOG("[adpf] Native NDK PerformanceHintSession active (T1=%d, DxvkCsThread=%d, target=%.2f ms)",
+                    t1Tid, csTid, (double)targetNs / 1000000.0);
+            } else {
+                static int s_logged_nosess = 0;
+                if (!s_logged_nosess++) {
+                    LOG("[adpf] APerformanceHint_createSession returned null (T1=%d, DxvkCsThread=%d) — Power HAL unsupported on this ROM, disabling ADPF", curT1, curCs);
+                }
+                if (curCs > 0 || curT1 > 0) {
+                    enabled = false;
+                }
+            }
+            return;
+        }
+
+        if (session && fnUpdTarget && wantTarget != targetNs) {
+            if (fnUpdTarget(session, wantTarget) == 0) {
+                targetNs = wantTarget;
+            }
+        }
+    }
+
+    void reportWorkUs(uint64_t workUs, int fpsCap) {
+        initOrUpdate(fpsCap);
+        if (!session || !fnReport || workUs < 500ull) return;
+        int64_t ns = (int64_t)workUs * 1000LL;
+        if (ns < 1000000LL) ns = 1000000LL;
+        if (ns > 100000000LL) ns = 100000000LL;
+        fnReport(session, ns);
+    }
+};
+
+NativeAdpfState g_native_adpf;
+} // namespace
+#endif
+
 static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uint64_t present_us) {
 #ifdef __ANDROID__
     /* Upfront zone-load shader pre-warming (non-GPL Hybrid Fallback only):
@@ -1007,6 +1135,9 @@ static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uin
     static uint32_t s_win_ms = 0;
     static uint32_t s_win_frames = 0;
     static uint64_t s_last_frame_us = 0;
+#ifdef __ANDROID__
+    static uint64_t s_adpf_work_start_us = 0;
+#endif
     static uint64_t s_perf_wall_us = 0;
     static uint64_t s_perf_wait_us = 0;
     static uint64_t s_perf_pres_us = 0;
@@ -1017,7 +1148,18 @@ static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uin
     static uint32_t s_perf_frames = 0;
     static uint32_t s_slow_34 = 0, s_slow_51 = 0, s_slow_100 = 0;
 
+#ifdef __ANDROID__
+    uint64_t pre_cap_us = d3d_now_us();
+    if (s_adpf_work_start_us != 0 && pre_cap_us > s_adpf_work_start_us &&
+        !g_game_paused.load(std::memory_order_relaxed)) {
+        g_native_adpf.reportWorkUs(pre_cap_us - s_adpf_work_start_us,
+                                   g_fps_cap.load(std::memory_order_relaxed));
+    }
+#endif
     enforce_fps_cap();
+#ifdef __ANDROID__
+    s_adpf_work_start_us = d3d_now_us();
+#endif
     rt_gfx_latch_frame();
     uint64_t n = g_present_count.fetch_add(1u, std::memory_order_relaxed) + 1u;
     uint32_t now_ms = d3d_now_ms();
@@ -1099,6 +1241,9 @@ static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uin
         s_win_ms = d3d_now_ms();
         s_win_frames = 0;
         s_last_frame_us = d3d_now_us();
+#ifdef __ANDROID__
+        s_adpf_work_start_us = s_last_frame_us;
+#endif
         (void)rt_perf_take_t1_wait_us();
     }
     for (int i = 0; i < g_rt_cfg.dump_frame_count; ++i) {
@@ -2379,12 +2524,10 @@ static inline void encode_etc2_color(const uint8_t px[16][4], bool punchthrough,
     memcpy(dst, bestBlk, 8);
 }
 
-static void bc_transcode_to_etc2(D3DFORMAT src_fmt, D3DFORMAT dst_fmt,
-                                 const uint8_t *src, uint8_t *dst,
-                                 uint32_t w, uint32_t h, INT dst_pitch, uint32_t src_pitch = 0) {
-    if (!src || !dst || !w || !h || dst_pitch <= 0) return;
-    uint32_t bw = (w + 3u) / 4u;
-    uint32_t bh = (h + 3u) / 4u;
+static void bc_transcode_rows_etc2(D3DFORMAT src_fmt, D3DFORMAT dst_fmt,
+                                   const uint8_t *src, uint8_t *dst,
+                                   uint32_t bw, uint32_t by_begin, uint32_t by_end,
+                                   INT dst_pitch, size_t src_stride) {
     bool is_bc1 = (src_fmt == D3DFMT_DXT1);
     bool is_bc2 = (src_fmt == D3DFMT_DXT2 || src_fmt == D3DFMT_DXT3);
     bool is_bc3 = (src_fmt == D3DFMT_DXT4 || src_fmt == D3DFMT_DXT5);
@@ -2392,9 +2535,8 @@ static void bc_transcode_to_etc2(D3DFORMAT src_fmt, D3DFORMAT dst_fmt,
     bool is_bc5 = (src_fmt == (D3DFORMAT)MAKEFOURCC('A', 'T', 'I', '2'));
     size_t src_bsz = (is_bc1 || is_bc4) ? 8u : 16u;
     size_t dst_bsz = (dst_fmt == FF13_FMT_ETC2_RGB8A1 || dst_fmt == FF13_FMT_EAC_R11) ? 8u : 16u;
-    size_t src_stride = (src_pitch >= bw * src_bsz) ? (size_t)src_pitch : ((size_t)bw * src_bsz);
 
-    for (uint32_t by = 0; by < bh; ++by) {
+    for (uint32_t by = by_begin; by < by_end; ++by) {
         const uint8_t *row_src = src + (size_t)by * src_stride;
         uint8_t *row_dst = dst + (size_t)by * (size_t)dst_pitch;
         for (uint32_t bx = 0; bx < bw; ++bx) {
@@ -2477,6 +2619,156 @@ static void bc_transcode_to_etc2(D3DFORMAT src_fmt, D3DFORMAT dst_fmt,
                 }
             }
         }
+    }
+}
+
+/* Persistent 3-worker pool for parallelizing large (>= 256x256) BC->ETC2/EAC texture
+ * transcodes across spare CPU cores so zone-streaming texture uploads do not stall T1. */
+class BcTranscodePool {
+public:
+    static constexpr uint32_t kWorkers = 3u;
+
+    ~BcTranscodePool() {
+        {
+            std::lock_guard<std::mutex> lk(m_mtx);
+            m_stop = true;
+        }
+        m_cvWork.notify_all();
+        for (auto &t : m_threads) {
+            if (t.joinable()) t.join();
+        }
+    }
+
+    void dispatch(D3DFORMAT src_fmt, D3DFORMAT dst_fmt,
+                  const uint8_t *src, uint8_t *dst,
+                  uint32_t bw, uint32_t bh, INT dst_pitch, size_t src_stride) {
+        std::lock_guard<std::mutex> dispatchLk(m_dispatchMtx);
+        ensureStarted();
+
+        const uint32_t totalSlices = kWorkers + 1u;
+        const uint32_t baseRows = bh / totalSlices;
+        const uint32_t remRows  = bh % totalSlices;
+
+        uint32_t cur = 0u;
+        {
+            std::lock_guard<std::mutex> lk(m_mtx);
+            m_srcFmt    = src_fmt;
+            m_dstFmt    = dst_fmt;
+            m_src       = src;
+            m_dst       = dst;
+            m_bw        = bw;
+            m_dstPitch  = dst_pitch;
+            m_srcStride = src_stride;
+            for (uint32_t i = 0; i < kWorkers; ++i) {
+                uint32_t rows = baseRows + (i < remRows ? 1u : 0u);
+                m_sliceBegin[i] = cur;
+                m_sliceEnd[i]   = cur + rows;
+                cur += rows;
+            }
+            m_remaining = kWorkers;
+            m_generation++;
+        }
+        m_cvWork.notify_all();
+
+        /* T1 executes the final slice concurrently with the 3 workers. */
+        if (cur < bh) {
+            bc_transcode_rows_etc2(src_fmt, dst_fmt, src, dst, bw, cur, bh, dst_pitch, src_stride);
+        }
+
+        std::unique_lock<std::mutex> lk(m_mtx);
+        m_cvDone.wait(lk, [this]() { return m_remaining == 0u; });
+    }
+
+private:
+    std::mutex              m_dispatchMtx;
+    std::mutex              m_mtx;
+    std::condition_variable m_cvWork;
+    std::condition_variable m_cvDone;
+    std::vector<std::thread> m_threads;
+    bool                    m_started = false;
+    bool                    m_stop = false;
+    uint64_t                m_generation = 0u;
+    uint32_t                m_remaining = 0u;
+    uint32_t                m_sliceBegin[kWorkers] = {};
+    uint32_t                m_sliceEnd[kWorkers] = {};
+    D3DFORMAT               m_srcFmt = D3DFMT_UNKNOWN;
+    D3DFORMAT               m_dstFmt = D3DFMT_UNKNOWN;
+    const uint8_t          *m_src = nullptr;
+    uint8_t                *m_dst = nullptr;
+    uint32_t                m_bw = 0u;
+    INT                     m_dstPitch = 0;
+    size_t                  m_srcStride = 0u;
+
+    void ensureStarted() {
+        if (m_started) return;
+        m_started = true;
+        m_threads.reserve(kWorkers);
+        for (uint32_t i = 0; i < kWorkers; ++i) {
+            m_threads.emplace_back([this, i]() { workerLoop(i); });
+        }
+    }
+
+    void workerLoop(uint32_t idx) {
+#ifdef __ANDROID__
+        setpriority(PRIO_PROCESS, 0, 2);
+#endif
+        uint64_t lastGen = 0u;
+        while (true) {
+            uint32_t b0 = 0u, b1 = 0u, bw = 0u;
+            D3DFORMAT sf = D3DFMT_UNKNOWN, df = D3DFMT_UNKNOWN;
+            const uint8_t *src = nullptr;
+            uint8_t *dst = nullptr;
+            INT dp = 0;
+            size_t ss = 0u;
+            {
+                std::unique_lock<std::mutex> lk(m_mtx);
+                m_cvWork.wait(lk, [this, lastGen]() { return m_stop || m_generation != lastGen; });
+                if (m_stop) return;
+                lastGen = m_generation;
+                b0 = m_sliceBegin[idx];
+                b1 = m_sliceEnd[idx];
+                sf = m_srcFmt;
+                df = m_dstFmt;
+                src = m_src;
+                dst = m_dst;
+                bw = m_bw;
+                dp = m_dstPitch;
+                ss = m_srcStride;
+            }
+            if (b0 < b1) {
+                bc_transcode_rows_etc2(sf, df, src, dst, bw, b0, b1, dp, ss);
+            }
+            {
+                std::lock_guard<std::mutex> lk(m_mtx);
+                if (m_remaining > 0u && --m_remaining == 0u) {
+                    m_cvDone.notify_one();
+                }
+            }
+        }
+    }
+};
+
+static BcTranscodePool &bc_transcode_pool() {
+    static BcTranscodePool s_pool;
+    return s_pool;
+}
+
+static void bc_transcode_to_etc2(D3DFORMAT src_fmt, D3DFORMAT dst_fmt,
+                                 const uint8_t *src, uint8_t *dst,
+                                 uint32_t w, uint32_t h, INT dst_pitch, uint32_t src_pitch = 0) {
+    if (!src || !dst || !w || !h || dst_pitch <= 0) return;
+    uint32_t bw = (w + 3u) / 4u;
+    uint32_t bh = (h + 3u) / 4u;
+    bool is_bc1 = (src_fmt == D3DFMT_DXT1);
+    bool is_bc4 = (src_fmt == (D3DFORMAT)MAKEFOURCC('A', 'T', 'I', '1'));
+    size_t src_bsz = (is_bc1 || is_bc4) ? 8u : 16u;
+    size_t src_stride = (src_pitch >= bw * src_bsz) ? (size_t)src_pitch : ((size_t)bw * src_bsz);
+
+    /* Parallelize textures >= 256x256 (4096 blocks) across 4 threads (3 workers + T1). */
+    if ((uint64_t)bw * (uint64_t)bh >= 4096ull && bh >= 8u) {
+        bc_transcode_pool().dispatch(src_fmt, dst_fmt, src, dst, bw, bh, dst_pitch, src_stride);
+    } else {
+        bc_transcode_rows_etc2(src_fmt, dst_fmt, src, dst, bw, 0u, bh, dst_pitch, src_stride);
     }
 }
 

@@ -143,11 +143,14 @@ namespace dxvk {
         this->lenientClear ? 1 : 0, this->maxFrameLatency);
     }
 
-    /* Guard Qualcomm Adreno proprietary Vulkan 1.1/1.3 (libllvm-glnext.so QGLCCompileToIRShader SIGSEGV at 0x30
-     * when d3d9.forceSamplerTypeSpecConstants=True). */
+    /* Guard Qualcomm Adreno proprietary Vulkan 1.1/1.3/1.4 (both Stock and Custom AdPkg:
+     * libllvm-glnext.so / notllvm-glnext.so QGLCCompileToIRShader SIGSEGV at 0x30 when
+     * d3d9.forceSamplerTypeSpecConstants=True). */
     if (g_dxvkGpuProfile.disableSamplerSpec && this->forceSamplerTypeSpecConstants) {
       this->forceSamplerTypeSpecConstants = false;
-      Logger::info("D3D9Options: Adreno-Stock profile — forced forceSamplerTypeSpecConstants=0 to prevent QGLCCompileToIRShader crash");
+      Logger::info(str::format("D3D9Options: ",
+        g_dxvkGpuProfile.name ? g_dxvkGpuProfile.name : "Adreno",
+        " profile — forced forceSamplerTypeSpecConstants=0 to prevent QGLCCompileToIRShader crash"));
     }
 #endif
   }

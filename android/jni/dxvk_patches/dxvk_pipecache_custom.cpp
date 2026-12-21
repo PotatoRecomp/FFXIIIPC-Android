@@ -9,16 +9,20 @@
  */
 #include "dxvk_pipecache.h"
 
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifdef __ANDROID__
 #include <android/log.h>
+#include <sys/resource.h>
 #endif
 
 namespace {
@@ -32,12 +36,45 @@ struct GpuCacheIdentity {
 };
 
 std::mutex                   g_pc_mtx;
+std::mutex                   g_pc_save_thread_mtx;
+std::thread                  g_pc_save_thread;
+std::atomic<bool>            g_pc_async_busy{false};
+std::atomic<int64_t>         g_pc_last_async_ms{0};
 GpuCacheIdentity             g_pc_gpu;
 dxvk::Rc<dxvk::vk::DeviceFn> g_pc_vkd;
 VkPipelineCache              g_pc_handle      = VK_NULL_HANDLE;
 std::string                  g_pc_path;
 size_t                       g_pc_saved_size  = 0;
 bool                         g_pc_loaded_ok   = false;
+
+int64_t pc_now_ms() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+    std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+void join_async_saver() {
+  std::lock_guard<std::mutex> tlk(g_pc_save_thread_mtx);
+  if (g_pc_save_thread.joinable()) {
+    g_pc_save_thread.join();
+  }
+}
+
+bool write_blob_to_disk(const std::string &path, const std::vector<uint8_t> &data) {
+  if (path.empty() || data.size() < 32u) return false;
+  std::string tmpPath = path + ".tmp";
+  {
+    std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
+    if (!out) return false;
+    out.write(reinterpret_cast<const char *>(data.data()), static_cast<std::streamsize>(data.size()));
+    out.flush();
+    if (!out) return false;
+  }
+  if (std::rename(tmpPath.c_str(), path.c_str()) != 0) {
+    std::remove(tmpPath.c_str());
+    return false;
+  }
+  return true;
+}
 
 uint32_t fnv1a_str(const char *s) {
   uint32_t h = 2166136261u;
@@ -110,6 +147,10 @@ void save_cache_locked(bool force) {
     if (!(inPrecompile && force && sz >= 4096u))
       return;
   }
+  // Skip redundant full-blob disk rewrites when nothing meaningful changed (e.g. FF13's
+  // temporary 1x1 D3D9 probe device destroying its VkPipelineCache at startup).
+  if (!inPrecompile && g_pc_loaded_ok && g_pc_saved_size > 0 && sz <= g_pc_saved_size + 4096u)
+    return;
   if (!force && g_pc_saved_size > 0 && sz <= g_pc_saved_size + 4096u)
     return;
 
@@ -118,25 +159,64 @@ void save_cache_locked(bool force) {
     return;
   if (sz < 32)
     return;
+  data.resize(sz);
 
-  std::string tmpPath = g_pc_path + ".tmp";
-  {
-    std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
-    if (!out) return;
-    out.write(reinterpret_cast<const char *>(data.data()), static_cast<std::streamsize>(sz));
-    out.flush();
-    if (!out) return;
-  }
-  if (std::rename(tmpPath.c_str(), g_pc_path.c_str()) != 0) {
-    std::remove(tmpPath.c_str());
+  if (!write_blob_to_disk(g_pc_path, data))
     return;
-  }
   g_pc_saved_size = sz;
   g_pc_loaded_ok  = true;
 #ifdef __ANDROID__
   __android_log_print(ANDROID_LOG_INFO, "FF13Shader",
     "Saved VkPipelineCache: %.1f KB -> %s", (double)sz / 1024.0, g_pc_path.c_str());
 #endif
+}
+
+/* Snapshot VkPipelineCache bytes under g_pc_mtx, then release g_pc_mtx BEFORE writing
+ * to storage so neither DxvkCsThread nor state-cache workers ever block on disk I/O. */
+void save_cache_async_worker() {
+#ifdef __ANDROID__
+  setpriority(PRIO_PROCESS, 0, 15);
+#endif
+  std::vector<uint8_t> data;
+  std::string pathCopy;
+  size_t sz = 0;
+  {
+    std::lock_guard<std::mutex> lk(g_pc_mtx);
+    if (g_pc_vkd == nullptr || g_pc_handle == VK_NULL_HANDLE || g_pc_path.empty()) {
+      g_pc_async_busy.store(false, std::memory_order_release);
+      return;
+    }
+    if (g_pc_vkd->vkGetPipelineCacheData(g_pc_vkd->device(), g_pc_handle, &sz, nullptr) != VK_SUCCESS ||
+        sz < 32u || sz > (256u << 20)) {
+      g_pc_async_busy.store(false, std::memory_order_release);
+      return;
+    }
+    if (g_pc_loaded_ok && g_pc_saved_size >= 64u && sz <= g_pc_saved_size + 65536u) {
+      g_pc_async_busy.store(false, std::memory_order_release);
+      return;
+    }
+    data.resize(sz);
+    if (g_pc_vkd->vkGetPipelineCacheData(g_pc_vkd->device(), g_pc_handle, &sz, data.data()) != VK_SUCCESS ||
+        sz < 32u) {
+      g_pc_async_busy.store(false, std::memory_order_release);
+      return;
+    }
+    data.resize(sz);
+    pathCopy = g_pc_path;
+  }
+
+  if (write_blob_to_disk(pathCopy, data)) {
+    std::lock_guard<std::mutex> lk(g_pc_mtx);
+    if (g_pc_path == pathCopy) {
+      g_pc_saved_size = data.size();
+      g_pc_loaded_ok  = true;
+    }
+#ifdef __ANDROID__
+    __android_log_print(ANDROID_LOG_INFO, "FF13Shader",
+      "Async saved VkPipelineCache: %.1f KB -> %s", (double)data.size() / 1024.0, pathCopy.c_str());
+#endif
+  }
+  g_pc_async_busy.store(false, std::memory_order_release);
 }
 
 } // namespace
@@ -158,11 +238,30 @@ extern "C" __attribute__((visibility("default"))) void ff13_dxvk_set_active_gpu_
 }
 
 extern "C" __attribute__((visibility("default"))) void ff13_dxvk_flush_pipeline_cache(void) {
-  std::lock_guard<std::mutex> lk(g_pc_mtx);
-  save_cache_locked(false);
+  const char *preMode = std::getenv("FF13_PRECOMPILE_MODE");
+  if (preMode && preMode[0] == '1') {
+    join_async_saver();
+    std::lock_guard<std::mutex> lk(g_pc_mtx);
+    save_cache_locked(false);
+    return;
+  }
+  // Mid-gameplay: non-blocking background flush with 60s cooldown so disk I/O never hitches frames.
+  const int64_t nowMs = pc_now_ms();
+  const int64_t prevMs = g_pc_last_async_ms.load(std::memory_order_relaxed);
+  if (prevMs != 0 && (nowMs - prevMs) < 60000)
+    return;
+  if (g_pc_async_busy.exchange(true, std::memory_order_acq_rel))
+    return;
+  g_pc_last_async_ms.store(nowMs, std::memory_order_relaxed);
+  std::lock_guard<std::mutex> tlk(g_pc_save_thread_mtx);
+  if (g_pc_save_thread.joinable()) {
+    g_pc_save_thread.join();
+  }
+  g_pc_save_thread = std::thread(save_cache_async_worker);
 }
 
 extern "C" __attribute__((visibility("default"))) void ff13_dxvk_force_flush_pipeline_cache(void) {
+  join_async_saver();
   std::lock_guard<std::mutex> lk(g_pc_mtx);
   save_cache_locked(true);
 }
@@ -187,7 +286,10 @@ namespace dxvk {
       gpuSnap = g_pc_gpu;
     }
 
-    if (!path.empty()) {
+    const char *resetEnv = std::getenv("FF13_PRECOMPILE_RESET_CACHE");
+    const bool skipLoadForCleanPrecompile = (resetEnv && resetEnv[0] == '1');
+
+    if (!path.empty() && !skipLoadForCleanPrecompile) {
       std::ifstream in(path, std::ios::binary | std::ios::ate);
       if (in) {
         std::streamoff sz = in.tellg();
@@ -245,6 +347,7 @@ namespace dxvk {
 
 
   DxvkPipelineCache::~DxvkPipelineCache() {
+    join_async_saver();
     {
       std::lock_guard<std::mutex> lk(g_pc_mtx);
       if (g_pc_handle == m_handle) {

@@ -629,10 +629,22 @@ public class LauncherActivity extends Activity {
         } else if (reqCode == REQ_PICK_DRIVER) {
             try (InputStream in = getContentResolver().openInputStream(uri)) {
                 if (in == null) throw new Exception("Unable to open selected file");
-                GpuDrivers.Driver d = GpuDrivers.install(this, in);
+                String pickedName = "";
+                try (android.database.Cursor cur = getContentResolver().query(
+                        uri, new String[] { android.provider.OpenableColumns.DISPLAY_NAME }, null, null, null)) {
+                    if (cur != null && cur.moveToFirst()) {
+                        String n = cur.getString(0);
+                        if (n != null) pickedName = n;
+                    }
+                } catch (Exception ignored) {}
+                if (pickedName.isEmpty() && uri.getLastPathSegment() != null) {
+                    pickedName = new File(uri.getLastPathSegment()).getName();
+                }
+                GpuDrivers.Driver d = GpuDrivers.install(this, in, pickedName);
                 settings.setGpuDriverId(d.id);
-                FF13Log.logEvent(this, settings, "GPU DRIVER", "Installed & selected driver: " + d.label());
-                Toast.makeText(this, "Installed & selected driver: " + d.label(), Toast.LENGTH_LONG).show();
+                FF13Log.logEvent(this, settings, "GPU DRIVER",
+                    "Installed & selected [" + d.kindLabel() + "]: " + d.label());
+                Toast.makeText(this, "Installed [" + d.kindLabel() + "]: " + d.label(), Toast.LENGTH_LONG).show();
                 buildPage();
                 refreshVerify();
             } catch (Exception e) {

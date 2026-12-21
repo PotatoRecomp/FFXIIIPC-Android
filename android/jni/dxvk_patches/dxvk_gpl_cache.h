@@ -63,8 +63,20 @@ namespace dxvk {
     const DxvkGraphicsPipelineFlags&     flags,
     const DxvkGraphicsPipelineStateInfo& state);
 
+  /* Returns true when the exact fragment shader GPL library variant (matching renderPass,
+   * depth/stencil, sampleCount, spec constants & layout signature) is already resident in RAM,
+   * guaranteeing a sub-millisecond fast-link with zero synchronous shader/library compilation. */
+  bool gplHasExactFragmentLibrary(
+          VkDevice                       device,
+    const Rc<DxvkPipelineLayout>&        layout,
+    const DxvkGraphicsPipelineShaders&   shaders,
+    const DxvkGraphicsPipelineStateInfo& state,
+    const DxvkRenderPass*                renderPass,
+          uint32_t                       fsOutMask,
+          bool                           sampleShadingEnable);
+
   /* Returns true when the fragment shader already has at least one compiled GPL library
-   * handle resident in memory for this device (fast sub-ms link guaranteed). */
+   * handle resident in memory for this device. */
   bool gplHasCachedFragmentShader(
           VkDevice                       device,
     const DxvkShaderKey&                 fsKey);
