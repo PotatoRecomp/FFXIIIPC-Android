@@ -405,8 +405,8 @@ public final class SettingsPanel {
         TextView presetInfo = buildInfoDropdownBox(act,
             "Applies ONLY the 12 LIVE effects below (never turns off LSFG/FSR or requires Restart).\n"
             + "\u2022 Default: Original PC visuals.\n"
-            + "\u2022 Balanced: Half-Rate Shadows + Bloom ON; disables heavy DOF/Blur/VolLight.\n"
-            + "\u2022 Performance: Half-Rate Shadows, PostFX children OFF, Reduced Lighting, Mip +1.\n"
+            + "\u2022 Balanced: Shadows + Bloom ON; disables heavy DOF/Blur/VolLight.\n"
+            + "\u2022 Performance: Shadows & PostFX children OFF, Reduced Lighting, Mip +1.\n"
             + "\u2022 Ultra Raw: Maximum raw FPS (Shadows/PostFX/Particles/Fog OFF, Simple Lighting, Ultra Low Draw Distance). Note: dark caves/ruins (e.g. Lake Bresha) may appear pitch black without dynamic lighting — switch to Performance/Balanced there.");
         LinearLayout.LayoutParams piLp = new LinearLayout.LayoutParams(dp(act, 24), dp(act, 24));
         piLp.leftMargin = dp(act, 6);
@@ -529,16 +529,11 @@ public final class SettingsPanel {
         setSectionEnabled(postChildren, postFxOn);
         fxBody.addView(postChildren, matchWrap());
 
-        sectionLabel(act, fxBody, "Shadows",
-            "Half-Rate updates shadow maps every 2nd frame (flicker-free, cuts shadow GPU cost by 50%).",
-            inGame, false, true);
-        int[] shModes = new int[] { 1, 2, 0 };
-        int shIdx = s.gfxShadowsMode() == 1 ? 0 : (s.gfxShadowsMode() == 2 ? 1 : 2);
-        addChipRow(act, fxBody, new String[] { "Full", "Half-Rate", "Off" }, shIdx, idx -> {
-            s.setGfxShadowsMode(shModes[idx]);
-            notifyLive(cb);
-            refresh.run();
-        });
+        addToggle(act, fxBody, "Shadows",
+            "Dynamic character and environment shadow maps. Turn OFF for a solid GPU boost on mid/low-end devices.",
+            inGame, false, true, s.gfxShadows(), v -> {
+                s.setGfxShadows(v); notifyLive(cb); refresh.run();
+            });
 
         addToggle(act, fxBody, "VFX Particles",
             "Sparks, fire, magic trails, and environmental particles.",

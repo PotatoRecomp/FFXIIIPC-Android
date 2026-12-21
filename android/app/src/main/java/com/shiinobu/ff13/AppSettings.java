@@ -731,15 +731,15 @@ public final class AppSettings {
         return 1;
     }
 
-    // 0=Off, 1=Full (every frame), 2=Half-Rate (every 2nd frame, flicker-free)
+    // 0=Off, 1=On (legacy Half-Rate value 2 migrates cleanly to 1=On to avoid shadow flicker)
     public int gfxShadowsMode() {
         if (prefs.contains("gfx_shadows_mode")) {
-            return Math.max(0, Math.min(2, prefs.getInt("gfx_shadows_mode", 1)));
+            return prefs.getInt("gfx_shadows_mode", 1) != 0 ? 1 : 0;
         }
         return prefs.getBoolean("gfx_shadows", true) ? 1 : 0;
     }
     public void setGfxShadowsMode(int m) {
-        int c = Math.max(0, Math.min(2, m));
+        int c = (m != 0) ? 1 : 0;
         prefs.edit().putInt("gfx_shadows_mode", c).putBoolean("gfx_shadows", c != 0).commit();
     }
     public boolean gfxShadows()         { return gfxShadowsMode() != 0; }
@@ -791,10 +791,10 @@ public final class AppSettings {
         if (sh == 1 && bl && df && br && vl && pf && lt == 0 && pa && fg && tf == 0 && ld == 0 && dd == 0) {
             return 0;
         }
-        if (sh == 2 && bl && !df && !br && !vl && pf && lt == 0 && pa && fg && tf == 1 && ld == 0 && dd == 1) {
+        if (sh == 1 && bl && !df && !br && !vl && pf && lt == 0 && pa && fg && tf == 1 && ld == 0 && dd == 1) {
             return 1;
         }
-        if (sh == 2 && !bl && !df && !br && !vl && pf && lt == 1 && pa && fg && tf == 1 && ld == 1 && dd == 1) {
+        if (sh == 0 && !bl && !df && !br && !vl && pf && lt == 1 && pa && fg && tf == 1 && ld == 1 && dd == 1) {
             return 2;
         }
         if (sh == 0 && !bl && !df && !br && !vl && !pf && lt == 2 && !pa && !fg && tf == 2 && ld == 2 && dd == 4) {
@@ -892,7 +892,7 @@ public final class AppSettings {
              .putInt("gfx_mip_lod", 0)
              .putInt("gfx_draw_dist", 0);
         } else if (preset == 1) {
-            e.putInt("gfx_shadows_mode", 2)
+            e.putInt("gfx_shadows_mode", 1)
              .putBoolean("gfx_shadows", true)
              .putBoolean("gfx_bloom", true)
              .putBoolean("gfx_dof", false)
@@ -906,8 +906,8 @@ public final class AppSettings {
              .putInt("gfx_mip_lod", 0)
              .putInt("gfx_draw_dist", 1);
         } else if (preset == 2) {
-            e.putInt("gfx_shadows_mode", 2)
-             .putBoolean("gfx_shadows", true)
+            e.putInt("gfx_shadows_mode", 0)
+             .putBoolean("gfx_shadows", false)
              .putBoolean("gfx_bloom", false)
              .putBoolean("gfx_dof", false)
              .putBoolean("gfx_blur", false)

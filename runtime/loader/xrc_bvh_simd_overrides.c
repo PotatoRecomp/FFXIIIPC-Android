@@ -2038,9 +2038,8 @@ XRC_DEFINE_WRAP(F32F40, xo_00f32f40)
  * Ported from ps4star/XRC (Public Domain, ovr_game.c m_tree_visible).
  * Prevents characters/objects from blinking or vanishing during cutscenes
  * and slow mobile frames when Crystal Tools steps multiple 1/60s ticks at
- * once or cuts the camera, and notifies Half-Rate Shadows on camera cuts.
+ * once or cuts the camera.
  * ========================================================================= */
-extern void rt_gfx_notify_camera_cut(void);
 
 #define FF13_FV_NEAR   80.0f
 #define FF13_FV_SET    8192u
@@ -2130,13 +2129,6 @@ void rt_wrap_F061E0(CPU *c, void (*orig)(CPU *)) {
             if (s == FF13_FV_TREES) {
                 s = old;
                 s_fv_cam[s].tree = t;
-            } else if (s_fv_cam[s].used != 0u) {
-                float dx = e[0] - s_fv_cam[s].eye[0];
-                float dy = e[1] - s_fv_cam[s].eye[1];
-                float dz = e[2] - s_fv_cam[s].eye[2];
-                if (dx * dx + dy * dy + dz * dz > 9.0f) {
-                    rt_gfx_notify_camera_cut();
-                }
             }
             memcpy(s_fv_cam[s].eye, e, sizeof e);
             s_fv_cam[s].used = ++s_fv_used;

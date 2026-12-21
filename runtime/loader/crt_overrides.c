@@ -621,7 +621,7 @@ static int gfx_env_int(const char *name, int def_val, int lo, int hi) {
 
 void rt_gfx_init_from_env(void) {
     rt_gfx_set_opts(
-        gfx_env_int("FF13_GFX_SHADOWS",   1, 0, 2),
+        gfx_env_int("FF13_GFX_SHADOWS",   1, 0, 2) != 0 ? 1 : 0,
         gfx_env_int("FF13_GFX_BLOOM",     1, 0, 1),
         gfx_env_int("FF13_GFX_DOF",       1, 0, 1),
         gfx_env_int("FF13_GFX_BLUR",      1, 0, 1),
@@ -680,7 +680,7 @@ void rt_gfx_set_opts(int shadows, int bloom, int dof, int blur, int vol_light,
                      int postfx, int lighting_mode, int particles, int fog,
                      int tex_filter, int mip_lod_bias, int draw_distance) {
     RtGfxOpts next;
-    next.shadows          = (shadows < 0) ? 0 : (shadows > 2 ? 2 : shadows);
+    next.shadows          = shadows ? 1 : 0;
     next.bloom            = bloom ? 1 : 0;
     next.dof              = dof ? 1 : 0;
     next.blur             = blur ? 1 : 0;
@@ -797,49 +797,19 @@ void rt_wrap_CC37A0(CPU *c, void (*orig)(CPU *)) {
     orig(c);
 }
 
-static volatile int g_camera_cut_shadow_refresh = 0;
-
-void rt_gfx_notify_camera_cut(void) {
-    __atomic_store_n(&g_camera_cut_shadow_refresh, 2, __ATOMIC_RELEASE);
-}
-
 /* 0x00ECC280: DrawManager::DrawShadow (thiscall, ret 0).
  * Uses Square Enix's own [this + 0x870] shadow-enable gate so clean epilogue state always runs.
  * Mode 0=Off (clears [this+0x874] so main pass skips shadow sampling),
- * Mode 1=Full (every frame),
- * Mode 2=Half-Rate (re-renders shadow maps on even frames; skips render on odd frames while
- *                   preserving [this+0x874]=1 so the previous shadow map renders flicker-free;
- *                   forces immediate refresh after a cutscene camera hard cut).
+ * Mode 1=On (renders shadow maps every frame; Half-Rate removed to eliminate character shadow flicker).
  */
 void rt_wrap_ECC280(CPU *c, void (*orig)(CPU *)) {
-    int mode = g_rt_gfx.shadows;
-    if (mode == 1) {
+    if (g_rt_gfx.shadows) {
         orig(c);
         return;
     }
     uint32_t self_va = c->r[1];
     if (!rt_mem_is_valid_ptr(self_va + 0x870u, 8u)) {
         orig(c);
-        return;
-    }
-    if (mode == 2) {
-        static uint32_t s_shadow_tick = 0u;
-        uint32_t tick = s_shadow_tick++;
-        int cut_refresh = __atomic_load_n(&g_camera_cut_shadow_refresh, __ATOMIC_ACQUIRE);
-        if (cut_refresh > 0) {
-            __atomic_store_n(&g_camera_cut_shadow_refresh, cut_refresh - 1, __ATOMIC_RELEASE);
-            orig(c);
-            return;
-        }
-        /* Always render if shadow map was not yet populated ([this+0x874] == 0) or on even ticks. */
-        if ((tick & 1u) == 0u || M8(self_va + 0x874u) == 0u) {
-            orig(c);
-            return;
-        }
-        uint8_t orig_en = M8(self_va + 0x870u);
-        M8(self_va + 0x870u) = 0;
-        orig(c);
-        M8(self_va + 0x870u) = orig_en;
         return;
     }
     uint8_t orig_en = M8(self_va + 0x870u);
