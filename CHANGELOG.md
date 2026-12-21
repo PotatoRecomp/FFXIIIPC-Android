@@ -6,7 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 
 ---
 
-## [Unreleased] — Beta 16 (Chapter 1–12 Seed `16,328` Pipelines, Flicker-Free Async & Cache Compaction, Dimensity/Mali-G615 & PanVK `faux123` Fixes, LSFG `3x/4x` Pool Fix, Redesigned Precompile UI & FSR 1.0 RCAS White-Screen Fix)
+## [Unreleased] — Beta 17 (Beta 16 Regression Hotfix: Per-Driver Anti-Stutter Policy, Non-Blocking Gameplay, No False Re-Compiles)
+
+> **Scope note:** Fixes the Beta 16 field regression measured from Discord `#internal-access` / `#tester-report` tester logs (Infinix X6725 Mali-G57: Beta 13 `30.8 FPS` avg -> Beta 16 `9.5–11.6 FPS` with `56–80%` of play time in `>= 6 s`/60-frame stall windows; realme RMX3371 Adreno 650: Beta 14 `32.8 FPS` @720p -> Beta 16 `25.9 FPS` @540p, exit PSS `1079 -> 1425 MB`) and a forced `~7 min` re-compile, packaged into **Beta 17 (`versionCode 17`, `ff13-beta17-android-arm64.apk`)**. One root cause per commit.
+
+### Fixed
+- **Gameplay State-Cache Workers Starving `T1`/`DxvkCsThread` on Low-End SoCs ([ff13_gpu_profile.h](android/jni/dxvk_patches/ff13_gpu_profile.h), [dxvk_state_cache_custom.cpp](android/jni/dxvk_patches/dxvk_state_cache_custom.cpp)):**
+  - Root cause: Beta 15 replaced Beta 14's `0` gameplay state-cache workers (`FF13_HYBRID_PREWARMED=1`) with `1–2` silent workers, and Beta 16 raised them to `2–3` while doubling the seed to `16,328` pipelines, so on 2+6-core Mali/Unisoc SoCs three compiler threads competed with `T1` and `DxvkCsThread` for the whole session.
+  - Made the gameplay worker count a per-driver-path policy (`GpuProfileConfig::gameplayWarmWorkers`): `1` on `Stock-Adreno-6xx`/`Stock-Adreno-7xx` (the only path with a measured gain, Beta 15 Redmi Adreno 618) and `0` on every other Stock/Custom path, always `0` on low-RAM devices. `FF13_SC_WARM_WORKERS=0..3` overrides the policy for field A/B tests; the chosen count, profile and reason are logged to `ffxiiiimg_d3d9.log`.
+
+## [Beta 16] — 2026-12-21 (Chapter 1–12 Seed `16,328` Pipelines, Flicker-Free Async & Cache Compaction, Dimensity/Mali-G615 & PanVK `faux123` Fixes, LSFG `3x/4x` Pool Fix, Redesigned Precompile UI & FSR 1.0 RCAS White-Screen Fix)
 
 > **Scope note:** Resolves all Beta 15 field regressions reported in Discord `#internal-access` (character blink/smearing and `12 MB` cache bloat on Stock Mali, Dimensity 7300 `Mali-G615` misclassification, ADPF tied to Thermal Control, PanVK `faux123` `2 GB` RAM bloat, LSFG `3x/4x` `VK_ERROR_OUT_OF_POOL_MEMORY`, and unreadable `ShaderPrecompileActivity` UI) plus an AMD FSR 1.0 RCAS shader bug that turned white backgrounds grey with white logo halos on Adreno Stock, packaged into **Beta 16 (`versionCode 16`, `ff13-beta16-android-arm64.apk`)**.
 

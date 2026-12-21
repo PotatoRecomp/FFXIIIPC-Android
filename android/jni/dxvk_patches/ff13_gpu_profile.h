@@ -111,6 +111,7 @@ struct GpuProfileConfig {
   bool             useMesaShaderCache;    /* Mesa Turnip / PanVK disk shader cache */
   bool             preferZeroStutterAsync;/* Prefer Full 3D Async (non-UI) for non-GPL drivers */
   bool             tuDebugHardcoded;      /* Turnip build has hard-baked GMEM/SYSMEM binning */
+  uint32_t         gameplayWarmWorkers;   /* Silent state-cache workers during Hybrid-prewarmed gameplay */
 };
 
 inline bool str_contains_ci(const char* haystack, const char* needle) {
@@ -468,6 +469,9 @@ inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
     out.isQualcommProprietary = true;
     out.allowGpl              = is7xx; /* Only allow GPL probe on Adreno 7xx/8xx+ (6xx Stock lacks fastLinking) */
     out.disableSamplerSpec    = true;  /* Prevent QGLCCompileToIRShader SIGSEGV */
+    /* The only path with a measured gain from one gameplay materialization worker
+     * (Beta 15, Redmi 2209116AG Adreno 618 Stock: 51-58 FPS). Every other path runs 0. */
+    out.gameplayWarmWorkers   = 1u;
     return out;
   }
 

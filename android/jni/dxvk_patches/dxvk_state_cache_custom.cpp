@@ -2,6 +2,7 @@
 #include "dxvk_gpl_cache.h"
 #include "dxvk_pipemanager.h"
 #include "dxvk_state_cache.h"
+#include "ff13_gpu_profile.h"
 
 #include <mutex>
 #include <unordered_set>
@@ -150,6 +151,10 @@ extern "C" void ff13_dxvk_wait_shader_prewarm(uint32_t max_ms) {
 }
 
 namespace dxvk {
+
+#ifdef __ANDROID__
+  extern ff13::GpuProfileConfig g_dxvkGpuProfile;
+#endif
 
   static const Sha1Hash       g_nullHash      = Sha1Hash::compute(nullptr, 0);
   static const DxvkShaderKey  g_nullShaderKey = DxvkShaderKey();
@@ -355,12 +360,12 @@ namespace dxvk {
       numWorkers = device->config().numCompilerThreads;
 
 #ifdef __ANDROID__
-    // During standalone :precompile allow up to 4 compiler workers across all cores (2 on low-RAM).
-    // During active gameplay on Stock/non-GPL devices with a warm Hybrid VkPipelineCache
-    // (FF13_HYBRID_PREWARMED=1), keep 1-2 low-priority LITTLE-core workers active so zone-load
-    // CreateVertexShader/CreatePixelShader calls pre-materialize VkPipeline objects from
-    // vk_pipeline_cache_*.bin into RAM BEFORE first draw (eliminating 100-500 ms Present() stalls
-    // on DxvkCsThread when entering new zones/battles), while keeping the HUD shader counter silent.
+    // During standalone :precompile allow up to 6 compiler workers across all cores (2 on low-RAM).
+    // During gameplay with a warm Hybrid VkPipelineCache (FF13_HYBRID_PREWARMED=1) the number of
+    // silent materialization workers is a per-driver-path policy (GpuProfileConfig::gameplayWarmWorkers):
+    // 0 on every path except Stock Adreno (1). Eager workers compete with T1/DxvkCsThread for the
+    // CPU on 2+6-core Mali/Unisoc SoCs (Beta 16: 30.8 -> ~10 FPS), so low-RAM devices always get 0.
+    // FF13_SC_WARM_WORKERS=0..3 overrides the policy for field A/B tests.
     const char *preMode = std::getenv("FF13_PRECOMPILE_MODE");
     const bool inPrecompile = (preMode && preMode[0] == '1');
     const char *hybWarm = std::getenv("FF13_HYBRID_PREWARMED");
@@ -368,11 +373,16 @@ namespace dxvk {
     const char *lowRamEnv = std::getenv("FF13_PRECOMPILE_LOW_RAM");
     const bool lowRam = (lowRamEnv && lowRamEnv[0] == '1');
     if (hybridPrewarmed) {
-      g_ff13_sc_silent_warm.store(true, std::memory_order_relaxed);
-      const uint32_t warmWorkers = (lowRam || !detect_cpu_split(nullptr)) ? 2u : 3u;
+      uint32_t warmWorkers = lowRam ? 0u : g_dxvkGpuProfile.gameplayWarmWorkers;
+      const char *warmEnv = std::getenv("FF13_SC_WARM_WORKERS");
+      const bool warmOverride = (warmEnv && warmEnv[0] >= '0' && warmEnv[0] <= '3' && warmEnv[1] == '\0');
+      if (warmOverride)
+        warmWorkers = uint32_t(warmEnv[0] - '0');
       numWorkers = warmWorkers;
-      Logger::info(str::format("DXVK: Hybrid VkPipelineCache prewarmed — using ", numWorkers,
-        " silent LITTLE-core worker(s) for zero-stall VkPipeline materialization"));
+      g_ff13_sc_silent_warm.store(numWorkers > 0u, std::memory_order_relaxed);
+      Logger::info(str::format("DXVK: Hybrid VkPipelineCache prewarmed — ", numWorkers,
+        " silent gameplay worker(s) [profile=", g_dxvkGpuProfile.name ? g_dxvkGpuProfile.name : "?",
+        warmOverride ? ", FF13_SC_WARM_WORKERS override" : (lowRam ? ", low-RAM" : ""), "]"));
     } else {
       g_ff13_sc_silent_warm.store(false, std::memory_order_relaxed);
       if (inPrecompile) {
