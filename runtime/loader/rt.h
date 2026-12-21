@@ -337,6 +337,7 @@ void rt_affinity_init(void);
 void rt_affinity_pin_big_cores(void);
 void rt_affinity_pin_little_cores(void);
 void rt_affinity_allow_all_cores(void);
+int  rt_affinity_big_core_count(void);
 
 /* ---- Main runtime entry (called by entry_win.c / Android glue) ---- */
 int rt_main(int argc, char **argv);

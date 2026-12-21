@@ -143,7 +143,9 @@ public final class FF13Log {
           .append(" | Android ").append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT).append(")\n");
         if (settings != null && ctx != null) {
             GpuDrivers.Driver drv = GpuDrivers.find(ctx, settings.gpuDriverId());
+            DeviceProfile prof = DeviceProfile.detect(ctx);
             sb.append("Workspace: ").append(settings.gameDir())
+              .append(" | Profile: ").append(prof.profileCode).append(" (").append(prof.gpuRenderer.isEmpty() ? "?" : prof.gpuRenderer).append(")")
               .append(" | Render: ").append(settings.resWidth()).append("x").append(settings.resHeight())
               .append(" MSAA=").append(settings.msaaSamples())
               .append(" FpsCap=").append(settings.fpsCap())

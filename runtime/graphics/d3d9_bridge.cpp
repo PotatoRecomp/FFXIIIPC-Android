@@ -81,6 +81,7 @@ static int      g_perf_stats_on   = 0;
 extern "C" void ff13_dxvk_get_shader_compile_status(uint32_t *pending, uint32_t *compiled);
 extern "C" void ff13_dxvk_wait_shader_prewarm(uint32_t max_ms);
 extern "C" int  ff13_dxvk_has_gpl(void);
+extern "C" int  ff13_dxvk_prefer_etc2(void);
 #endif
 
 static uint32_t g_frame_draws     = 0;
@@ -529,8 +530,22 @@ void B_IDirect3D9_CreateDevice(CPU *c) {
         M32(pp_va + 32u), (unsigned)pp.PresentationInterval);
 
     IDirect3DDevice9 *dev = nullptr;
-    /* Let DXVK spawn its Vulkan/compiler threads on all CPU cores, then re-pin T1. */
-    rt_affinity_allow_all_cores();
+    /* On multi-big-core SoCs (>= 3 big cores, e.g. Dimensity 7300 4x A78 + 4x A55 or
+     * Snapdragon 7+/8 Gen 2/3), keep big-core affinity during CreateDevice so DXVK's
+     * DxvkCsThread runs on a spare big core instead of drifting onto LITTLE cores
+     * (shader compiler threads explicitly re-pin themselves to LITTLE cores). On 2-big
+     * SoCs, allow all cores so DxvkCsThread does not contend with T1. */
+    const int nbig = rt_affinity_big_core_count();
+    if (nbig >= 3) {
+        rt_affinity_pin_big_cores();
+        static int s_logged_cs_pin = 0;
+        if (!s_logged_cs_pin) {
+            s_logged_cs_pin = 1;
+            LOG("[affinity] DxvkCsThread pinned to %d big cores (multi-big SoC)", nbig);
+        }
+    } else {
+        rt_affinity_allow_all_cores();
+    }
     HRESULT hr = d3d->CreateDevice(adapter, dev_type, focus_hwnd, flags, &pp, &dev);
     rt_affinity_pin_big_cores();
     if (SUCCEEDED(hr)) d3d9_cache_reset(dev);
@@ -603,12 +618,24 @@ static int bc_probe_mode_for(IDirect3DDevice9 *d) {
     IDirect3D9 *d3d = nullptr;
     if (d && SUCCEEDED(d->GetDirect3D(&d3d)) && d3d) {
         int detected = 0;
-        if (SUCCEEDED(d3d->CheckDeviceFormat(0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, 0, D3DRTYPE_TEXTURE, D3DFMT_DXT1))) {
+#ifdef __ANDROID__
+        /* Mesa PanVK on ARM Mali advertises textureCompressionBC=1 via internal software/compute
+         * emulation (ARM Mali hardware lacks native BC decoders), bloating RAM by ~1 GB (2.2-2.4 GB).
+         * Prefer our 1:1 hardware BC->ETC2/EAC transcoder on PanVK so VRAM stays compact and native. */
+        const bool prefer_etc2 = (ff13_dxvk_prefer_etc2() != 0) && allow_etc2_transcode();
+        if (prefer_etc2 &&
+            SUCCEEDED(d3d->CheckDeviceFormat(0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, 0, D3DRTYPE_TEXTURE, FF13_FMT_ETC2_RGB8A1))) {
+            detected = 2;
+            LOG("[d3d9] PanVK/Mali software-BC guard: forcing hardware BC->ETC2/EAC transcoding (compact VRAM)");
+        }
+#endif
+        if (detected == 0 &&
+            SUCCEEDED(d3d->CheckDeviceFormat(0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, 0, D3DRTYPE_TEXTURE, D3DFMT_DXT1))) {
             detected = 1;
-        } else if (allow_etc2_transcode() &&
+        } else if (detected == 0 && allow_etc2_transcode() &&
                    SUCCEEDED(d3d->CheckDeviceFormat(0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, 0, D3DRTYPE_TEXTURE, FF13_FMT_ETC2_RGB8A1))) {
             detected = 2;
-        } else {
+        } else if (detected == 0) {
             detected = 3;
         }
         d3d->Release();
@@ -2527,10 +2554,25 @@ void B_IDirect3DDevice9_CreateVertexBuffer(CPU *c) {
     D3DPOOL pool = (D3DPOOL)ARG(4);
     uint32_t out_va = ARG(5);
 #ifdef DXVK_NATIVE
-    if (pool == D3DPOOL_MANAGED ||
-        (pool == D3DPOOL_DEFAULT && !(usage & D3DUSAGE_SOFTWAREPROCESSING))) {
+    /* Buffer placement policy (fixes mid-frame WaitForResource() GPU pipeline drains on partial locks):
+     *   - Guest D3DUSAGE_DYNAMIC (any size) or small/medium buffers (<= 256 KiB): use DIRECT mode
+     *     (D3DPOOL_DEFAULT | D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY) paired with full-shadow DISCARD.
+     *   - Large non-dynamic buffers (> 256 KiB): use D3DPOOL_DEFAULT WITHOUT DYNAMIC|WRITEONLY so
+     *     DXVK selects D3D9_COMMON_BUFFER_MAP_MODE_BUFFER, enabling per-subrange AllocTempBuffer()
+     *     staging uploads on contention with 0 WaitForResource(), 0 full-buffer copy, and 0 GPU race. */
+    constexpr UINT kSmallDynLimit = 262144u;
+    if (usage & D3DUSAGE_DYNAMIC) {
         pool = D3DPOOL_DEFAULT;
         usage |= D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY;
+    } else if (pool == D3DPOOL_MANAGED ||
+               (pool == D3DPOOL_DEFAULT && !(usage & D3DUSAGE_SOFTWAREPROCESSING))) {
+        if (length <= kSmallDynLimit) {
+            pool = D3DPOOL_DEFAULT;
+            usage |= D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY;
+        } else {
+            pool = D3DPOOL_DEFAULT;
+            usage &= ~(D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY);
+        }
     }
 #endif
     IDirect3DVertexBuffer9 *vb = nullptr;
@@ -2553,10 +2595,19 @@ void B_IDirect3DDevice9_CreateIndexBuffer(CPU *c) {
     D3DPOOL pool = (D3DPOOL)ARG(4);
     uint32_t out_va = ARG(5);
 #ifdef DXVK_NATIVE
-    if (pool == D3DPOOL_MANAGED ||
-        (pool == D3DPOOL_DEFAULT && !(usage & D3DUSAGE_SOFTWAREPROCESSING))) {
+    constexpr UINT kSmallDynLimit = 262144u;
+    if (usage & D3DUSAGE_DYNAMIC) {
         pool = D3DPOOL_DEFAULT;
         usage |= D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY;
+    } else if (pool == D3DPOOL_MANAGED ||
+               (pool == D3DPOOL_DEFAULT && !(usage & D3DUSAGE_SOFTWAREPROCESSING))) {
+        if (length <= kSmallDynLimit) {
+            pool = D3DPOOL_DEFAULT;
+            usage |= D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY;
+        } else {
+            pool = D3DPOOL_DEFAULT;
+            usage &= ~(D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY);
+        }
     }
 #endif
     IDirect3DIndexBuffer9 *ib = nullptr;

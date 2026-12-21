@@ -5,6 +5,7 @@
 #include "dxvk_device.h"
 #include "dxvk_gpl_cache.h"
 #include "dxvk_instance.h"
+#include "ff13_gpu_profile.h"
 #ifdef __ANDROID__
 #include <android/log.h>
 #endif
@@ -15,6 +16,8 @@ namespace dxvk {
   bool g_dxvkHasLoadStoreOpNone    = false;
   bool g_dxvkIsProprietaryMali     = false;
   bool g_dxvkHasShaderClipDistance = true;
+  bool g_dxvkPreferEtc2            = false;
+  ff13::GpuProfileConfig g_dxvkGpuProfile = {};
 #endif
   bool g_dxvkHasGpl             = false;
   bool g_dxvkHasGplFastLink     = false;
@@ -24,6 +27,22 @@ namespace dxvk {
 
   extern "C" __attribute__((visibility("default"))) int ff13_dxvk_has_gpl(void) {
     return (g_dxvkHasGpl && g_dxvkHasGplFastLink) ? 1 : 0;
+  }
+
+  extern "C" __attribute__((visibility("default"))) int ff13_dxvk_prefer_etc2(void) {
+#ifdef __ANDROID__
+    return g_dxvkPreferEtc2 ? 1 : 0;
+#else
+    return 0;
+#endif
+  }
+
+  extern "C" __attribute__((visibility("default"))) const char* ff13_dxvk_gpu_profile_name(void) {
+#ifdef __ANDROID__
+    return (g_dxvkGpuProfile.name && g_dxvkGpuProfile.name[0]) ? g_dxvkGpuProfile.name : "Generic-Mobile";
+#else
+    return "Desktop";
+#endif
   }
   
   DxvkAdapter::DxvkAdapter(
@@ -340,29 +359,46 @@ namespace dxvk {
       devExtensions.extExtendedDynamicState.setMode(DxvkExtMode::Disabled);
     }
 
-    // Detect proprietary ARM Mali Vulkan drivers (vendorID 0x13B5, non-Mesa/PanVK).
-    // ARM's proprietary driver exhibits VBO zero-clamping bugs when VK_EXT_robustness2
-    // robustBufferAccess2 is combined with sub-allocated DxvkBuffer slices.
-    const char* devName = m_deviceInfo.core.properties.deviceName;
-    const char* drvName = m_deviceInfo.khrDeviceDriverProperties.driverName;
-    const uint32_t drvId = static_cast<uint32_t>(m_deviceInfo.khrDeviceDriverProperties.driverID);
-    constexpr uint32_t kVkDriverIdMesaTurnip = 18u;
-    constexpr uint32_t kVkDriverIdMesaPanvk  = 20u;
-    const bool isPanVk =
-      (devName && (std::strstr(devName, "PanVK") || std::strstr(devName, "Panfrost") || std::strstr(devName, "panvk"))) ||
-      (drvName && (std::strstr(drvName, "panvk") || std::strstr(drvName, "PanVK") || std::strstr(drvName, "panfrost"))) ||
-      (drvId == kVkDriverIdMesaPanvk);
-    const bool isMesaOrPanVk =
-      isPanVk ||
-      (devName && std::strstr(devName, "Turnip")) ||
-      (drvName && (std::strstr(drvName, "Mesa") || std::strstr(drvName, "turnip"))) ||
-      (drvId == kVkDriverIdMesaTurnip);
-    const bool isProprietaryMali =
-      (m_deviceInfo.khrDeviceDriverProperties.driverID == VK_DRIVER_ID_ARM_PROPRIETARY) ||
-      ((m_deviceInfo.core.properties.vendorID == 0x13B5u) && !isMesaOrPanVk);
-    g_dxvkIsProprietaryMali = isProprietaryMali;
+    // Classify active mobile GPU/driver into one mutually-exclusive profile so Mali Legacy (G52/G57),
+    // Mali Modern (Valhall Gen 3-4 / 5th-Gen G610/G615/G715/G720/Immortalis), Mesa PanVK,
+    // Qualcomm Adreno Stock (6xx/7xx), Turnip, and Generic mobile GPUs never collide.
+    ff13::GpuProfileInput profIn{};
+    profIn.vendorId       = m_deviceInfo.core.properties.vendorID;
+    profIn.driverId       = static_cast<uint32_t>(m_deviceInfo.khrDeviceDriverProperties.driverID);
+    profIn.apiVersion     = m_deviceInfo.core.properties.apiVersion;
+    profIn.shaderClipDist = (m_deviceFeatures.core.features.shaderClipDistance == VK_TRUE);
+    profIn.deviceName     = m_deviceInfo.core.properties.deviceName;
+    profIn.driverName     = m_deviceInfo.khrDeviceDriverProperties.driverName;
+
+    const ff13::GpuProfileConfig gpuProf = ff13::classify_gpu_profile(profIn);
+    g_dxvkGpuProfile        = gpuProf;
+    g_dxvkIsProprietaryMali = gpuProf.isProprietaryMali;
+    g_dxvkPreferEtc2        = gpuProf.preferEtc2OverBc;
+    const bool isProprietaryMali = gpuProf.isProprietaryMali;
+    const bool isPanVk           = gpuProf.isPanVk;
+
+    Logger::info(str::format("GPU Profile: ", gpuProf.name,
+      " [vendor=0x", std::hex, profIn.vendorId, std::dec,
+      " drvId=", profIn.driverId,
+      " clipDist=", profIn.shaderClipDist ? 1 : 0,
+      " rob2Off=", gpuProf.disableRobustness2 ? 1 : 0,
+      " gplAllow=", gpuProf.allowGpl ? 1 : 0,
+      " preferEtc2=", gpuProf.preferEtc2OverBc ? 1 : 0,
+      " maliStrict=", gpuProf.maliLegacyStrictD3d9 ? 1 : 0,
+      " maliModernFast=", gpuProf.maliModernFastD3d9 ? 1 : 0, "]"));
+    __android_log_print(ANDROID_LOG_INFO, "FF13Vk",
+      "GPU Profile: %s (dev='%s' drv='%s' drvId=%u clipDist=%d preferEtc2=%d maliStrict=%d maliModernFast=%d)",
+      gpuProf.name,
+      profIn.deviceName ? profIn.deviceName : "",
+      profIn.driverName ? profIn.driverName : "",
+      profIn.driverId,
+      profIn.shaderClipDist ? 1 : 0,
+      gpuProf.preferEtc2OverBc ? 1 : 0,
+      gpuProf.maliLegacyStrictD3d9 ? 1 : 0,
+      gpuProf.maliModernFastD3d9 ? 1 : 0);
+
     const char* envMaliRob2 = std::getenv("FF13_ENABLE_MALI_ROBUSTNESS2");
-    if (isProprietaryMali && !(envMaliRob2 && envMaliRob2[0] == '1')) {
+    if (gpuProf.disableRobustness2 && !(envMaliRob2 && envMaliRob2[0] == '1')) {
       devExtensions.extRobustness2.setMode(DxvkExtMode::Disabled);
       enabledFeatures.extRobustness2.robustBufferAccess2 = VK_FALSE;
       enabledFeatures.extRobustness2.robustImageAccess2  = VK_FALSE;

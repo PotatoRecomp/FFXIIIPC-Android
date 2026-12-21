@@ -71,8 +71,11 @@ public final class SettingsPanel {
     private static final int TOGGLE_OFF_STROKE= 0xFF4C5770;
     private static final int TOGGLE_OFF_KNOB  = 0xFF7D89A3;
 
-    // Persist Advanced DXVK foldout state across UI rebuilds within the session
-    private static boolean sAdvDxvkExpanded = false;
+    // Persist Expert/Advanced foldout states across UI rebuilds within the session
+    private static boolean sAdvDxvkExpanded    = false;
+    private static boolean sAdvEffectsExpanded = false;
+    private static boolean sAdvPacingExpanded  = false;
+    private static boolean sAdvDriverExpanded  = false;
 
     private static final int[] REMAP_DIK_CODES = new int[] {
         0x1C, 0x0E, 0x39, 0x0F, 0x01, 0x10, 0x11, 0x12, 0x13,
@@ -134,49 +137,89 @@ public final class SettingsPanel {
     // ---- Section 0: Display & Resolution ----
     private static void buildDisplaySection(Activity act, LinearLayout body, AppSettings s,
                                             boolean inGame, HostCallbacks cb, Runnable refresh) {
-        // Launcher-only 1-Click Device Tier Preset (configures Resolution + Shadow Map + FSR + Effects)
+        // Hardware-aware Auto-Detected Profile Card (removes manual guesswork across Mali/Dimensity/Adreno)
+        DeviceProfile prof = DeviceProfile.detect(act);
+        boolean optOk = prof.isOptimalActive(act, s);
+        List<String> advisories = prof.activeAdvisories(act, s);
+
+        LinearLayout devCard = card(act, body, "Auto-Detected Device Profile", null);
+        LinearLayout hdr = new LinearLayout(act);
+        hdr.setOrientation(LinearLayout.HORIZONTAL);
+        hdr.setGravity(Gravity.CENTER_VERTICAL);
+        hdr.setPadding(0, dp(act, 4), 0, dp(act, 4));
+        hdr.addView(badgePill(act,
+            optOk && advisories.isEmpty() ? "AUTO-OPTIMIZED" : (optOk ? "OPTIMAL (CHECK NOTE)" : "CUSTOM / CHECK"),
+            optOk && advisories.isEmpty() ? OK : WARN), wrap());
+        View spacer = new View(act);
+        hdr.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+        TextView devInfoBox = buildInfoDropdownBox(act,
+            "FF13 automatically detects your GPU & SoC (Mali Legacy, Dimensity Modern Mali, Adreno 6xx/7xx, Turnip) "
+            + "and applies a conflict-free profile.\n"
+            + "Tap 'Auto-Optimize for This Device' anytime to restore the best settings (backs up any manual dxvk_override.conf).");
+        hdr.addView(buildInfoIconBtn(act, devInfoBox), new LinearLayout.LayoutParams(dp(act, 24), dp(act, 24)));
+        devCard.addView(hdr, matchWrap());
+        devCard.addView(devInfoBox, matchWrap());
+
+        TextView profTitle = text(act, prof.profileTitle, 13f, TEXT, true);
+        profTitle.setPadding(0, dp(act, 2), 0, dp(act, 1));
+        devCard.addView(profTitle, matchWrap());
+
+        TextView hwLine = text(act, prof.hardwareLine(), 11.5f, SUB, false);
+        hwLine.setPadding(0, 0, 0, dp(act, 2));
+        devCard.addView(hwLine, matchWrap());
+
+        TextView recLine = text(act, "Recommended: " + prof.shortSummary, 11.5f, ACCENT, false);
+        recLine.setPadding(0, 0, 0, dp(act, 8));
+        devCard.addView(recLine, matchWrap());
+
+        for (String adv : advisories) {
+            TextView advTv = text(act, "\u26A0 " + adv, 11f, WARN, false);
+            advTv.setPadding(dp(act, 9), dp(act, 5), dp(act, 9), dp(act, 5));
+            advTv.setBackground(roundBox(act, 0xFF252017, 8, 0x66FFC15A));
+            LinearLayout.LayoutParams alp = matchWrap();
+            alp.bottomMargin = dp(act, 6);
+            devCard.addView(advTv, alp);
+        }
+
+        TextView autoBtn = pillBtn(act, "Auto-Optimize for This Device", true, 0);
+        autoBtn.setOnClickListener(v -> {
+            prof.applyOptimal(act, s, true);
+            if (inGame) {
+                notifyRestart(act, true, cb, "Auto-Optimize Profile");
+            } else {
+                notifyLive(cb);
+            }
+            Toast.makeText(act, "Auto-Optimized for " + prof.profileTitle, Toast.LENGTH_SHORT).show();
+            refresh.run();
+        });
+        devCard.addView(autoBtn, matchWrap());
+
         if (!inGame) {
             int activeDev = s.activeDevicePreset();
-            LinearLayout devCard = card(act, body, "Quick Device Preset", null);
-            LinearLayout hdr = new LinearLayout(act);
-            hdr.setOrientation(LinearLayout.HORIZONTAL);
-            hdr.setGravity(Gravity.CENTER_VERTICAL);
-            hdr.setPadding(0, dp(act, 4), 0, dp(act, 6));
-            hdr.addView(badgePill(act,
-                activeDev == 0 ? "ACTIVE: LOW-END" : activeDev == 1 ? "ACTIVE: BALANCED" : activeDev == 2 ? "ACTIVE: HIGH-END" : "CUSTOM",
-                activeDev >= 0 ? OK : WARN), wrap());
-            View spacer = new View(act);
-            hdr.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
-            TextView devInfoBox = buildInfoDropdownBox(act,
-                "Low-End: 540p + Shadow 256 + FSR Off + Performance.\n"
-                + "Balanced: 576p FSR Q + Shadow 512 + FSR EASU+RCAS + Balanced.\n"
-                + "High-End: 720p + Shadow 1024 + FSR Off + Default.\n"
-                + "Leaves LSFG, Audio, Driver, and DXVK untouched.");
-            hdr.addView(buildInfoIconBtn(act, devInfoBox), new LinearLayout.LayoutParams(dp(act, 24), dp(act, 24)));
-            devCard.addView(hdr, matchWrap());
-            devCard.addView(devInfoBox, matchWrap());
-
+            sectionLabel(act, devCard, "Quick Quality Tier (Optional)",
+                "Fast: 540p + Performance. Balanced: 576p FSR + Balanced. High: 720p + Default.",
+                false, false, false);
             LinearLayout drow = new LinearLayout(act);
             drow.setOrientation(LinearLayout.HORIZONTAL);
-            TextView dLow = presetBtn(act, "Low-End", activeDev == 0);
+            TextView dLow = presetBtn(act, "Fast (540p)", activeDev == 0);
             dLow.setOnClickListener(v -> {
                 s.applyDevicePreset(0);
                 notifyLive(cb);
-                Toast.makeText(act, "Device Preset: Low-End (540p · Performance)", Toast.LENGTH_SHORT).show();
+                Toast.makeText(act, "Quality Tier: Fast (540p \u00B7 Performance)", Toast.LENGTH_SHORT).show();
                 refresh.run();
             });
-            TextView dBal = presetBtn(act, "Balanced", activeDev == 1);
+            TextView dBal = presetBtn(act, "Balanced (576p)", activeDev == 1);
             dBal.setOnClickListener(v -> {
                 s.applyDevicePreset(1);
                 notifyLive(cb);
-                Toast.makeText(act, "Device Preset: Balanced (576p FSR)", Toast.LENGTH_SHORT).show();
+                Toast.makeText(act, "Quality Tier: Balanced (576p FSR)", Toast.LENGTH_SHORT).show();
                 refresh.run();
             });
-            TextView dHi = presetBtn(act, "High-End", activeDev == 2);
+            TextView dHi = presetBtn(act, "High (720p)", activeDev == 2);
             dHi.setOnClickListener(v -> {
                 s.applyDevicePreset(2);
                 notifyLive(cb);
-                Toast.makeText(act, "Device Preset: High-End (720p · Default)", Toast.LENGTH_SHORT).show();
+                Toast.makeText(act, "Quality Tier: High (720p \u00B7 Default)", Toast.LENGTH_SHORT).show();
                 refresh.run();
             });
             drow.addView(dLow, weight1(0));
@@ -216,25 +259,66 @@ public final class SettingsPanel {
     // ---- Section 1: Graphics (GPU Driver, MSAA, Shadows Resolution, FSR) ----
     private static void buildGraphicsSection(Activity act, LinearLayout body, AppSettings s,
                                              boolean inGame, HostCallbacks cb, Runnable refresh) {
+        DeviceProfile prof = DeviceProfile.detect(act);
         LinearLayout gpuCard = card(act, body, "GPU Vulkan Driver", null);
 
         GpuDrivers.Driver active = GpuDrivers.find(act, s.gpuDriverId());
         TextView drvTxt = text(act, active != null ? ("\u25CF  " + active.label()) : "\u25CB  System Stock Vulkan",
             13f, active != null ? OK : TEXT, true);
-        drvTxt.setPadding(0, dp(act, 4), 0, dp(act, 8));
+        drvTxt.setPadding(0, dp(act, 4), 0, dp(act, 4));
         gpuCard.addView(drvTxt);
 
-        if (!inGame && cb != null) {
-            LinearLayout drvBtns = new LinearLayout(act);
-            drvBtns.setOrientation(LinearLayout.HORIZONTAL);
-            TextView pickDrv = pillBtn(act, "Import Turnip .zip", false, 0);
-            pickDrv.setOnClickListener(v -> cb.onRequestPickDriverZip());
-            drvBtns.addView(pickDrv, weight1(0));
+        if (!prof.supportsTurnip) {
+            TextView maliNote = text(act,
+                "Auto-tuned for " + prof.profileTitle + ": System Stock Vulkan is recommended (lowest RAM & best stability).",
+                11.5f, active == null ? OK : SUB, false);
+            maliNote.setPadding(0, 0, 0, dp(act, 6));
+            gpuCard.addView(maliNote);
+        }
 
-            TextView switchDrv = pillBtn(act, "Switch Driver", false, 0);
-            switchDrv.setOnClickListener(v -> cb.onRequestSwitchDriver());
-            drvBtns.addView(switchDrv, weight1(dp(act, 8)));
-            gpuCard.addView(drvBtns, matchWrap());
+        if (!inGame && cb != null) {
+            if (prof.supportsTurnip) {
+                LinearLayout drvBtns = new LinearLayout(act);
+                drvBtns.setOrientation(LinearLayout.HORIZONTAL);
+                TextView pickDrv = pillBtn(act, "Import Turnip .zip", false, 0);
+                pickDrv.setOnClickListener(v -> cb.onRequestPickDriverZip());
+                drvBtns.addView(pickDrv, weight1(0));
+
+                TextView switchDrv = pillBtn(act, "Switch Driver", false, 0);
+                switchDrv.setOnClickListener(v -> cb.onRequestSwitchDriver());
+                drvBtns.addView(switchDrv, weight1(dp(act, 8)));
+                gpuCard.addView(drvBtns, matchWrap());
+            } else {
+                // Keep custom driver import available for Mali testers, collapsed by default so casual users aren't confused
+                LinearLayout advDrvHdr = new LinearLayout(act);
+                advDrvHdr.setOrientation(LinearLayout.HORIZONTAL);
+                advDrvHdr.setGravity(Gravity.CENTER_VERTICAL);
+                advDrvHdr.setPadding(dp(act, 10), dp(act, 8), dp(act, 10), dp(act, 8));
+                advDrvHdr.setBackground(roundBox(act, CARD_ALT, 10, LINE));
+                TextView advDrvTitle = text(act, (sAdvDriverExpanded ? "\u25BC  " : "\u25B6  ") + "Custom Driver (Advanced)",
+                    12f, TEXT, true);
+                advDrvHdr.addView(advDrvTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                advDrvHdr.addView(badgePill(act, "Optional", SUB), wrap());
+                gpuCard.addView(advDrvHdr, matchWrap());
+
+                LinearLayout advDrvBody = new LinearLayout(act);
+                advDrvBody.setOrientation(LinearLayout.HORIZONTAL);
+                advDrvBody.setPadding(0, dp(act, 8), 0, 0);
+                advDrvBody.setVisibility(sAdvDriverExpanded ? View.VISIBLE : View.GONE);
+                TextView pickDrv = pillBtn(act, "Import Driver .zip", false, 0);
+                pickDrv.setOnClickListener(v -> cb.onRequestPickDriverZip());
+                advDrvBody.addView(pickDrv, weight1(0));
+                TextView switchDrv = pillBtn(act, "Switch Driver", false, 0);
+                switchDrv.setOnClickListener(v -> cb.onRequestSwitchDriver());
+                advDrvBody.addView(switchDrv, weight1(dp(act, 8)));
+                gpuCard.addView(advDrvBody, matchWrap());
+
+                advDrvHdr.setOnClickListener(v -> {
+                    sAdvDriverExpanded = !sAdvDriverExpanded;
+                    advDrvBody.setVisibility(sAdvDriverExpanded ? View.VISIBLE : View.GONE);
+                    advDrvTitle.setText((sAdvDriverExpanded ? "\u25BC  " : "\u25B6  ") + "Custom Driver (Advanced)");
+                });
+            }
         } else {
             List<GpuDrivers.Driver> installed = GpuDrivers.installed(act);
             if (!installed.isEmpty()) {
@@ -297,30 +381,9 @@ public final class SettingsPanel {
         gfxCard.addView(fsrWrap, matchWrap());
     }
 
-    // ---- Section 2: Performance (Frame Pacing, Heat & Live Effects) ----
+    // ---- Section 2: Performance (Live Effects Presets + Collapsible Expert Tuning) ----
     private static void buildPerformanceSection(Activity act, LinearLayout body, AppSettings s,
                                                 boolean inGame, HostCallbacks cb, Runnable refresh) {
-        LinearLayout perfCard = card(act, body, "Frame Pacing & Heat", null);
-
-        addToggle(act, perfCard, "Unlock Engine Frame Pacer",
-            "Breaks Crystal Tools 30/20/15 FPS quantization trap (+54-60% smoother FPS on mobile SoCs). Keep ON.",
-            inGame, false, false, s.unlockFramePacer(), v -> {
-                s.setUnlockFramePacer(v); notifyLive(cb); refresh.run();
-            });
-
-        sectionLabel(act, perfCard, "FPS Cap",
-            "Caps frame rate to reduce heat & battery drain. Leave Unlimited when using LSFG or chasing max FPS.",
-            inGame, false, false);
-        addChipRow(act, perfCard, new String[] { "Unlimited", "30 FPS", "40 FPS", "60 FPS" }, s.fpsCapIndex(), idx -> {
-            s.setFpsCap(AppSettings.FPS_CAPS[idx]); notifyLive(cb); refresh.run();
-        });
-
-        addToggle(act, perfCard, "Thermal Backoff Control",
-            "Gently backs off background workers when phone temperature rises to avoid severe thermal throttling.",
-            inGame, false, false, s.thermalControl(), v -> {
-                s.setThermalControl(v); notifyLive(cb); refresh.run();
-            });
-
         LinearLayout card = card(act, body, "Effects & Raw Performance", null);
 
         int activePreset = s.activeGfxPreset();
@@ -391,7 +454,31 @@ public final class SettingsPanel {
         prow2.addView(pUltra, weight1(dp(act, 6)));
         card.addView(prow2, p2lp);
 
-        addToggle(act, card, "PostFX Master",
+        // Collapsible Fine-Tune Effects foldout (keeps UI clean — casual users just pick 1 of the 4 presets above)
+        LinearLayout fxHdr = new LinearLayout(act);
+        fxHdr.setOrientation(LinearLayout.HORIZONTAL);
+        fxHdr.setGravity(Gravity.CENTER_VERTICAL);
+        fxHdr.setPadding(dp(act, 10), dp(act, 9), dp(act, 10), dp(act, 9));
+        fxHdr.setBackground(roundBox(act, CARD_ALT, 10, LINE));
+        LinearLayout.LayoutParams fxHdrLp = matchWrap();
+        fxHdrLp.topMargin = dp(act, 10);
+        TextView fxTitle = text(act, (sAdvEffectsExpanded ? "\u25BC  " : "\u25B6  ") + "Fine-Tune Effects (Expert)",
+            12.5f, TEXT, true);
+        fxHdr.addView(fxTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        fxHdr.addView(badgePill(act, "12 Toggles", SUB), wrap());
+        card.addView(fxHdr, fxHdrLp);
+
+        LinearLayout fxBody = new LinearLayout(act);
+        fxBody.setOrientation(LinearLayout.VERTICAL);
+        fxBody.setPadding(dp(act, 4), dp(act, 6), dp(act, 4), dp(act, 2));
+        fxBody.setVisibility(sAdvEffectsExpanded ? View.VISIBLE : View.GONE);
+        fxHdr.setOnClickListener(v -> {
+            sAdvEffectsExpanded = !sAdvEffectsExpanded;
+            fxBody.setVisibility(sAdvEffectsExpanded ? View.VISIBLE : View.GONE);
+            fxTitle.setText((sAdvEffectsExpanded ? "\u25BC  " : "\u25B6  ") + "Fine-Tune Effects (Expert)");
+        });
+
+        addToggle(act, fxBody, "PostFX Master",
             "Master switch for Bloom, Depth of Field, Blur, and Volumetric Light. Turning OFF bypasses the entire post-processing pass.",
             inGame, false, true, s.gfxPostFx(), v -> {
                 s.setGfxPostFx(v);
@@ -407,7 +494,7 @@ public final class SettingsPanel {
             note.setBackground(roundBox(act, 0xFF252017, 8, 0x66FFC15A));
             LinearLayout.LayoutParams nlp = matchWrap();
             nlp.topMargin = dp(act, 4);
-            card.addView(note, nlp);
+            fxBody.addView(note, nlp);
         }
 
         LinearLayout postChildren = new LinearLayout(act);
@@ -438,57 +525,104 @@ public final class SettingsPanel {
                 s.setGfxVolLight(v); notifyLive(cb); refresh.run();
             });
         setSectionEnabled(postChildren, postFxOn);
-        card.addView(postChildren, matchWrap());
+        fxBody.addView(postChildren, matchWrap());
 
-        sectionLabel(act, card, "Shadows",
+        sectionLabel(act, fxBody, "Shadows",
             "Half-Rate updates shadow maps every 2nd frame (flicker-free, cuts shadow GPU cost by 50%).",
             inGame, false, true);
         int[] shModes = new int[] { 1, 2, 0 };
         int shIdx = s.gfxShadowsMode() == 1 ? 0 : (s.gfxShadowsMode() == 2 ? 1 : 2);
-        addChipRow(act, card, new String[] { "Full", "Half-Rate", "Off" }, shIdx, idx -> {
+        addChipRow(act, fxBody, new String[] { "Full", "Half-Rate", "Off" }, shIdx, idx -> {
             s.setGfxShadowsMode(shModes[idx]);
             notifyLive(cb);
             refresh.run();
         });
 
-        addToggle(act, card, "VFX Particles",
+        addToggle(act, fxBody, "VFX Particles",
             "Sparks, fire, magic trails, and environmental particles.",
             inGame, false, false, s.gfxParticles(), v -> {
                 s.setGfxParticles(v); notifyLive(cb); refresh.run();
             });
-        addToggle(act, card, "Distance Fog",
+        addToggle(act, fxBody, "Distance Fog",
             "Atmospheric haze in open corridors and fields.",
             inGame, false, false, s.gfxFog(), v -> {
                 s.setGfxFog(v); notifyLive(cb); refresh.run();
             });
 
-        sectionLabel(act, card, "Dynamic Lighting",
+        sectionLabel(act, fxBody, "Dynamic Lighting",
             "No Point disables extra point lights; Simple keeps only base directional lighting for max speed (dark caves/ruins like Lake Bresha may look pitch black — use Full or No Point there).",
             inGame, false, false);
-        addChipRow(act, card, new String[] { "Full", "No Point", "Simple" }, s.gfxLightingMode(), idx -> {
+        addChipRow(act, fxBody, new String[] { "Full", "No Point", "Simple" }, s.gfxLightingMode(), idx -> {
             s.setGfxLightingMode(idx); notifyLive(cb); refresh.run();
         });
 
-        sectionLabel(act, card, "Texture Filtering",
+        sectionLabel(act, fxBody, "Texture Filtering",
             "Bilinear disables anisotropic filtering to reduce GPU texture bandwidth.",
             inGame, false, false);
-        addChipRow(act, card, new String[] { "Default", "Bilinear", "Fastest" }, s.gfxTexFilter(), idx -> {
+        addChipRow(act, fxBody, new String[] { "Default", "Bilinear", "Fastest" }, s.gfxTexFilter(), idx -> {
             s.setGfxTexFilter(idx); notifyLive(cb); refresh.run();
         });
 
-        sectionLabel(act, card, "Texture Detail (Mipmap LOD)",
+        sectionLabel(act, fxBody, "Texture Detail (Mipmap LOD)",
             "Positive bias (+1 / +2) picks lower-res mip levels to save VRAM bandwidth on mobile GPUs.",
             inGame, false, false);
-        addChipRow(act, card, new String[] { "0 (Sharp)", "+1", "+2 (Max Save)" }, s.gfxMipLodBias(), idx -> {
+        addChipRow(act, fxBody, new String[] { "0 (Sharp)", "+1", "+2 (Max Save)" }, s.gfxMipLodBias(), idx -> {
             s.setGfxMipLodBias(idx); notifyLive(cb); refresh.run();
         });
 
-        sectionLabel(act, card, "Draw Distance",
+        sectionLabel(act, fxBody, "Draw Distance",
             "Safely culls distant decorative props while keeping floors, walls, skybox, and characters intact.",
             inGame, false, false);
-        addChipRow(act, card, new String[] { "Full", "High", "Med", "Low", "ULow" }, s.gfxDrawDistance(), idx -> {
+        addChipRow(act, fxBody, new String[] { "Full", "High", "Med", "Low", "ULow" }, s.gfxDrawDistance(), idx -> {
             s.setGfxDrawDistance(idx); notifyLive(cb); refresh.run();
         });
+        card.addView(fxBody, matchWrap());
+
+        // Collapsible Frame Pacing & Heat (Expert — defaults already optimal: PacerUnlock=ON, FPS Cap=Unlimited)
+        LinearLayout perfCard = card(act, body, "Frame Pacing & Heat", null);
+        boolean pacingWarn = !s.unlockFramePacer() || (s.fpsCap() > 0 && s.fpsCap() <= 30 && s.lsfgMultiplier() <= 1);
+        LinearLayout pcHdr = new LinearLayout(act);
+        pcHdr.setOrientation(LinearLayout.HORIZONTAL);
+        pcHdr.setGravity(Gravity.CENTER_VERTICAL);
+        pcHdr.setPadding(dp(act, 10), dp(act, 9), dp(act, 10), dp(act, 9));
+        pcHdr.setBackground(roundBox(act, CARD_ALT, 10, pacingWarn ? WARN : LINE));
+        LinearLayout.LayoutParams pcLp = matchWrap();
+        pcLp.topMargin = dp(act, 6);
+        TextView pcTitle = text(act, (sAdvPacingExpanded ? "\u25BC  " : "\u25B6  ") + "Pacing & FPS Cap (Expert)",
+            12.5f, TEXT, true);
+        pcHdr.addView(pcTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        pcHdr.addView(badgePill(act, pacingWarn ? "CHECK" : "Auto-Tuned", pacingWarn ? WARN : OK), wrap());
+        perfCard.addView(pcHdr, pcLp);
+
+        LinearLayout pcBody = new LinearLayout(act);
+        pcBody.setOrientation(LinearLayout.VERTICAL);
+        pcBody.setPadding(dp(act, 4), dp(act, 6), dp(act, 4), dp(act, 2));
+        pcBody.setVisibility((sAdvPacingExpanded || pacingWarn) ? View.VISIBLE : View.GONE);
+        pcHdr.setOnClickListener(v -> {
+            sAdvPacingExpanded = !sAdvPacingExpanded;
+            pcBody.setVisibility(sAdvPacingExpanded ? View.VISIBLE : View.GONE);
+            pcTitle.setText((sAdvPacingExpanded ? "\u25BC  " : "\u25B6  ") + "Pacing & FPS Cap (Expert)");
+        });
+
+        addToggle(act, pcBody, "Unlock Engine Frame Pacer",
+            "Breaks Crystal Tools 30/20/15 FPS quantization trap (+54-60% smoother FPS on mobile SoCs). Keep ON.",
+            inGame, false, true, s.unlockFramePacer(), v -> {
+                s.setUnlockFramePacer(v); notifyLive(cb); refresh.run();
+            });
+
+        sectionLabel(act, pcBody, "FPS Cap",
+            "Caps frame rate to reduce heat & battery drain. Leave Unlimited when chasing max FPS.",
+            inGame, false, false);
+        addChipRow(act, pcBody, new String[] { "Unlimited", "30 FPS", "40 FPS", "60 FPS" }, s.fpsCapIndex(), idx -> {
+            s.setFpsCap(AppSettings.FPS_CAPS[idx]); notifyLive(cb); refresh.run();
+        });
+
+        addToggle(act, pcBody, "Thermal Backoff Control",
+            "Gently backs off background workers when phone temperature rises to avoid severe thermal throttling.",
+            inGame, false, true, s.thermalControl(), v -> {
+                s.setThermalControl(v); notifyLive(cb); refresh.run();
+            });
+        perfCard.addView(pcBody, matchWrap());
     }
 
     // ---- Section 4: Audio ----
@@ -659,8 +793,10 @@ public final class SettingsPanel {
         resetBtn.setTextColor(ERR);
         resetBtn.setOnClickListener(v -> {
             s.resetAll();
+            DeviceProfile prof = DeviceProfile.detect(act);
+            prof.applyOptimal(act, s, true);
             notifyRestart(act, inGame, cb, "Reset Settings");
-            Toast.makeText(act, "All settings reset to defaults.", Toast.LENGTH_SHORT).show();
+            Toast.makeText(act, "Reset & Auto-Optimized for " + prof.profileTitle, Toast.LENGTH_SHORT).show();
             refresh.run();
         });
         sysBtns.addView(resetBtn, weight1(dp(act, 8)));

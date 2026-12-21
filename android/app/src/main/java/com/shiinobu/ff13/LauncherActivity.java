@@ -150,6 +150,7 @@ public class LauncherActivity extends Activity {
         if (hasStoragePermission()) {
             settings.ensureWorkspaceDirs(this);
         }
+        settings.applyAutoProfileIfFirstRun(this);
         File logDir = FF13Log.resolveLogDir(this, settings);
         FF13Log.mergePendingNativeSession(logDir);
         FF13Log.recordProcessExitReasons(this, settings);
@@ -310,7 +311,9 @@ public class LauncherActivity extends Activity {
         TextView resetBtn = pillButton("Reset Settings", false);
         resetBtn.setOnClickListener(v -> {
             settings.resetAll();
-            Toast.makeText(this, "All settings reset to defaults.", Toast.LENGTH_SHORT).show();
+            DeviceProfile prof = DeviceProfile.detect(this);
+            prof.applyOptimal(this, settings, true);
+            Toast.makeText(this, "Reset & Auto-Optimized for " + prof.profileTitle, Toast.LENGTH_SHORT).show();
             buildPage();
             refreshVerify();
         });

@@ -6,7 +6,43 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 
 ---
 
-## [Unreleased] — Beta 14 (Audio Mixer Unpin & 200 ms Cushion, 1-Tap Dummy FMV `SKIP`, Non-Blocking Deduplicated Cheat Trace)
+## [Unreleased] — Beta 15 (Hardware Auto-Detect GPU/SoC Profiles, Dimensity/Mali-G615 Optimization, Partial VB/IB Lock GPU-Drain Fix, PanVK Compact ETC2 & Simplified UI)
+
+> **Scope note:** Resolves the Dimensity 7300 (`mt6878` / Mali-G615 MC2), Helio G99 (`mt6789` / Mali-G57), and Chapter 8 NPC drop reports from `#open-testers` and `#internal-access`, adds conflict-free automatic per-GPU/SoC configuration, simplifies the settings UI with collapsible Expert foldouts, and merges all tester DXVK state caches into **Beta 15 (`versionCode 15`, `ff13-beta15-android-arm64.apk`)**.
+
+### Fixed
+- **Mid-Frame GPU Pipeline Drain (`WaitForResource`) on Partial VB/IB Locks ([d3d9_bridge.cpp](runtime/graphics/d3d9_bridge.cpp)):**
+  - Root cause: promoting all `D3DPOOL_MANAGED` and `D3DPOOL_DEFAULT` vertex/index buffers to `D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY` (`D3D9_COMMON_BUFFER_MAP_MODE_DIRECT`) after removing `D3DLOCK_NOOVERWRITE` injection in `0a54b51` caused every partial `Lock(flags == 0)` to hit `D3D9DeviceEx::WaitForResource()` (`Flush()` + `SynchronizeCsThread()` + `waitIdle()`) because `EnableStagingBufferUploads()` is a no-op for `DIRECT` buffers — serializing CPU and GPU mid-frame during ATB combat and dense NPC scenes (causing `29.6 -> 10.7–17 FPS` drops on Dimensity 7300 at `240p`, `36 -> 13 FPS` drops on Helio G99, and `37%` GPU utilization in Chapter 8 with `d3d_present=0 ms`).
+  - Split buffer placement cleanly by size/usage: buffers `<= 256 KiB` (and guest-explicit `D3DUSAGE_DYNAMIC` buffers) stay `DIRECT` and upgrade partial `flags == 0` write locks to race-free full-buffer `D3DLOCK_DISCARD` backed by `g_bufmirror`; non-dynamic buffers `> 256 KiB` use `D3DPOOL_DEFAULT` without `DYNAMIC | WRITEONLY` (`D3D9_COMMON_BUFFER_MAP_MODE_BUFFER`) so DXVK flushes only the locked sub-range via `AllocTempBuffer()` on contention (`0` `WaitForResource()`, `0` full-buffer copy, `0` Mali mesh race).
+- **Modern ARM Mali (Dimensity 7000/8000/9000 `Mali-G610/G615/G715/G720/Immortalis`) Forced Legacy G57 Slowdown ([ff13_gpu_profile.h](android/jni/dxvk_patches/ff13_gpu_profile.h), [dxvk_adapter_ahb.cpp](android/jni/dxvk_patches/dxvk_adapter_ahb.cpp), [d3d9_options_custom.cpp](android/jni/dxvk_patches/d3d9_options_custom.cpp)):**
+  - Introduced a unified non-overlapping native GPU profile classifier (`classify_gpu_profile`) covering `Mali-Legacy-Proprietary`, `Mali-Modern-Proprietary`, `Mali-PanVK`, `Adreno-Stock-6xx`, `Adreno-Stock-7xx`, `Adreno-Turnip`, and `Generic-Mobile`.
+  - Kept the proven `G99-stable` strict D3D9 preset (`strictPow=1, floatEmulation=1, lenientClear=0, invariantPosition=1, forceSamplerTypeSpecConstants=1`) strictly scoped to legacy Mali GPUs (`shaderClipDistance=0`, Vulkan `< 1.3`, or `G52/G57/G68/G76/G77`), while routing modern Valhall Gen 3–4 / 5th-Gen Mali (`Mali-G615 MC2` on Dimensity 7300+, Vulkan `1.3+`, `shaderClipDistance=1`) onto the fast native D3D9 shader/TBDR path (preserving `FF13_MALI_SAFE_PRESET=1` as an override).
+- **PanVK `+1 GB` RAM Bloat (`2.18–2.36 GB`) on ARM Mali ([ff13_gpu_profile.h](android/jni/dxvk_patches/ff13_gpu_profile.h), [dxvk_adapter_ahb.cpp](android/jni/dxvk_patches/dxvk_adapter_ahb.cpp), [d3d9_bridge.cpp](runtime/graphics/d3d9_bridge.cpp)):**
+  - Exported `ff13_dxvk_prefer_etc2()` from `libdxvk_d3d9.so` (`1` on `Mali-PanVK`) so `bc_probe_mode_for()` uses native hardware `BC -> ETC2/EAC` transcoding instead of PanVK's software-emulated `textureCompressionBC`, keeping VRAM compact on Mali GPUs lacking hardware BC decoders.
+- **Multi-Big-Core `DxvkCsThread` Affinity ([rt.h](runtime/loader/rt.h), [kernel32.c](runtime/win32/kernel32.c), [d3d9_bridge.cpp](runtime/graphics/d3d9_bridge.cpp)):**
+  - Added `rt_affinity_big_core_count()` and kept `DxvkCsThread` on big cores during `CreateDevice()` on SoCs with `>= 3` big cores (e.g., Dimensity 7300 4×A78, Snapdragon 8 Gen 2 5 big) while shader compiler workers stay isolated on LITTLE cores and 2-big-core SoCs retain `allow_all_cores()`.
+
+### Added & Changed
+- **Automatic Hardware Profile Detection, Smart Advisories & Simplified Settings UI ([DeviceProfile.java](android/app/src/main/java/com/shiinobu/ff13/DeviceProfile.java), [AppSettings.java](android/app/src/main/java/com/shiinobu/ff13/AppSettings.java), [LauncherActivity.java](android/app/src/main/java/com/shiinobu/ff13/LauncherActivity.java), [SettingsPanel.java](android/app/src/main/java/com/shiinobu/ff13/SettingsPanel.java), [FF13Log.java](android/app/src/main/java/com/shiinobu/ff13/FF13Log.java)):**
+  - Added `DeviceProfile.java` (probes EGL `GL_RENDERER`/`GL_VENDOR`, `Build.SOC_MODEL`/`HARDWARE`/`BOARD`, total RAM, and big.LITTLE topology) to automatically apply the verified optimal config for each GPU/SoC family on first run and on `Reset Settings`, bumped schema `v5 -> v6` and precompile marker `Full-v5 -> Full-v6`, and logged `Profile=<code> (<renderer>)` in `FF13Log.deviceBanner()`.
+  - Added an **Auto-Detected Device Profile** card with 1-tap **Auto-Optimize for This Device** (backing up conflicting `Config/dxvk_override.conf`, re-enabling `Unlock Engine Frame Pacer`, and clearing stray `30 FPS` cap when LSFG is OFF) plus hardware-specific advisories (Adreno 7xx Stock -> Turnip, Mali PanVK -> Stock recommended).
+  - Simplified the UI for casual users: hid Turnip-specific import buttons behind a collapsed `Custom Driver (Advanced)` foldout on Mali/MediaTek devices, collapsed the 12 granular effects toggles into `Fine-Tune Effects (Expert)` (leaving the 4 LIVE presets front-and-center), and collapsed `Pacing & FPS Cap (Expert)` (auto-expanding only if a misconfiguration is detected).
+- **Expanded Built-In DXVK State Cache Seed ([ff13_seed.dxvk-cache](android/app/src/main/assets/ff13_seed.dxvk-cache)):**
+  - Losslessly merged and SHA-1-verified tester caches (`gust` Helio G85 + `Shyzz` Helio G99 + `naaaa_7` Dimensity 7300 Chapter 2) into `ff13_seed.dxvk-cache`: **`6,709 -> 8,912` unique pipelines (`2,304,980 B`, `+2,203` pipelines, `0` SHA-1 errors)**.
+
+### Verified (Isolated Checks & Builds)
+- **Isolated checks:** C++20 `ff13_gpu_profile.h` unit test (`11/11 PASSED`, `-Wall -Wextra -Werror`, `exit code 0`), Java `DeviceProfile.classify()` unit test (`8/8 PASSED`, `exit code 0`), `llvm-nm` `.so` export check (`ff13_dxvk_prefer_etc2`, `ff13_dxvk_gpu_profile_name`, `ff13_dxvk_has_gpl`), and `python tools/verify/difftest.py` (`46/46 PASSED`, `exit code 0`).
+- **Build:** Android ARM64 Beta 15 `-O2 + PGO + ThinLTO` (`tools/build/build_android.ps1 -LiftedOpt -O2 -ThinLto -PgoProfile ".../ff13_android.profdata" -LiftedJobs 3 -Beta -BetaNumber 15`, `exit code 0`, `ff13-beta15-android-arm64.apk`, `137.99 MB`, `versionCode 15`, v3-signed).
+- **Live on Redmi `2209116AG` (Snapdragon 732G / Adreno 618, Turnip T30 `26.3.0-T30-1.4.359`, `Save Data 01` Hanging Edge):**
+  - First boot auto-detected `Profile: adreno_mid (Adreno (TM) 618)` -> automatically selected `1024×576` (`576p FSR Q`), `FSR EASU+RCAS`, `Balanced` (`Half-Rate Shadows`, `Shadow=512`), `MSAA=0`, `PacerUnlock=1`, `FpsCap=0`, and losslessly merged DXVK seed cache `6,717 -> 8,920` pipelines (`2,307,068 B`).
+  - Launcher & in-game 8-tab Quick Menu confirmed `Auto-Detected Device Profile` (`AUTO-OPTIMIZED`), collapsed `Fine-Tune Effects (Expert)` & `Pacing & FPS Cap (Expert)`, and `GAME PAUSED` (`CPU 2%`).
+  - `Full-v6` 1× GPL precompile completed cleanly (`GPU Profile: Adreno-Turnip [vendor=0x5143 drvId=18 clipDist=1 rob2Off=0 gplAllow=1 preferEtc2=0 maliStrict=0 maliModernFast=0]`, `TBDR=ON`, `GPL=ENABLED`, `0` errors in `app_process64_d3d9.log`).
+  - Title Screen `59 FPS | 17ms | CPU 17% | 766MB`, Save Load `60 FPS`, Ch.1 recap `44.8–46.8 FPS`, and live 3D Hanging Edge movement `27–31 FPS` (`32–38 ms`, `CPU 20–21%`, `1,015–1,021 MB` HUD / `1.31 GB` PSS, `38°C`, `d3d_present=0 ms`, `7,440+` frames, `0` mesh glitches, `0` crashes).
+  - **Field verification still pending:** Dimensity 7300 (`mt6878` `Mali-Modern-Proprietary` + 4-big `DxvkCsThread` + battle partial-lock fix), PanVK `BC->ETC2/EAC` RAM reduction, and Helio G99 (`mt6789`) Chapter 8 NPC scenes.
+
+---
+
+## [Beta 14] — 2026-12-20 (Audio Mixer Unpin & 200 ms Cushion, 1-Tap Dummy FMV `SKIP`, Non-Blocking Deduplicated Cheat Trace)
 
 > **Scope note:** Addresses the three Beta 13 Discord field issues (audio crackling on 2-big-core Android SoCs, Lite Edition dummy FMV `SKIP` UX, and synchronous `fflush()` spam when `Verbose Cheat Trace Log` is enabled) packaged into **Beta 14 (`versionCode 14`, `ff13-beta14-android-arm64.apk`)**.
 

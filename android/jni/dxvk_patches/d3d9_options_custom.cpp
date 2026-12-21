@@ -1,12 +1,17 @@
 /* Out-of-tree DXVK d3d9_options.cpp replacement (refs/ stays read-only).
- * Applies an automatic safe D3D9 shader/clear preset on ARM Mali proprietary Vulkan
- * drivers (strictPow=1, floatEmulation=1, lenientClear=0, invariantPosition=1) to prevent
- * NaN / zeroed 3D output while leaving Adreno, Turnip, PanVK, and Xclipse untouched.
+ * Applies per-GPU auto-detected D3D9 shader/clear presets via ff13_gpu_profile.h:
+ *   - Mali-Legacy-Proprietary (G52/G57/etc.): proven G99-stable safe preset.
+ *   - Mali-Modern-Proprietary (Valhall Gen 3-4 / 5th-Gen G610/G615/G715/G720/Immortalis):
+ *       fast native D3D9 path (no forced floatEmulation/strictPow/lenientClear=0 slowdown).
+ *   - Mali-PanVK: clean fast path (BC->ETC2 handled at D3D9 bridge).
+ *   - Adreno-Stock (6xx/7xx): forces forceSamplerTypeSpecConstants=0 (QGLC crash guard).
+ *   - Adreno-Turnip & Generic: fast native path untouched.
  */
 #include "d3d9_options.h"
 
 #include "d3d9_caps.h"
 #include "d3d9_config.h"
+#include "ff13_gpu_profile.h"
 
 #ifdef __ANDROID__
 #include <android/log.h>
@@ -16,7 +21,7 @@
 namespace dxvk {
 
 #ifdef __ANDROID__
-  extern bool g_dxvkIsProprietaryMali;
+  extern ff13::GpuProfileConfig g_dxvkGpuProfile;
 #endif
 
   static int32_t parsePciId(const std::string& str) {
@@ -104,11 +109,11 @@ namespace dxvk {
 
 #ifdef __ANDROID__
     const char* envMaliSafe = std::getenv("FF13_MALI_SAFE_PRESET");
-    const bool allowMaliSafe = !(envMaliSafe && envMaliSafe[0] == '0');
-    /* Only apply the proprietary Mali G99-stable safe preset on ARM's proprietary Vulkan blob
-     * (g_dxvkIsProprietaryMali excludes Mesa PanVK, which shares vendorId 0x13B5). */
-    const bool isMaliGpu = g_dxvkIsProprietaryMali;
-    if (isMaliGpu && allowMaliSafe) {
+    const bool forceMaliSafeOff = (envMaliSafe && envMaliSafe[0] == '0');
+    const bool forceMaliSafeOn  = (envMaliSafe && envMaliSafe[0] == '1');
+
+    if ((g_dxvkGpuProfile.maliLegacyStrictD3d9 && !forceMaliSafeOff) ||
+        (g_dxvkGpuProfile.isProprietaryMali && forceMaliSafeOn)) {
       this->strictPow                     = true;
       this->d3d9FloatEmulation            = true;
       this->lenientClear                  = false;
@@ -116,19 +121,33 @@ namespace dxvk {
       this->forceSamplerTypeSpecConstants = true;
       if (this->maxFrameLatency == 0 || this->maxFrameLatency > 2)
         this->maxFrameLatency = 2;
-      Logger::info("D3D9Options: ARM Mali GPU detected — applied G99-stable safe preset "
+      Logger::info("D3D9Options: Mali-Legacy-Proprietary profile — applied G99-stable safe preset "
                    "(strictPow=1, floatEmulation=1, lenientClear=0, forceSamplerTypeSpecConstants=1, maxFrameLatency=2, invariantPosition=1)");
       __android_log_print(ANDROID_LOG_INFO, "FF13Vk",
-        "Mali G99-stable D3D9 preset active: strictPow=1 floatEmulation=1 lenientClear=0 samplerSpec=1 maxLat=2 invPos=1");
-    }
-    /* Guard Qualcomm Adreno proprietary Vulkan 1.1 (libllvm-glnext.so QGLCCompileToIRShader SIGSEGV at 0x30
-     * when d3d9.forceSamplerTypeSpecConstants=True). */
-    const bool isAdrenoProp = (adapter != nullptr)
-      && (adapter->deviceProperties().vendorID == 0x5143)
-      && (static_cast<uint32_t>(adapter->devicePropertiesExt().khrDeviceDriverProperties.driverID) != 18u);
-    if (isAdrenoProp && this->forceSamplerTypeSpecConstants) {
+        "D3D9Options [%s]: strictPow=1 floatEmulation=1 lenientClear=0 samplerSpec=1 maxLat=2 invPos=1",
+        g_dxvkGpuProfile.name ? g_dxvkGpuProfile.name : "Mali-Legacy");
+    } else if (g_dxvkGpuProfile.maliModernFastD3d9) {
+      /* Modern Valhall Gen 3-4 / 5th-Gen Mali (G610/G615/G710/G715/G720/Immortalis, Vulkan 1.3+,
+       * shaderClipDistance=1): avoid Mali-G57 floatEmulation/strictPow/lenientClear=0 ALU & TBDR penalty. */
       this->forceSamplerTypeSpecConstants = false;
-      Logger::info("D3D9Options: Qualcomm Adreno proprietary Vulkan detected — forced forceSamplerTypeSpecConstants=0 to prevent QGLCCompileToIRShader crash");
+      if (this->maxFrameLatency == 0 || this->maxFrameLatency > 2)
+        this->maxFrameLatency = 2;
+      Logger::info(str::format("D3D9Options: Mali-Modern-Proprietary profile — fast Valhall/5th-Gen path "
+                   "(strictPow=", this->strictPow ? 1 : 0,
+                   ", floatEmulation=", this->d3d9FloatEmulation ? 1 : 0,
+                   ", lenientClear=", this->lenientClear ? 1 : 0,
+                   ", maxFrameLatency=", this->maxFrameLatency, ")"));
+      __android_log_print(ANDROID_LOG_INFO, "FF13Vk",
+        "D3D9Options [Mali-Modern-Proprietary]: fast path (strictPow=%d floatEmu=%d lenientClear=%d maxLat=%d)",
+        this->strictPow ? 1 : 0, this->d3d9FloatEmulation ? 1 : 0,
+        this->lenientClear ? 1 : 0, this->maxFrameLatency);
+    }
+
+    /* Guard Qualcomm Adreno proprietary Vulkan 1.1/1.3 (libllvm-glnext.so QGLCCompileToIRShader SIGSEGV at 0x30
+     * when d3d9.forceSamplerTypeSpecConstants=True). */
+    if (g_dxvkGpuProfile.disableSamplerSpec && this->forceSamplerTypeSpecConstants) {
+      this->forceSamplerTypeSpecConstants = false;
+      Logger::info("D3D9Options: Adreno-Stock profile — forced forceSamplerTypeSpecConstants=0 to prevent QGLCCompileToIRShader crash");
     }
 #endif
   }

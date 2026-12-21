@@ -972,6 +972,7 @@ static cpu_set_t g_big_cpus;
 static cpu_set_t g_little_cpus;
 static cpu_set_t g_all_cpus;
 static int g_affinity_ready = 0;
+static int g_big_core_count = 0;
 
 void rt_affinity_init(void) {
     if (g_affinity_ready) return;
@@ -987,12 +988,14 @@ void rt_affinity_init(void) {
     if (!topo.has_split) {
         g_big_cpus = g_all_cpus;
         g_little_cpus = g_all_cpus;
+        g_big_core_count = 0;
         g_affinity_ready = 1;
         LOG("[affinity] all %d CPUs uniform (no big-core split, max_cap=%ld max_khz=%ld)",
             ncpu, topo.max_cap, topo.max_khz);
     } else {
         ff13_mask_to_cpuset(topo.big_mask, ncpu, &g_big_cpus);
         ff13_mask_to_cpuset(topo.little_mask, ncpu, &g_little_cpus);
+        g_big_core_count = topo.nbig;
         g_affinity_ready = 2;
         LOG("[affinity] detected %d big cores + %d LITTLE cores out of %d total CPUs (method=%s max_cap=%ld max_khz=%ld)",
             topo.nbig, topo.nlittle, ncpu, topo.method, topo.max_cap, topo.max_khz);
@@ -1016,11 +1019,16 @@ void rt_affinity_allow_all_cores(void) {
         (void)sched_setaffinity(0, sizeof(g_all_cpus), &g_all_cpus);
     }
 }
+
+int rt_affinity_big_core_count(void) {
+    return g_big_core_count;
+}
 #else
 void rt_affinity_init(void) {}
 void rt_affinity_pin_big_cores(void) {}
 void rt_affinity_pin_little_cores(void) {}
 void rt_affinity_allow_all_cores(void) {}
+int  rt_affinity_big_core_count(void) { return 0; }
 #endif
 
 #ifndef _WIN32

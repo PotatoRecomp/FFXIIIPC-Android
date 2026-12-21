@@ -296,7 +296,7 @@ public final class AppSettings {
 
     private final CrossProcessStore prefs;
 
-    private static final int PREFS_SCHEMA_VERSION = 5;
+    private static final int PREFS_SCHEMA_VERSION = 6;
 
     public AppSettings(Context ctx) {
         prefs = new CrossProcessStore(ctx);
@@ -317,6 +317,34 @@ public final class AppSettings {
                 migrateAutoDxvkConfToV5();
             }
         }
+    }
+
+    /** Apply hardware-detected optimal settings automatically once on fresh install. */
+    public boolean applyAutoProfileIfFirstRun(Context ctx) {
+        if (ctx == null) return false;
+        if (prefs.getInt("auto_profile_ver", 0) >= 1) return false;
+        DeviceProfile prof = DeviceProfile.detect(ctx);
+        prof.applyOptimal(ctx, this, false);
+        return true;
+    }
+
+    public void markAutoProfileApplied(String code) {
+        prefs.edit()
+            .putInt("auto_profile_ver", 1)
+            .putString("auto_profile_code", code == null ? "" : code)
+            .commit();
+    }
+
+    public String appliedAutoProfileCode() {
+        return prefs.getString("auto_profile_code", "");
+    }
+
+    /** Rewrite Config/dxvk.conf cleanly from current UI/auto-profile settings (when no override file exists). */
+    public void rewriteAutoDxvkConfNow() {
+        File cfgDir = configDir();
+        if (new File(cfgDir, "dxvk_override.conf").isFile()) return;
+        cfgDir.mkdirs();
+        writeAutoDxvkConf(new File(cfgDir, "dxvk.conf"));
     }
 
     /** Force-check disk for changes written by another process (:game / :precompile / Launcher). */
@@ -1268,7 +1296,7 @@ public final class AppSettings {
     }
 
     public String precompileMarkerPrefix() {
-        return "Full-v5[" + shaderConfigSignature() + "]";
+        return "Full-v6[" + shaderConfigSignature() + "]";
     }
 
     /** True when Hybrid (non-GPL) 1x pre-compile has already warmed vk_pipeline_cache_<driver>.bin. */
