@@ -624,6 +624,12 @@ public final class SettingsPanel {
             inGame, false, true, s.thermalControl(), v -> {
                 s.setThermalControl(v); notifyLive(cb); refresh.run();
             });
+        addToggle(act, pcBody, "Android Performance Hints (ADPF)",
+            "Reports game-thread and render-thread frame work to the Android 12+ Power HAL so it can raise CPU clocks. "
+            + "Turn OFF to A/B test if FPS or heat is worse on your ROM (Unisoc/Transsion effect is unmeasured).",
+            inGame, true, s.adpfEnabled(), v -> {
+                s.setAdpfEnabled(v); notifyRestart(act, inGame, cb, "ADPF"); refresh.run();
+            });
         perfCard.addView(pcBody, matchWrap());
     }
 
@@ -743,6 +749,28 @@ public final class SettingsPanel {
             notifyRestart(act, inGame, cb, "Compiler Threads");
             refresh.run();
         });
+
+        sectionLabel(act, advBody, "Async Pipeline Mode (A/B Test)",
+            "Auto = per-driver default (Safe). Off = every new pipeline compiles on the spot (stutter, no pop-in). "
+            + "Safe = background compile for VFX/shadows only. Aggressive = also characters/world (may blink or smear).",
+            inGame, true, false);
+        addChipRow(act, advBody, new String[] { "Auto", "Off", "Safe", "Aggressive" },
+            s.dxvkAsyncModeOverride() + 1, idx -> {
+                s.setDxvkAsyncModeOverride(idx - 1);
+                notifyRestart(act, inGame, cb, "Async Mode");
+                refresh.run();
+            });
+
+        sectionLabel(act, advBody, "Gameplay Shader Workers (A/B Test)",
+            "Background threads that pre-build cached pipelines during play. Auto = 0 (1 on Stock Adreno, 0 on <= 4.5 GB RAM). "
+            + "More workers can cut zone-load hitches but cost FPS on 2-big-core phones.",
+            inGame, true, false);
+        addChipRow(act, advBody, new String[] { "Auto", "0", "1", "2" },
+            Math.min(3, s.scWarmWorkersOverride() + 1), idx -> {
+                s.setScWarmWorkersOverride(idx - 1);
+                notifyRestart(act, inGame, cb, "Gameplay Shader Workers");
+                refresh.run();
+            });
 
         dxvkCard.addView(advBody, matchWrap());
 

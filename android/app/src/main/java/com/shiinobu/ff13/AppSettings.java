@@ -814,9 +814,9 @@ public final class AppSettings {
 
     /** Snapshot of all restart-only settings captured when :game launches. */
     public static final class RestartSnapshot {
-        public final int resW, resH, msaa, shadowRes, maxLat, compilerThreads;
+        public final int resW, resH, msaa, shadowRes, maxLat, compilerThreads, asyncMode, warmWorkers;
         public final String gpuDriverId;
-        public final boolean gpl, async, tbdr, fp16, vsync, lenientClear, floatEmu;
+        public final boolean gpl, async, tbdr, fp16, vsync, lenientClear, floatEmu, adpf;
 
         RestartSnapshot(AppSettings s) {
             this.resW = s.resWidth();
@@ -833,6 +833,9 @@ public final class AppSettings {
             this.floatEmu = s.dxvkFloatEmu();
             this.maxLat = s.dxvkMaxLatency();
             this.compilerThreads = s.dxvkCompilerThreads();
+            this.asyncMode = s.dxvkAsyncModeOverride();
+            this.warmWorkers = s.scWarmWorkersOverride();
+            this.adpf = s.adpfEnabled();
         }
     }
 
@@ -859,6 +862,9 @@ public final class AppSettings {
         if (dxvkFloatEmu() != base.floatEmu) out.add("Float Emulation");
         if (dxvkMaxLatency() != base.maxLat) out.add("Max Frame Latency");
         if (dxvkCompilerThreads() != base.compilerThreads) out.add("Compiler Threads");
+        if (dxvkAsyncModeOverride() != base.asyncMode) out.add("Async Mode");
+        if (scWarmWorkersOverride() != base.warmWorkers) out.add("Gameplay Shader Workers");
+        if (adpfEnabled() != base.adpf) out.add("ADPF");
         return out;
     }
 
@@ -1532,6 +1538,28 @@ public final class AppSettings {
     public boolean thermalControl() { return prefs.getBoolean("thermal_control", true); }
     public void setThermalControl(boolean v) { prefs.edit().putBoolean("thermal_control", v).commit(); }
 
+    // ---- Field A/B overrides (native defaults come from the per-driver GPU profile) ----
+    public boolean adpfEnabled() { return prefs.getBoolean("adpf_enabled", true); }
+    public void setAdpfEnabled(boolean v) { prefs.edit().putBoolean("adpf_enabled", v).commit(); }
+
+    /** FF13_DXVK_ASYNC_MODE override: -1 = per-driver default, 0 = off, 1 = safe VFX/shadow, 2 = aggressive 3D. */
+    public int dxvkAsyncModeOverride() {
+        int v = prefs.getInt("dxvk_async_mode", -1);
+        return (v < -1 || v > 2) ? -1 : v;
+    }
+    public void setDxvkAsyncModeOverride(int v) {
+        prefs.edit().putInt("dxvk_async_mode", (v < -1 || v > 2) ? -1 : v).commit();
+    }
+
+    /** FF13_SC_WARM_WORKERS override: -1 = per-driver default (0, Stock Adreno 1), else 0..3 gameplay workers. */
+    public int scWarmWorkersOverride() {
+        int v = prefs.getInt("sc_warm_workers", -1);
+        return (v < -1 || v > 3) ? -1 : v;
+    }
+    public void setScWarmWorkersOverride(int v) {
+        prefs.edit().putInt("sc_warm_workers", (v < -1 || v > 3) ? -1 : v).commit();
+    }
+
     // ---- Custom GPU Driver ----
     public String gpuDriverId() { return prefs.getString("gpu_driver_id", ""); }
     public void setGpuDriverId(String id) { prefs.edit().putString("gpu_driver_id", id == null ? "" : id).commit(); }
@@ -1671,6 +1699,13 @@ public final class AppSettings {
             // Same guard as :precompile, so DXVK worker caps also apply in the :game process.
             Os.setenv("FF13_PRECOMPILE_LOW_RAM", isLowRamDevice(ctx) ? "1" : "0", true);
             Os.setenv("FF13_THERMAL_CTRL", thermalControl() ? "1" : "0", true);
+            Os.setenv("FF13_ADPF", adpfEnabled() ? "1" : "0", true);
+            int asyncMode = dxvkAsyncModeOverride();
+            if (asyncMode >= 0) Os.setenv("FF13_DXVK_ASYNC_MODE", String.valueOf(asyncMode), true);
+            else Os.unsetenv("FF13_DXVK_ASYNC_MODE");
+            int warmWorkers = scWarmWorkersOverride();
+            if (warmWorkers >= 0) Os.setenv("FF13_SC_WARM_WORKERS", String.valueOf(warmWorkers), true);
+            else Os.unsetenv("FF13_SC_WARM_WORKERS");
             Os.setenv("FF13_FSR_MODE", String.valueOf(fsrMode()), true);
             Os.setenv("FF13_FSR_SHARPNESS", String.valueOf(fsrSharpness()), true);
             String logDir = logsDir(ctx).getAbsolutePath();
