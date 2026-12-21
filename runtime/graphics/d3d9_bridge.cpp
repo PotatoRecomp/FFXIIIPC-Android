@@ -1344,6 +1344,12 @@ static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uin
                 (double)g_perf_locks / nf, (double)g_perf_lock_us / (1000.0 * nf),
                 (double)g_perf_lock_sync / nf, (double)g_perf_lock_upg / nf,
                 (double)g_perf_lock_upg_extra / (1024.0 * nf));
+            {
+                char wbuf[192];
+                rt_perf_format_t1_wait(wbuf, sizeof(wbuf), s_perf_frames);
+                LOG("[perf-wait] f=%llu..%llu %s",
+                    (unsigned long long)(n - s_perf_frames + 1u), (unsigned long long)n, wbuf);
+            }
 #ifdef __ANDROID__
             {
                 /* Pipelines DxvkCsThread created on the spot in this window (each one stalls the frame). */

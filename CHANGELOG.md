@@ -6,7 +6,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 
 ---
 
-## [Unreleased] — Beta 19 (Dimensity `Stock-Mali-Modern` & Multi-Big PanVK: Gameplay `VkPipelineCache` Persistence, Loading-Only Materialization, ADPF Budget Fix)
+## [Unreleased] — Beta 20 (Multi-Big-Core Guest Worker Pinning `nbig >= 4` & `[perf-wait]` Breakdown Telemetry)
+
+> **Scope note:** Targets the `wait = 23.3–24.2 ms` (`17.9–18.6 FPS`, `pres = 0.20–0.33 ms`, GPU idle, `0` thermal, `0` `sync_pipes`) `z017` battle CPU bottleneck isolated across both `Stock-Mali-Modern` (`42.6–50.2 FPS` field -> `17.9–18.6 FPS` battle, `ff13-log-20261221-215734.zip`) and `Custom-PanVK-FristOneRR` (`29.9–32.1 FPS` 1080p field -> `17.9–19.4 FPS` battle, `ff13-log-20261221-214745.zip`) on Dimensity 7300 (`Infinix X6876`, 4×A78 + 4×A55). Keeps 2-big / 3-big SoCs (Helio G99, Unisoc, Redmi SD732G, SD870) untouched.
+
+### Added & Changed
+- **Big-Core Pinning for Guest Worker Threads on `>= 4`-Big-Core SoCs ([kernel32.c](runtime/win32/kernel32.c)):**
+  - In `guest_thread_trampoline_posix()`, when `rt_affinity_big_core_count() >= 4` (e.g. Dimensity 7300 4×A78 + 4×A55 where `T1` + `DxvkCsThread` only use 2 big cores), pin guest worker threads (`T2..TN`) to `g_big_cpus` at `nice +1` (below `T1`'s `nice 0`) so Android EAS does not migrate heavy Crystal Tools battle simulation jobs onto 4×-slower Cortex-A55 LITTLE cores. Logs once: `[affinity] Guest worker threads pinned to <N> big cores (nice +1)`.
+  - 2-big and 3-big SoCs remain on `rt_affinity_allow_all_cores()`; `FF13_WORKER_BIG_PIN=0/1` overrides for field A/B testing.
+- **`[perf-wait]` Breakdown Telemetry ([kernel32.c](runtime/win32/kernel32.c), [rt.h](runtime/loader/rt.h), [d3d9_bridge.cpp](runtime/graphics/d3d9_bridge.cpp)):**
+  - Added lock-free `T1`-only tracking across `WaitForSingleObject`, `Sleep(ms > 0)`, and `SleepEx(ms > 0)` emitting `[perf-wait] f=.. wfso=..ms(../f) slp=..ms(../f) top1=0x........(..ms,<kind>) top2=...` alongside every 120-frame `[perf]` window so any remaining battle wait immediately identifies the exact guest caller VA and primitive kind (`ev`/`mtx`/`sem`/`thr`/`slp`).
+
+### Verified (Build & Host Compile)
+- **Host compile check:** Windows x64 `kernel32.c.obj` and `d3d9_bridge.cpp.obj` (`cmake --build build/win`, `exit code 0`).
+- **Build:** Android ARM64 Beta 20 `-O2 + PGO + ThinLTO` (`tools/build/build_android.ps1 -LiftedOpt -O2 -ThinLto -PgoProfile build/android/ff13_android.profdata -LiftedJobs 3 -Beta -BetaNumber 20`, `exit code 0`, `ff13-beta20-android-arm64.apk`, `138.77 MB`, `versionCode 20`, v3-signed).
+- **Not verified on a device yet:** no device attached; release gate is `naaaa_7` (Dimensity 7300, Stock Vulkan `1024x576 Balanced`) checking `[affinity] Guest worker threads pinned to 4 big cores (nice +1)`, battle `wait` / FPS vs Beta 19 (`23.5 ms` / `18.6 FPS`), `[perf-wait]` top callers, and Session #2 `sync_ms` drop.
+
+## [Beta 19] — 2026-12-21 (Dimensity `Stock-Mali-Modern` & Multi-Big PanVK: Gameplay `VkPipelineCache` Persistence, Loading-Only Materialization, ADPF Budget Fix)
 
 > **Scope note:** Targets MediaTek Dimensity 7300 (`Infinix X6876`, `mt6878`, `Mali-G615 MC2`, `Stock-Mali-Modern` and `Custom-PanVK-FristOneRR`) based on `naaaa_7` Beta 18 field logs (`ff13-log-20261221-212344.zip`) without changing `Stock-Mali-Legacy` (Helio G99 / Unisoc), Adreno, Turnip, or PowerVR policies. Measured in `naaaa_7`'s log: `Stock-Mali-Modern` reached `39.1 FPS` avg / `36.2–45.2 FPS` in battle (`281` pipes = `403 ms`) before a manual pre-compile wiped the cache, then regressed to `10.4–12.1 s` of cold `sync_pipes` every session (`max 157 ms`) because `state_cache_workers=0` never flushed `VkPipelineCache` back to disk, and `FpsCap=30` (`ADPF target=33.33 ms`) dropped even `424x240` to `18.6–21.0 FPS`.
 

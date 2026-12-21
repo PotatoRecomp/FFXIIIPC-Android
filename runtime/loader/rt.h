@@ -319,6 +319,7 @@ void     rt_set_frame_pacer_unlock(int unlock);
 int      rt_get_frame_pacer_unlock(void);
 void     rt_perf_add_t1_wait_us(uint64_t wait_us);
 uint64_t rt_perf_take_t1_wait_us(void);
+void     rt_perf_format_t1_wait(char *buf, size_t bufsz, uint32_t frames);
 void     rt_pgo_flush(void);
 
 /* ---- D3D9 frame telemetry & pacing ---- */

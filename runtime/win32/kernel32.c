@@ -26,6 +26,7 @@
 #include <pthread.h>
 #include <sched.h>
 #include <strings.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <time.h>
@@ -92,6 +93,121 @@ int h_type(uint32_t h) {
 }
 
 static volatile uint64_t g_t1_wait_us = 0;
+
+/* T1-only per-120-frame wait breakdown (WaitForSingleObject vs Sleep + top guest caller VAs).
+ * Only touched on guest T1 (tid == 1u) and read on T1 in on_present_completed(), so lock-free. */
+#define T1_WAIT_SLOTS 16u
+typedef struct {
+    uint32_t caller_va;
+    uint32_t kind; /* 1=ev, 2=mtx, 3=sem, 4=thr, 5=slp */
+    uint64_t total_us;
+    uint32_t count;
+} T1WaitSlot;
+
+static uint64_t   g_t1_wfso_us  = 0;
+static uint32_t   g_t1_wfso_cnt = 0;
+static uint64_t   g_t1_slp_us   = 0;
+static uint32_t   g_t1_slp_cnt  = 0;
+static T1WaitSlot g_t1_wait_slots[T1_WAIT_SLOTS];
+
+static uint32_t handle_type_to_wait_kind(int htype) {
+    switch (htype) {
+        case H_EVENT:  return 1u;
+        case H_MUTEX:  return 2u;
+        case H_SEM:    return 3u;
+        case H_THREAD: return 4u;
+        default:       return 0u;
+    }
+}
+
+static const char *wait_kind_name(uint32_t kind) {
+    switch (kind) {
+        case 1u: return "ev";
+        case 2u: return "mtx";
+        case 3u: return "sem";
+        case 4u: return "thr";
+        case 5u: return "slp";
+        default: return "?";
+    }
+}
+
+static void record_t1_wait(uint32_t kind, uint32_t caller_va, uint64_t wait_us) {
+    rt_perf_add_t1_wait_us(wait_us);
+    if (kind == 5u) {
+        g_t1_slp_us += wait_us;
+        g_t1_slp_cnt++;
+    } else {
+        g_t1_wfso_us += wait_us;
+        g_t1_wfso_cnt++;
+    }
+    uint32_t min_idx = 0u;
+    uint64_t min_us  = ~0ull;
+    for (uint32_t i = 0u; i < T1_WAIT_SLOTS; ++i) {
+        if (g_t1_wait_slots[i].caller_va == caller_va && g_t1_wait_slots[i].kind == kind) {
+            g_t1_wait_slots[i].total_us += wait_us;
+            g_t1_wait_slots[i].count++;
+            return;
+        }
+        if (g_t1_wait_slots[i].count == 0u) {
+            g_t1_wait_slots[i].caller_va = caller_va;
+            g_t1_wait_slots[i].kind      = kind;
+            g_t1_wait_slots[i].total_us  = wait_us;
+            g_t1_wait_slots[i].count     = 1u;
+            return;
+        }
+        if (g_t1_wait_slots[i].total_us < min_us) {
+            min_us  = g_t1_wait_slots[i].total_us;
+            min_idx = i;
+        }
+    }
+    if (wait_us > min_us) {
+        g_t1_wait_slots[min_idx].caller_va = caller_va;
+        g_t1_wait_slots[min_idx].kind      = kind;
+        g_t1_wait_slots[min_idx].total_us  = wait_us;
+        g_t1_wait_slots[min_idx].count     = 1u;
+    }
+}
+
+void rt_perf_format_t1_wait(char *buf, size_t bufsz, uint32_t frames) {
+    if (!buf || bufsz == 0u) return;
+    double nf = frames > 0u ? (double)frames : 1.0;
+    double wfso_ms = (double)g_t1_wfso_us / (1000.0 * nf);
+    double slp_ms  = (double)g_t1_slp_us  / (1000.0 * nf);
+    double wfso_c  = (double)g_t1_wfso_cnt / nf;
+    double slp_c   = (double)g_t1_slp_cnt  / nf;
+
+    int best1 = -1, best2 = -1;
+    for (int i = 0; i < (int)T1_WAIT_SLOTS; ++i) {
+        if (g_t1_wait_slots[i].count == 0u) continue;
+        if (best1 < 0 || g_t1_wait_slots[i].total_us > g_t1_wait_slots[best1].total_us) {
+            best2 = best1;
+            best1 = i;
+        } else if (best2 < 0 || g_t1_wait_slots[i].total_us > g_t1_wait_slots[best2].total_us) {
+            best2 = i;
+        }
+    }
+
+    int off = snprintf(buf, bufsz, "wfso=%.2fms(%.1f/f) slp=%.2fms(%.1f/f)",
+                       wfso_ms, wfso_c, slp_ms, slp_c);
+    if (best1 >= 0 && off > 0 && (size_t)off < bufsz) {
+        off += snprintf(buf + off, bufsz - (size_t)off, " top1=0x%08X(%.2fms,%s)",
+                        g_t1_wait_slots[best1].caller_va,
+                        (double)g_t1_wait_slots[best1].total_us / (1000.0 * nf),
+                        wait_kind_name(g_t1_wait_slots[best1].kind));
+    }
+    if (best2 >= 0 && off > 0 && (size_t)off < bufsz) {
+        snprintf(buf + off, bufsz - (size_t)off, " top2=0x%08X(%.2fms,%s)",
+                 g_t1_wait_slots[best2].caller_va,
+                 (double)g_t1_wait_slots[best2].total_us / (1000.0 * nf),
+                 wait_kind_name(g_t1_wait_slots[best2].kind));
+    }
+
+    g_t1_wfso_us = 0;
+    g_t1_wfso_cnt = 0;
+    g_t1_slp_us = 0;
+    g_t1_slp_cnt = 0;
+    memset(g_t1_wait_slots, 0, sizeof(g_t1_wait_slots));
+}
 
 static uint64_t k32_mono_us(void) {
 #ifdef _WIN32
@@ -729,6 +845,8 @@ SHIM(WaitForSingleObject) {
 
     w->waiters++;
     uint64_t t1_w0 = (tid == 1u) ? k32_mono_us() : 0ull;
+    uint32_t t1_caller = (tid == 1u) ? M32(c->r[4]) : 0u;
+    uint32_t t1_kind = (tid == 1u) ? handle_type_to_wait_kind(s->type) : 0u;
 #ifdef _WIN32
     ULONGLONG t_start = GetTickCount64();
     ULONGLONG deadline = (ms == 0xFFFFFFFFu) ? 0 : (t_start + ms);
@@ -744,7 +862,7 @@ SHIM(WaitForSingleObject) {
                     else rt_cond_signal(&w->cond);
                 }
                 rt_mutex_unlock(&w->lock);
-                if (tid == 1u) rt_perf_add_t1_wait_us(k32_mono_us() - t1_w0);
+                if (tid == 1u) record_t1_wait(t1_kind, t1_caller, k32_mono_us() - t1_w0);
                 if (ms >= 50u) {
                     TRACE("[k32] WaitForSingleObject TIMEOUT h=0x%X type=%d ms=%u caller=0x%08X tid=%u",
                           h, s->type, ms, M32(c->r[4]), tid);
@@ -775,7 +893,7 @@ SHIM(WaitForSingleObject) {
                     else rt_cond_signal(&w->cond);
                 }
                 rt_mutex_unlock(&w->lock);
-                if (tid == 1u) rt_perf_add_t1_wait_us(k32_mono_us() - t1_w0);
+                if (tid == 1u) record_t1_wait(t1_kind, t1_caller, k32_mono_us() - t1_w0);
                 RET(W32_WAIT_TIMEOUT, 2);
             }
             rem = (uint32_t)(deadline - now);
@@ -786,7 +904,7 @@ SHIM(WaitForSingleObject) {
     w->waiters--;
     waitable_acquire(w, tid);
     rt_mutex_unlock(&w->lock);
-    if (tid == 1u) rt_perf_add_t1_wait_us(k32_mono_us() - t1_w0);
+    if (tid == 1u) record_t1_wait(t1_kind, t1_caller, k32_mono_us() - t1_w0);
     RET(W32_WAIT_OBJECT_0, 2);
 }
 
@@ -848,8 +966,28 @@ static void *guest_thread_trampoline_posix(void *arg) {
     Waitable *w = ta->waitable;
     free(ta);
 
-    /* Worker threads may run across all cores while T1 stays pinned to big cores. */
-    rt_affinity_allow_all_cores();
+    /* On >= 4-big-core SoCs (e.g. Dimensity 7300 4x A78 + 4x A55), T1 and DxvkCsThread only use
+     * 2 big cores; keeping guest worker threads on the big cluster at nice +1 prevents Android EAS
+     * from migrating heavy battle simulation jobs onto 4x-slower LITTLE A55 cores while T1 (nice 0)
+     * keeps scheduling priority. 2-big / 3-big SoCs (Helio G99, Unisoc, SD732G, SD870) stay on all
+     * cores. FF13_WORKER_BIG_PIN=0/1 overrides for field A/B tests. */
+    int pin_workers = (rt_affinity_big_core_count() >= 4) ? 1 : 0;
+    {
+        const char *env = getenv("FF13_WORKER_BIG_PIN");
+        if (env && (env[0] == '0' || env[0] == '1') && env[1] == '\0')
+            pin_workers = (env[0] == '1');
+    }
+    if (pin_workers) {
+        rt_affinity_pin_big_cores();
+        setpriority(PRIO_PROCESS, 0, 1);
+        static volatile int s_logged_wpin = 0;
+        if (__atomic_exchange_n(&s_logged_wpin, 1, __ATOMIC_ACQ_REL) == 0) {
+            LOG("[affinity] Guest worker threads pinned to %d big cores (nice +1)",
+                rt_affinity_big_core_count());
+        }
+    } else {
+        rt_affinity_allow_all_cores();
+    }
     rt_set_current_thread(gt);
     LOG("[thread] T%u started entry=0x%08X param=0x%08X", gt->guest_tid, entry, param);
     uint32_t ret = rt_invoke(&gt->cpu, entry, 1, &param);
@@ -1068,6 +1206,7 @@ SHIM(Sleep) {
     uint32_t ms = ARG(0);
     uint32_t tid = cur_guest_tid(c);
     uint64_t t1_w0 = (tid == 1u && ms > 0u) ? k32_mono_us() : 0ull;
+    uint32_t t1_caller = (t1_w0 != 0ull) ? M32(c->r[4]) : 0u;
     if (ms >= 50u) {
         TRACE("[k32] Sleep(%u ms) caller=0x%08X tid=%u", ms, M32(c->r[4]), tid);
     }
@@ -1082,12 +1221,15 @@ SHIM(Sleep) {
         nanosleep(&req, NULL);
     }
 #endif
-    if (t1_w0 != 0ull) rt_perf_add_t1_wait_us(k32_mono_us() - t1_w0);
+    if (t1_w0 != 0ull) record_t1_wait(5u, t1_caller, k32_mono_us() - t1_w0);
     RET(0, 1);
 }
 
 SHIM(SleepEx) {
     uint32_t ms = ARG(0);
+    uint32_t tid = cur_guest_tid(c);
+    uint64_t t1_w0 = (tid == 1u && ms > 0u) ? k32_mono_us() : 0ull;
+    uint32_t t1_caller = (t1_w0 != 0ull) ? M32(c->r[4]) : 0u;
 #ifdef _WIN32
     Sleep(ms);
 #else
@@ -1099,6 +1241,7 @@ SHIM(SleepEx) {
         nanosleep(&req, NULL);
     }
 #endif
+    if (t1_w0 != 0ull) record_t1_wait(5u, t1_caller, k32_mono_us() - t1_w0);
     RET(0, 2);
 }
 
