@@ -141,18 +141,37 @@ inline bool str_eq_ci(const char* a, const char* b) {
   return *a == '\0' && *b == '\0';
 }
 
-inline bool is_legacy_mali_name(const char* devName) {
-  if (!devName) return false;
-  static const char* const kLegacyTokens[] = {
-    "Mali-G31", "Mali-G51", "Mali-G52", "Mali-G57", "Mali-G68",
-    "Mali-G71", "Mali-G72", "Mali-G76", "Mali-G77", "Mali-G78",
-    "Mali-T7",  "Mali-T8"
-  };
-  for (const char* tok : kLegacyTokens) {
-    if (str_contains_ci(devName, tok))
+/* Case-insensitive search for a model token that is not followed by another digit
+ * ("Mali-G71" matches "Mali-G71 MP8" but not "Mali-G710 MC10"). */
+inline bool str_contains_model_token_ci(const char* haystack, const char* token) {
+  if (!haystack || !token || !token[0]) return false;
+  const size_t tlen = std::strlen(token);
+  for (const char* p = haystack; *p; ++p) {
+    size_t i = 0;
+    while (i < tlen && p[i] != '\0' &&
+           std::tolower(static_cast<unsigned char>(p[i])) ==
+           std::tolower(static_cast<unsigned char>(token[i]))) {
+      ++i;
+    }
+    if (i == tlen && !(p[i] >= '0' && p[i] <= '9'))
       return true;
   }
   return false;
+}
+
+inline bool is_legacy_mali_name(const char* devName) {
+  if (!devName) return false;
+  /* Bifrost / Valhall Gen 1-2 models; G310/G510/G710/G720 (Valhall Gen 3+) must not match. */
+  static const char* const kLegacyModelTokens[] = {
+    "Mali-G31", "Mali-G51", "Mali-G52", "Mali-G57", "Mali-G68",
+    "Mali-G71", "Mali-G72", "Mali-G76", "Mali-G77", "Mali-G78"
+  };
+  for (const char* tok : kLegacyModelTokens) {
+    if (str_contains_model_token_ci(devName, tok))
+      return true;
+  }
+  /* Midgard families (T7xx / T8xx) are matched by prefix on purpose. */
+  return str_contains_ci(devName, "Mali-T7") || str_contains_ci(devName, "Mali-T8");
 }
 
 inline bool is_adreno_7xx_or_newer(const char* devName) {
