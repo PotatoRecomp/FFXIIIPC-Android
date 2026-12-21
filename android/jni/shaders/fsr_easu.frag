@@ -28,21 +28,21 @@ void easuSet(inout vec2 dir, inout float len, vec2 pp, bool biS, bool biT, bool 
     if (biU) w = (1.0 - pp.x) *        pp.y;
     if (biV) w =        pp.x  *        pp.y;
 
-    float dc = lD - lC;
-    float cb = lC - lB;
-    float lenX = max(abs(dc), abs(cb));
-    lenX = (lenX > 1e-5) ? (1.0 / lenX) : 0.0;
-    float dirX = lD - lB;
+    highp float dc = lD - lC;
+    highp float cb = lC - lB;
+    highp float lenX = max(abs(dc), abs(cb));
+    lenX = (lenX > 1e-4) ? (1.0 / lenX) : 0.0;
+    highp float dirX = lD - lB;
     dir.x += dirX * w;
     lenX = clamp(abs(dirX) * lenX, 0.0, 1.0);
     lenX *= lenX;
     len += lenX * w;
 
-    float ec = lE - lC;
-    float ca = lC - lA;
-    float lenY = max(abs(ec), abs(ca));
-    lenY = (lenY > 1e-5) ? (1.0 / lenY) : 0.0;
-    float dirY = lE - lA;
+    highp float ec = lE - lC;
+    highp float ca = lC - lA;
+    highp float lenY = max(abs(ec), abs(ca));
+    lenY = (lenY > 1e-4) ? (1.0 / lenY) : 0.0;
+    highp float dirY = lE - lA;
     dir.y += dirY * w;
     lenY = clamp(abs(dirY) * lenY, 0.0, 1.0);
     lenY *= lenY;
@@ -104,11 +104,11 @@ void main() {
     easuSet(dir, len, pp, false, false, true,  false, fL, iL, jL, kL, nL);
     easuSet(dir, len, pp, false, false, false, true,  gL, jL, kL, lL, oL);
 
-    vec2 dir2 = dir * dir;
-    float dirR = dir2.x + dir2.y;
+    highp vec2 dir2 = dir * dir;
+    highp float dirR = dir2.x + dir2.y;
     bool zro = dirR < (1.0 / 32768.0);
     dirR = zro ? 1.0 : inversesqrt(dirR);
-    dir = zro ? vec2(1.0, 0.0) : (dir * dirR);
+    dir = zro ? vec2(1.0, 0.0) : vec2(dir * dirR);
 
     len = len * 0.5;
     len *= len;
@@ -135,6 +135,9 @@ void main() {
     easuTap(aC, aW, vec2( 0.0,  2.0) - pp, dir, len2, lob, clp, n);
     easuTap(aC, aW, vec2( 1.0,  2.0) - pp, dir, len2, lob, clp, o);
 
-    vec3 pix = clamp(aC / max(aW, 1e-5), min4, max4);
+    highp vec3 aCH = aC;
+    highp float aWH = aW;
+    aWH = max(aWH, 1e-4);
+    vec3 pix = clamp(vec3(aCH / aWH), min4, max4);
     oColor = vec4(pix, 1.0);
 }

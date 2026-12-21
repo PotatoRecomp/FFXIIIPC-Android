@@ -34,25 +34,30 @@ void main() {
     float fL = luma(f);
     float hL = luma(h);
 
-    /* Noise attenuation (FSR 1.0 RCAS) */
-    float nz = 0.25 * (bL + dL + fL + hL) - eL;
-    float rangeL = max(max(max(bL, dL), max(eL, fL)), hL) - min(min(min(bL, dL), min(eL, fL)), hL);
+    /* Noise attenuation (FSR 1.0 RCAS) — keep division denominators highp to avoid FP16 flush-to-zero */
+    highp float nz = 0.25 * (bL + dL + fL + hL) - eL;
+    highp float rangeL = max(max(max(bL, dL), max(eL, fL)), hL) - min(min(min(bL, dL), min(eL, fL)), hL);
     nz = clamp(abs(nz) / max(rangeL, 1e-4), 0.0, 1.0);
     nz = -0.5 * nz + 1.0;
 
-    vec3 mn4 = min(min(b, d), min(f, h));
-    vec3 mx4 = max(max(b, d), max(f, h));
+    highp vec3 mn4 = min(min(b, d), min(f, h));
+    highp vec3 mx4 = max(max(b, d), max(f, h));
 
-    vec3 hitMin = mn4 / max(4.0 * mx4, vec3(1e-4));
-    vec3 hitMax = (vec3(1.0) - mx4) / max(4.0 * mn4 - vec3(4.0), vec3(-1e-4));
-    vec3 lobeRGB = max(-hitMin, hitMax);
-    float lobe = max(-0.1875, min(max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b)), 0.0));
+    highp vec3 hitMin = mn4 / max(4.0 * mx4, vec3(1e-4));
+    highp vec3 hitMax = (vec3(1.0) - mx4) / min(4.0 * mn4 - vec3(4.0), vec3(-1e-4));
+    highp vec3 lobeRGB = max(-hitMin, hitMax);
+    highp float lobe = max(-0.1875, min(max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b)), 0.0));
 
     /* Scale by user sharpness (0..1) and noise factor */
-    float sharp = clamp(pc.con1.x, 0.0, 1.0);
+    highp float sharp = clamp(pc.con1.x, 0.0, 1.0);
     lobe *= sharp * nz;
 
-    float rcpL = 1.0 / (4.0 * lobe + 1.0);
-    vec3 pix = ((b + d + f + h) * lobe + e) * rcpL;
+    highp float rcpL = 1.0 / (4.0 * lobe + 1.0);
+    highp vec3 sum4 = b;
+    sum4 += d;
+    sum4 += f;
+    sum4 += h;
+    highp vec3 eH = e;
+    highp vec3 pix = (sum4 * lobe + eH) * rcpL;
     oColor = vec4(clamp(pix, 0.0, 1.0), 1.0);
 }
