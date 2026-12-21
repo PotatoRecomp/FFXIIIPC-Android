@@ -35,6 +35,7 @@
 #include "ff13_gpu_profile.h"
 
 extern "C" int  ff13_dxvk_prefer_zero_stutter_async(void);
+extern "C" void ff13_dxvk_notify_pipeline_compiled(void);
 extern "C" void ff13_dxvk_flush_pipeline_cache(void);
 
 namespace dxvk {
@@ -385,7 +386,8 @@ extern "C" __attribute__((visibility("default"))) int ff13_dxvk_get_async_mode(v
     } else if (newPipelineHandle != VK_NULL_HANDLE) {
       this->writePipelineStateToCache(state, renderPass->format());
       // Persist newly compiled gameplay pipelines even when state_cache_workers == 0
-      // (non-blocking background thread with 60 s cooldown).
+      // or when a fixed-cap/LRU Mali VkPipelineCache updates without growing in size.
+      ff13_dxvk_notify_pipeline_compiled();
       ff13_dxvk_flush_pipeline_cache();
     }
     return result;
@@ -444,6 +446,7 @@ extern "C" __attribute__((visibility("default"))) int ff13_dxvk_get_async_mode(v
     if (duplicate) {
       this->destroyPipeline(newPipelineHandle);
     } else if (newPipelineHandle != VK_NULL_HANDLE) {
+      ff13_dxvk_notify_pipeline_compiled();
       ff13_dxvk_flush_pipeline_cache();
     }
   }

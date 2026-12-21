@@ -41,7 +41,9 @@ std::mutex                   g_pc_mtx;
 std::mutex                   g_pc_save_thread_mtx;
 std::thread                  g_pc_save_thread;
 std::atomic<bool>            g_pc_async_busy{false};
+std::atomic<bool>            g_pc_async_force{false};
 std::atomic<int64_t>         g_pc_last_async_ms{0};
+std::atomic<uint32_t>        g_pc_dirty_compiles{0};
 GpuCacheIdentity             g_pc_gpu;
 dxvk::Rc<dxvk::vk::DeviceFn> g_pc_vkd;
 VkPipelineCache              g_pc_handle      = VK_NULL_HANDLE;
@@ -139,21 +141,34 @@ void save_cache_locked(bool force) {
     return;
   if (sz < 32 || sz > (256u << 20))
     return;
-  // Anti-shrink guard: never let FF13's temporary 1x1 D3D9 probe device (empty cache)
+  // Anti-shrink guard: never let FF13's temporary 1x1 D3D9 probe device (empty cache, 0 compiles)
   // overwrite a valid warm cache already saved on disk for the same driver UUID.
   // During explicit :precompile (FF13_PRECOMPILE_MODE=1) with force=true, allow saving a
   // newly compiled cache even if smaller (e.g. compact FP16 shaders or changed config).
+  // During gameplay, drivers with a fixed-cap LRU or compacting VkPipelineCache (e.g. ARM Mali)
+  // may add newly compiled pipelines without increasing sz by >4 KiB; track g_pc_dirty_compiles
+  // so force/exit flushes still persist updated blobs as long as sz is not an empty probe (<50%).
   const char *preMode = std::getenv("FF13_PRECOMPILE_MODE");
   const bool inPrecompile = (preMode && preMode[0] == '1');
-  if (g_pc_loaded_ok && g_pc_saved_size >= 64u && sz < g_pc_saved_size) {
-    if (!(inPrecompile && force && sz >= 4096u))
+  const uint32_t dirty = g_pc_dirty_compiles.load(std::memory_order_acquire);
+  if (g_pc_loaded_ok && g_pc_saved_size >= 64u) {
+    if (inPrecompile) {
+      if (sz < g_pc_saved_size && !(force && sz >= 4096u))
+        return;
+    } else if (dirty > 0u && force) {
+      if (sz < (g_pc_saved_size / 2u) || sz < 4096u)
+        return;
+    } else if (sz < g_pc_saved_size) {
       return;
+    }
   }
   // Skip redundant full-blob disk rewrites when nothing meaningful changed (e.g. FF13's
   // temporary 1x1 D3D9 probe device destroying its VkPipelineCache at startup).
-  if (!inPrecompile && g_pc_loaded_ok && g_pc_saved_size > 0 && sz <= g_pc_saved_size + 4096u)
+  const bool meaningfulGrowth = (g_pc_saved_size == 0u) || (sz > g_pc_saved_size + 4096u);
+  const bool meaningfulDirty  = (!inPrecompile && dirty >= (force ? 1u : 8u) && sz >= 4096u);
+  if (!inPrecompile && g_pc_loaded_ok && !meaningfulGrowth && !meaningfulDirty)
     return;
-  if (!force && g_pc_saved_size > 0 && sz <= g_pc_saved_size + 4096u)
+  if (!force && !meaningfulGrowth && !meaningfulDirty)
     return;
 
   std::vector<uint8_t> data(sz);
@@ -167,11 +182,16 @@ void save_cache_locked(bool force) {
     return;
   g_pc_saved_size = sz;
   g_pc_loaded_ok  = true;
+  if (dirty > 0u) {
+    uint32_t cur = g_pc_dirty_compiles.load(std::memory_order_relaxed);
+    while (cur > 0u && !g_pc_dirty_compiles.compare_exchange_weak(
+             cur, cur > dirty ? (cur - dirty) : 0u, std::memory_order_release, std::memory_order_relaxed)) {}
+  }
 #ifdef __ANDROID__
   __android_log_print(ANDROID_LOG_INFO, "FF13Shader",
-    "Saved VkPipelineCache: %.1f KB -> %s", (double)sz / 1024.0, g_pc_path.c_str());
+    "Saved VkPipelineCache: %.1f KB (dirty=%u) -> %s", (double)sz / 1024.0, dirty, g_pc_path.c_str());
 #endif
-  dxvk::Logger::info(dxvk::str::format("VkPipelineCache: saved ", (sz / 1024u), " KB"));
+  dxvk::Logger::info(dxvk::str::format("VkPipelineCache: saved ", (sz / 1024u), " KB (dirty=", dirty, ")"));
 }
 
 /* Snapshot VkPipelineCache bytes under g_pc_mtx, then release g_pc_mtx BEFORE writing
@@ -183,6 +203,8 @@ void save_cache_async_worker() {
   std::vector<uint8_t> data;
   std::string pathCopy;
   size_t sz = 0;
+  uint32_t dirtySnap = 0;
+  const bool forcedPause = g_pc_async_force.exchange(false, std::memory_order_acq_rel);
   {
     std::lock_guard<std::mutex> lk(g_pc_mtx);
     if (g_pc_vkd == nullptr || g_pc_handle == VK_NULL_HANDLE || g_pc_path.empty()) {
@@ -194,7 +216,14 @@ void save_cache_async_worker() {
       g_pc_async_busy.store(false, std::memory_order_release);
       return;
     }
-    if (g_pc_loaded_ok && g_pc_saved_size >= 64u && sz <= g_pc_saved_size + 16384u) {
+    dirtySnap = g_pc_dirty_compiles.load(std::memory_order_acquire);
+    if (g_pc_loaded_ok && g_pc_saved_size >= 64u && sz < (g_pc_saved_size / 2u)) {
+      g_pc_async_busy.store(false, std::memory_order_release);
+      return;
+    }
+    const bool grewEnough  = (!g_pc_loaded_ok || g_pc_saved_size < 64u || sz > g_pc_saved_size + 16384u);
+    const bool dirtyEnough = (dirtySnap >= (forcedPause ? 1u : 8u) && sz >= 4096u);
+    if (!grewEnough && !dirtyEnough) {
       g_pc_async_busy.store(false, std::memory_order_release);
       return;
     }
@@ -214,11 +243,16 @@ void save_cache_async_worker() {
       g_pc_saved_size = data.size();
       g_pc_loaded_ok  = true;
     }
+    if (dirtySnap > 0u) {
+      uint32_t cur = g_pc_dirty_compiles.load(std::memory_order_relaxed);
+      while (cur > 0u && !g_pc_dirty_compiles.compare_exchange_weak(
+               cur, cur > dirtySnap ? (cur - dirtySnap) : 0u, std::memory_order_release, std::memory_order_relaxed)) {}
+    }
 #ifdef __ANDROID__
     __android_log_print(ANDROID_LOG_INFO, "FF13Shader",
-      "Async saved VkPipelineCache: %.1f KB -> %s", (double)data.size() / 1024.0, pathCopy.c_str());
+      "Async saved VkPipelineCache: %.1f KB (dirty=%u) -> %s", (double)data.size() / 1024.0, dirtySnap, pathCopy.c_str());
 #endif
-    dxvk::Logger::info(dxvk::str::format("VkPipelineCache: async saved ", (data.size() / 1024u), " KB"));
+    dxvk::Logger::info(dxvk::str::format("VkPipelineCache: async saved ", (data.size() / 1024u), " KB (dirty=", dirtySnap, ")"));
   }
   g_pc_async_busy.store(false, std::memory_order_release);
 }
@@ -249,6 +283,8 @@ void trigger_async_pipeline_cache_flush(bool ignoreCooldown) {
     return;
   if (g_pc_async_busy.exchange(true, std::memory_order_acq_rel))
     return;
+  if (ignoreCooldown)
+    g_pc_async_force.store(true, std::memory_order_release);
   g_pc_last_async_ms.store(nowMs, std::memory_order_relaxed);
   std::lock_guard<std::mutex> tlk(g_pc_save_thread_mtx);
   if (g_pc_save_thread.joinable()) {
@@ -257,6 +293,10 @@ void trigger_async_pipeline_cache_flush(bool ignoreCooldown) {
   g_pc_save_thread = std::thread(save_cache_async_worker);
 }
 } // namespace
+
+extern "C" __attribute__((visibility("default"))) void ff13_dxvk_notify_pipeline_compiled(void) {
+  g_pc_dirty_compiles.fetch_add(1u, std::memory_order_release);
+}
 
 extern "C" __attribute__((visibility("default"))) void ff13_dxvk_flush_pipeline_cache(void) {
   const char *preMode = std::getenv("FF13_PRECOMPILE_MODE");
@@ -360,6 +400,7 @@ namespace dxvk {
     g_pc_path       = path;
     g_pc_saved_size = initial.size();
     g_pc_loaded_ok  = loadedValid;
+    g_pc_dirty_compiles.store(0u, std::memory_order_release);
   }
 
 
