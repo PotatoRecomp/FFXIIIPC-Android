@@ -219,6 +219,13 @@ namespace dxvk {
   extern ff13::GpuProfileConfig g_dxvkGpuProfile;
 #endif
 
+  void ff13SetSpeculativeStateCacheCompile(bool active);
+
+  struct SpeculativeStateCacheScope {
+    SpeculativeStateCacheScope()  { ff13SetSpeculativeStateCacheCompile(true);  }
+    ~SpeculativeStateCacheScope() { ff13SetSpeculativeStateCacheCompile(false); }
+  };
+
   static const Sha1Hash       g_nullHash      = Sha1Hash::compute(nullptr, 0);
   static const DxvkShaderKey  g_nullShaderKey = DxvkShaderKey();
 
@@ -691,6 +698,7 @@ namespace dxvk {
       auto pipeline = m_pipeManager->createGraphicsPipeline(item.gp);
       auto entries = m_entryMap.equal_range(key);
 
+      SpeculativeStateCacheScope specScope;
       for (auto e = entries.first; e != entries.second; e++) {
         if (m_stopThreads.load(std::memory_order_relaxed))
           break;

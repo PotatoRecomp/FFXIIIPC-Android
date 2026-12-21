@@ -43,6 +43,17 @@ namespace dxvk {
 extern ff13::GpuProfileConfig g_dxvkGpuProfile;
 
 namespace {
+  thread_local bool t_ff13SpeculativeStateCache = false;
+}
+
+/* Scoped marker set by DxvkStateCache::compilePipelines() during gameplay so speculative
+ * background shader-cache workers warm VkPipelineCache without retaining thousands of
+ * never-drawn live VkPipeline handles in mobile driver RssAnon. */
+void ff13SetSpeculativeStateCacheCompile(bool active) {
+  t_ff13SpeculativeStateCache = active;
+}
+
+namespace {
 
 /* Async pipeline compilation modes:
  *   0 = Disabled (synchronous)
@@ -365,8 +376,9 @@ extern "C" __attribute__((visibility("default"))) int ff13_dxvk_get_async_mode(v
     // fails once instead of retrying vkCreateGraphicsPipelines on every draw call forever.
     const auto syncT0 = std::chrono::steady_clock::now();
     VkPipeline newPipelineHandle = this->createPipeline(state, renderPass);
-    recordSyncPipeline(std::chrono::duration_cast<std::chrono::microseconds>(
-      std::chrono::steady_clock::now() - syncT0).count());
+    const auto syncUs = std::chrono::duration_cast<std::chrono::microseconds>(
+      std::chrono::steady_clock::now() - syncT0).count();
+    recordSyncPipeline(syncUs);
 
     VkPipeline result = VK_NULL_HANDLE;
     bool duplicate = false;
@@ -385,10 +397,12 @@ extern "C" __attribute__((visibility("default"))) int ff13_dxvk_get_async_mode(v
       this->destroyPipeline(newPipelineHandle);
     } else if (newPipelineHandle != VK_NULL_HANDLE) {
       this->writePipelineStateToCache(state, renderPass->format());
-      // Persist newly compiled gameplay pipelines even when state_cache_workers == 0
-      // or when a fixed-cap/LRU Mali VkPipelineCache updates without growing in size.
-      ff13_dxvk_notify_pipeline_compiled();
-      ff13_dxvk_flush_pipeline_cache();
+      // Only mark VkPipelineCache dirty when compilation actually took >= 5 ms (genuine cold
+      // shader compile, not a ~0.5-3 ms warm cache hit), avoiding spurious 150+ MB async saves.
+      if (syncUs >= 5000ll) {
+        ff13_dxvk_notify_pipeline_compiled();
+        ff13_dxvk_flush_pipeline_cache();
+      }
     }
     return result;
   }
@@ -409,7 +423,10 @@ extern "C" __attribute__((visibility("default"))) int ff13_dxvk_get_async_mode(v
     // Compile outside m_mutex so DxvkStateCache startup workers and async workers
     // never block DxvkCsThread lookups on m_mutex. Insert VK_NULL_HANDLE tombstones
     // on driver failure to prevent infinite retry loops during gameplay.
+    const auto compT0 = std::chrono::steady_clock::now();
     VkPipeline newPipelineHandle = this->createPipeline(state, renderPass);
+    const auto compUs = std::chrono::duration_cast<std::chrono::microseconds>(
+      std::chrono::steady_clock::now() - compT0).count();
 
     // During standalone :precompile (FF13_PRECOMPILE_MODE=1), the process never draws —
     // its sole purpose is warming VkPipelineCache (vk_pipeline_cache_<driver>.bin).
@@ -432,6 +449,22 @@ extern "C" __attribute__((visibility("default"))) int ff13_dxvk_get_async_mode(v
       return;
     }
 
+    // Gameplay speculative state-cache worker (loading-only): warm VkPipelineCache so cold
+    // shaders never stall DxvkCsThread for 100+ ms, then immediately destroy the speculative
+    // VkPipeline WITHOUT inserting a tombstone into m_pipelines. Pipelines actually drawn by
+    // getPipelineHandle() hit the warm VkPipelineCache in ~0.8-1.4 ms once and stay live,
+    // saving 300-800 MB of Mali RssAnon from thousands of never-drawn seed permutations.
+    if (t_ff13SpeculativeStateCache) {
+      if (newPipelineHandle != VK_NULL_HANDLE) {
+        this->destroyPipeline(newPipelineHandle);
+        if (compUs >= 5000ll) {
+          ff13_dxvk_notify_pipeline_compiled();
+          ff13_dxvk_flush_pipeline_cache();
+        }
+      }
+      return;
+    }
+
     bool duplicate = false;
     {
       std::lock_guard<sync::Spinlock> lock(m_mutex);
@@ -445,7 +478,7 @@ extern "C" __attribute__((visibility("default"))) int ff13_dxvk_get_async_mode(v
     }
     if (duplicate) {
       this->destroyPipeline(newPipelineHandle);
-    } else if (newPipelineHandle != VK_NULL_HANDLE) {
+    } else if (newPipelineHandle != VK_NULL_HANDLE && compUs >= 5000ll) {
       ff13_dxvk_notify_pipeline_compiled();
       ff13_dxvk_flush_pipeline_cache();
     }
