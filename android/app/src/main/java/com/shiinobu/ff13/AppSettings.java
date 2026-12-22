@@ -1471,8 +1471,9 @@ public final class AppSettings {
      * Hybrid pre-compile marker generation. Bump it with every seed growth (delta run) or shader code change.
      * Full-v11: fixed varying locations (dxso_util_fixed_slots.cpp). Older caches hold shaders the game
      * never asks for, so they are rebuilt from scratch.
+     * Full-v12: 4,702 more seed pipelines (Ch.1-13 playthrough); a Full-v11 cache takes the delta run.
      */
-    static final String HYBRID_MARKER_BASE = "Full-v11";
+    static final String HYBRID_MARKER_BASE = "Full-v12";
     /** Oldest generation whose cache was built with the current shader code and can take a delta run. */
     static final int FIRST_DELTA_GENERATION = 11;
     /** Marker text of profiles that skip the upfront compile (rc=5) and keep no VkPipelineCache on disk. */
@@ -1502,8 +1503,9 @@ public final class AppSettings {
         File hyb = gplHybridMarkerFile(ctx);
         if (!hyb.isFile()) return false;
         String line = readFirstLine(hyb);
-        return line.contains(ON_DEMAND_MARKER_TAG)
-            && (matchesHybridMarker(ctx, line) || markerMatches(ctx, line, LEGACY_HYBRID_MARKER_BASE));
+        // Nothing was compiled upfront, so a seed bump (any older generation) changes nothing here.
+        String base = markerBase(line);
+        return base != null && line.contains(ON_DEMAND_MARKER_TAG) && markerMatches(ctx, line, base);
     }
 
     /** True when Hybrid (non-GPL) 1x pre-compile has already warmed vk_pipeline_cache_<driver>.bin. */
