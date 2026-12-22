@@ -175,22 +175,25 @@ namespace dxvk::vk {
     std::vector<VkSurfaceFormatKHR> formats;
     std::vector<VkPresentModeKHR>   modes;
 
-    VkResult status = VK_SUCCESS;
-    if (m_surface == VK_NULL_HANDLE) {
-      status = createSurface();
-    }
-    if (status == VK_SUCCESS) {
-      status = m_vki->vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
-          m_device.adapter, m_surface, &caps);
-      if (status == VK_ERROR_SURFACE_LOST_KHR) {
-        // Recreate the surface and try again.
-        if (m_surface)
-          destroySurface();
-        if ((status = createSurface()) == VK_SUCCESS) {
-          status = m_vki->vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
-              m_device.adapter, m_surface, &caps);
-        }
-      }
+    auto querySurface = [&]() -> VkResult {
+      VkResult vr = VK_SUCCESS;
+      if (m_surface == VK_NULL_HANDLE && (vr = createSurface()) != VK_SUCCESS)
+        return vr;
+      if ((vr = m_vki->vkGetPhysicalDeviceSurfaceCapabilitiesKHR(m_device.adapter, m_surface, &caps)) != VK_SUCCESS)
+        return vr;
+      if ((vr = getSupportedFormats(formats, desc)) != VK_SUCCESS)
+        return vr;
+      return getSupportedPresentModes(modes, desc);
+    };
+
+    // Back from the background Android has replaced the ANativeWindow. The old surface then fails in any of
+    // these calls (Adreno 618, Android 13: capabilities and formats succeed, present modes fail), so bind a
+    // surface to the current window and query again.
+    VkResult status = querySurface();
+    if (status != VK_SUCCESS && m_surface != VK_NULL_HANDLE) {
+      Logger::warn(str::format("Presenter: surface query failed (", int32_t(status), "), recreating the surface"));
+      destroySurface();
+      status = querySurface();
     }
     if (status != VK_SUCCESS) {
       if (status == VK_ERROR_SURFACE_LOST_KHR) {
@@ -207,12 +210,6 @@ namespace dxvk::vk {
       }
       return status;
     }
-
-    if ((status = getSupportedFormats(formats, desc)) != VK_SUCCESS)
-      return status;
-
-    if ((status = getSupportedPresentModes(modes, desc)) != VK_SUCCESS)
-      return status;
 
     // Select actual swap chain properties and create swap chain
     m_info.format       = pickFormat(formats.size(), formats.data(), desc.numFormats, desc.formats);
@@ -269,8 +266,33 @@ namespace dxvk::vk {
       " (caps min=", caps.minImageCount, ", max=", caps.maxImageCount, ", desired=", desc.imageCount, ")"
       "\n  Exclusive FS: ", desc.fullScreenExclusive));
     
-    if ((status = m_vkd->vkCreateSwapchainKHR(m_vkd->device(),
-        &swapInfo, nullptr, &m_swapchain)) != VK_SUCCESS)
+    status = m_vkd->vkCreateSwapchainKHR(m_vkd->device(), &swapInfo, nullptr, &m_swapchain);
+#ifdef __ANDROID__
+    if (status != VK_SUCCESS) {
+      // Same as above for drivers that only notice the abandoned window here.
+      Logger::warn(str::format("Presenter: swap chain creation failed (", int32_t(status), "), recreating the surface"));
+      m_swapchain = VK_NULL_HANDLE;
+      destroySurface();
+
+      if ((status = querySurface()) == VK_SUCCESS) {
+        m_info.imageExtent    = pickImageExtent(caps, desc.imageExtent);
+        swapInfo.surface      = m_surface;
+        swapInfo.imageExtent  = m_info.imageExtent;
+        status = m_vkd->vkCreateSwapchainKHR(m_vkd->device(), &swapInfo, nullptr, &m_swapchain);
+      }
+
+      if (status != VK_SUCCESS) {
+        // Start over from createSurface() on the next Present().
+        m_swapchain = VK_NULL_HANDLE;
+        if (m_surface)
+          destroySurface();
+        m_info.imageCount  = 0;
+        m_info.imageExtent = { 0, 0 };
+        m_info.format      = { VK_FORMAT_UNDEFINED, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR };
+      }
+    }
+#endif
+    if (status != VK_SUCCESS)
       return status;
     
     // Acquire images and create views
@@ -547,7 +569,7 @@ namespace dxvk::vk {
       return status;
     
     if (!supportStatus) {
-      m_vki->vkDestroySurfaceKHR(m_vki->instance(), m_surface, nullptr);
+      destroySurface();
       return VK_ERROR_OUT_OF_HOST_MEMORY; // just abuse this
     }
 
@@ -578,6 +600,7 @@ namespace dxvk::vk {
 
   void Presenter::destroySurface() {
     m_vki->vkDestroySurfaceKHR(m_vki->instance(), m_surface, nullptr);
+    m_surface = VK_NULL_HANDLE;
   }
 
 }
