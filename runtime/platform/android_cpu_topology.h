@@ -23,6 +23,15 @@
 
 enum { FF13_TOPO_MAX_CPUS = 32 };
 
+/* Guest workers stay on the big cluster only when it has >= 4 cores and the LITTLE cores are really slow
+ * (A55/A510 class, e.g. Dimensity 7300). On all-big SoCs (e.g. Dimensity 8500) pinning made T1,
+ * DxvkCsThread and every worker share 4 cores while the other 4 fast cores stayed idle. */
+enum { FF13_TOPO_STRONG_LITTLE_PCT = 50 };
+
+static inline int ff13_should_pin_workers_big(int nbig, int little_cap_pct) {
+    return (nbig >= 4 && little_cap_pct < FF13_TOPO_STRONG_LITTLE_PCT) ? 1 : 0;
+}
+
 typedef struct FF13CpuTopologyInput {
     int      ncpu;
     long     cap[FF13_TOPO_MAX_CPUS];
@@ -38,6 +47,7 @@ typedef struct FF13CpuTopologyResult {
     int         nlittle;
     long        max_cap;
     long        max_khz;
+    int         little_cap_pct;  /* weakest LITTLE core in % of the fastest core; 0 = cpu_capacity unavailable */
     const char *method;
 } FF13CpuTopologyResult;
 
@@ -180,6 +190,7 @@ static inline void ff13_classify_cpu_topology(const FF13CpuTopologyInput *in,
             out->little_mask = lit_m;
             out->nbig = nbig;
             out->nlittle = nlit;
+            out->little_cap_pct = (int)(min_cap * 100 / max_cap);
             out->method = "cpu_capacity";
             return;
         }

@@ -1015,9 +1015,10 @@ static void *guest_thread_trampoline_posix(void *arg) {
     /* On >= 4-big-core SoCs (e.g. Dimensity 7300 4x A78 + 4x A55), T1 and DxvkCsThread only use
      * 2 big cores; keeping guest worker threads on the big cluster at nice +1 prevents Android EAS
      * from migrating heavy battle simulation jobs onto 4x-slower LITTLE A55 cores while T1 (nice 0)
-     * keeps scheduling priority. 2-big / 3-big SoCs (Helio G99, Unisoc, SD732G, SD870) stay on all
-     * cores. FF13_WORKER_BIG_PIN=0/1 overrides for field A/B tests. */
-    int pin_workers = (rt_affinity_big_core_count() >= 4) ? 1 : 0;
+     * keeps scheduling priority. 2-big / 3-big SoCs (Helio G99, Unisoc, SD732G, SD870) and SoCs
+     * whose LITTLE cores reach 50% of the fastest core (Dimensity 8500) stay on all cores.
+     * FF13_WORKER_BIG_PIN=0/1 overrides for field A/B tests. */
+    int pin_workers = rt_affinity_should_pin_workers();
     {
         const char *env = getenv("FF13_WORKER_BIG_PIN");
         if (env && (env[0] == '0' || env[0] == '1') && env[1] == '\0')
@@ -1157,6 +1158,7 @@ static cpu_set_t g_little_cpus;
 static cpu_set_t g_all_cpus;
 static int g_affinity_ready = 0;
 static int g_big_core_count = 0;
+static int g_little_cap_pct = 0;
 
 void rt_affinity_init(void) {
     if (g_affinity_ready) return;
@@ -1180,9 +1182,11 @@ void rt_affinity_init(void) {
         ff13_mask_to_cpuset(topo.big_mask, ncpu, &g_big_cpus);
         ff13_mask_to_cpuset(topo.little_mask, ncpu, &g_little_cpus);
         g_big_core_count = topo.nbig;
+        g_little_cap_pct = topo.little_cap_pct;
         g_affinity_ready = 2;
-        LOG("[affinity] detected %d big cores + %d LITTLE cores out of %d total CPUs (method=%s max_cap=%ld max_khz=%ld)",
-            topo.nbig, topo.nlittle, ncpu, topo.method, topo.max_cap, topo.max_khz);
+        LOG("[affinity] detected %d big cores + %d LITTLE cores out of %d total CPUs (method=%s max_cap=%ld max_khz=%ld little_cap=%d%% worker_big_pin=%d)",
+            topo.nbig, topo.nlittle, ncpu, topo.method, topo.max_cap, topo.max_khz,
+            topo.little_cap_pct, ff13_should_pin_workers_big(topo.nbig, topo.little_cap_pct));
     }
 }
 
@@ -1207,12 +1211,17 @@ void rt_affinity_allow_all_cores(void) {
 int rt_affinity_big_core_count(void) {
     return g_big_core_count;
 }
+
+int rt_affinity_should_pin_workers(void) {
+    return ff13_should_pin_workers_big(g_big_core_count, g_little_cap_pct);
+}
 #else
 void rt_affinity_init(void) {}
 void rt_affinity_pin_big_cores(void) {}
 void rt_affinity_pin_little_cores(void) {}
 void rt_affinity_allow_all_cores(void) {}
 int  rt_affinity_big_core_count(void) { return 0; }
+int  rt_affinity_should_pin_workers(void) { return 0; }
 #endif
 
 static volatile int g_thermal_level = 0;
