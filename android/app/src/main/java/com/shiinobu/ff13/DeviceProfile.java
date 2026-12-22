@@ -197,6 +197,7 @@ public final class DeviceProfile {
         s.setDxvkAsyncModeOverride(-1);
         s.setScWarmWorkersOverride(-1);
         s.setBufferLockPolicyOverride(-1);
+        s.setUiRangeUploadOverride(-1);
         s.setCsBigCorePinOverride(-1);
         s.rewriteAutoDxvkConfNow();
         if (keepShaders && s.needsFirstTimePrecompile(ctx)) {
@@ -223,6 +224,7 @@ public final class DeviceProfile {
         noteChange(log, "asyncMode", s.dxvkAsyncModeOverride(), -1);
         noteChange(log, "warmWorkers", s.scWarmWorkersOverride(), -1);
         noteChange(log, "bufPolicy", s.bufferLockPolicyOverride(), -1);
+        noteChange(log, "uiRange", s.uiRangeUploadOverride(), -1);
         noteChange(log, "csBigPin", s.csBigCorePinOverride(), -1);
 
         s.setUnlockFramePacer(true);
@@ -237,6 +239,7 @@ public final class DeviceProfile {
         s.setDxvkAsyncModeOverride(-1);
         s.setScWarmWorkersOverride(-1);
         s.setBufferLockPolicyOverride(-1);
+        s.setUiRangeUploadOverride(-1);
         s.setCsBigCorePinOverride(-1);
         return log.toString().trim();
     }
@@ -256,6 +259,7 @@ public final class DeviceProfile {
             && s.dxvkAsyncModeOverride() < 0
             && s.scWarmWorkersOverride() < 0
             && s.bufferLockPolicyOverride() < 0
+            && s.uiRangeUploadOverride() < 0
             && s.csBigCorePinOverride() < 0
             && s.dxvkMaxLatency() == recDxvkMaxLatency
             && s.dxvkLenientClear() == recDxvkLenientClear;

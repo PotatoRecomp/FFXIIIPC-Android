@@ -855,7 +855,7 @@ public final class AppSettings {
     /** Snapshot of all restart-only settings captured when :game launches. */
     public static final class RestartSnapshot {
         public final int resW, resH, msaa, shadowRes, maxLat, compilerThreads, asyncMode, warmWorkers,
-            bufPolicy, csBigPin;
+            bufPolicy, csBigPin, uiRange;
         public final String gpuDriverId;
         public final boolean gpl, async, tbdr, fp16, vsync, lenientClear, floatEmu, adpf;
 
@@ -877,6 +877,7 @@ public final class AppSettings {
             this.asyncMode = s.dxvkAsyncModeOverride();
             this.warmWorkers = s.scWarmWorkersOverride();
             this.bufPolicy = s.bufferLockPolicyOverride();
+            this.uiRange = s.uiRangeUploadOverride();
             this.csBigPin = s.csBigCorePinOverride();
             this.adpf = s.adpfEnabled();
         }
@@ -908,6 +909,7 @@ public final class AppSettings {
         if (dxvkAsyncModeOverride() != base.asyncMode) out.add("Async Mode");
         if (scWarmWorkersOverride() != base.warmWorkers) out.add("Gameplay Shader Workers");
         if (bufferLockPolicyOverride() != base.bufPolicy) out.add("Buffer Lock Policy");
+        if (uiRangeUploadOverride() != base.uiRange) out.add("HUD Buffer Upload");
         if (csBigCorePinOverride() != base.csBigPin) out.add("Render Thread Big-Core Pin");
         if (adpfEnabled() != base.adpf) out.add("ADPF");
         return out;
@@ -1639,6 +1641,15 @@ public final class AppSettings {
         prefs.edit().putInt("buf_lock_policy", (v < -1 || v > 2) ? -1 : v).commit();
     }
 
+    /** FF13_UI_RANGE override: -1 = per-driver default, 0 = whole 2D vertex buffer per element, 1 = new vertices only. */
+    public int uiRangeUploadOverride() {
+        int v = prefs.getInt("ui_range_upload", -1);
+        return (v < -1 || v > 1) ? -1 : v;
+    }
+    public void setUiRangeUploadOverride(int v) {
+        prefs.edit().putInt("ui_range_upload", (v < -1 || v > 1) ? -1 : v).commit();
+    }
+
     /** FF13_CS_BIG_PIN override: -1 = per-driver default, 0 = off, 1 = keep the render thread on big cores (>= 3 big cores). */
     public int csBigCorePinOverride() {
         int v = prefs.getInt("cs_big_core_pin", -1);
@@ -1799,6 +1810,9 @@ public final class AppSettings {
             int bufPolicy = bufferLockPolicyOverride();
             if (bufPolicy >= 0) Os.setenv("FF13_BUF_POLICY", String.valueOf(bufPolicy), true);
             else Os.unsetenv("FF13_BUF_POLICY");
+            int uiRange = uiRangeUploadOverride();
+            if (uiRange >= 0) Os.setenv("FF13_UI_RANGE", String.valueOf(uiRange), true);
+            else Os.unsetenv("FF13_UI_RANGE");
             int csBigPin = csBigCorePinOverride();
             if (csBigPin >= 0) Os.setenv("FF13_CS_BIG_PIN", String.valueOf(csBigPin), true);
             else Os.unsetenv("FF13_CS_BIG_PIN");

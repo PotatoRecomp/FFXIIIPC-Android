@@ -794,6 +794,17 @@ public final class SettingsPanel {
                 refresh.run();
             });
 
+        sectionLabel(act, advBody, "HUD Buffer Upload",
+            "For A/B tests. FF13 redraws HUD, text and menus piece by piece. Range = send only the new piece. "
+            + "Full = send the whole 350 KB buffer for every piece (Beta 26). Auto = per-driver default. Use Full if HUD or text looks broken.",
+            inGame, true, false);
+        addChipRow(act, advBody, new String[] { "Auto", "Full", "Range" },
+            s.uiRangeUploadOverride() + 1, idx -> {
+                s.setUiRangeUploadOverride(idx - 1);
+                notifyRestart(act, inGame, cb, "HUD Buffer Upload");
+                refresh.run();
+            });
+
         sectionLabel(act, advBody, "Render Thread Big-Core Pin",
             "For A/B tests. Keeps DXVK's render thread on the big CPU cores (only on chips with 3+ big cores). "
             + "Auto = on for Dimensity Mali-G6xx/G7xx, off elsewhere (Beta 14 behaviour).",
