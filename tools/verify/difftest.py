@@ -98,6 +98,21 @@ SYNTHETIC_TESTS: list[tuple[str, bytes, int]] = [
     # --- x87 FPU (1.12% of FF13) ---
     ("x87_arith_mem", bytes.fromhex("D9 06 D8 46 04 D8 4E 08 D9 E0 D9 E1 D9 FA D9 5E 10 C3"), FLAG_NONE),   # fld [esi]; fadd; fmul; fchs; fabs; fsqrt; fstp [esi+16]
     ("x87_fild_fistp", bytes.fromhex("DB 06 D9 E8 DE C1 DB 5E 10 C3"), FLAG_NONE),                          # fild [esi]; fld1; faddp; fistp [esi+16]
+    # --- Stack frames and base+displacement addresses ---
+    # push ebp; mov ebp,esp; sub esp,16; locals at -4/-8/-12 with a byte store into the last one; leave via mov esp,ebp
+    ("frame_locals", bytes.fromhex("55 8B EC 83 EC 10 89 45 FC 89 4D F8 8B 45 FC 03 45 F8 89 55 F4 88 45 F5 8B 4D F4 8B 55 08 8B E5 5D C3"), FLAG_ALL),
+    # sub esp,32; push eax; push ecx; [esp+16]=edx; edx=[esp+4]; pop ecx; add esp,4; eax=[esp+8]; add esp,-8; sub esp,-8; add esp,32
+    ("esp_frame_push_pop", bytes.fromhex("83 EC 20 50 51 89 54 24 10 8B 54 24 04 59 83 C4 04 8B 44 24 08 83 C4 F8 83 EC F8 83 C4 20 C3"), FLAG_NONE),
+    # ebp as a data register: lea ecx,[ebp+ebp*2+7]; shl; add; not; imul; sar; ror; xchg ebp,ebx
+    ("ebp_as_data", bytes.fromhex("55 8B 2E 8D 4C 6D 07 C1 E5 03 03 E8 F7 D5 8B D5 6B ED 13 C1 FD 05 C1 CD 07 8B C5 87 DD 5D C3"), FLAG_NONE),
+    # ebp=-4 as an index: eax=[esi+ebp+8]; ecx=[esi+ebp*4+32]; ebp=esi+4: edx=[ebp+12]; ebx=[ebp-4]
+    ("ebp_negative_index", bytes.fromhex("55 BD FC FF FF FF 8B 44 2E 08 8B 4C AE 20 8D 6E 04 8B 55 0C 8B 5D FC 5D C3"), FLAG_NONE),
+    # ecx=-8 as an index: eax=[esi+ecx*2+32]; movzx ecx,word[esi+18]; dl=[esi+127]; movaps xmm0,[esi+16]; movss [esi+36],xmm0
+    ("base_disp_mixed", bytes.fromhex("B9 F8 FF FF FF 8B 44 4E 20 0F B7 4E 12 8A 56 7F 0F 28 46 10 F3 0F 11 46 24 C3"), FLAG_NONE),
+    # and esp,-16; movaps [esp+16],xmm1; movss xmm0,[esp+24]; fld dword[esp+20]; fstp qword[esp]; movsd xmm2,[esp]
+    ("aligned_frame_sse_x87", bytes.fromhex("55 8B EC 83 E4 F0 83 EC 20 0F 29 4C 24 10 F3 0F 10 44 24 18 D9 44 24 14 DD 1C 24 F2 0F 10 14 24 8B E5 5D C3"), FLAG_NONE),
+    # stack arguments through ebp, one overwritten; push/pop esi inside the frame; leave
+    ("frame_args_leave", bytes.fromhex("55 8B EC 83 EC 08 56 8B 45 08 8B 4D 0C 89 4D 08 8B 55 08 5E C9 C3"), FLAG_NONE),
     ("x87_fcomi", bytes.fromhex("D9 06 D9 46 04 DF F1 DD D8 C3"), FLAG_ALL),                                # fld [esi]; fld [esi+4]; fcomip; fstp st0; ret
 ]
 
