@@ -11,6 +11,8 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
+import java.util.HashMap;
+import java.util.Map;
 
 /**
  * Interactive floating Touch Layout Editor toolbar overlaid on TouchOverlayView.
@@ -33,6 +35,7 @@ public final class LayoutEditor {
     private final AppSettings settings;
     private final Host host;
 
+    private final Map<TextView, String> labels = new HashMap<>();
     private final FrameLayout root;
     private final LinearLayout panel;
     private final TextView selectionChip;
@@ -89,7 +92,7 @@ public final class LayoutEditor {
         hideChip.setVisibility(View.GONE);
         r1.addView(hideChip, margins(dp(6), 0));
 
-        TextView hint = makeText("Drag to move · Pinch to resize", 11, 0xFF9EB0CC, false);
+        TextView hint = makeText("Drag to move \u00B7 Pinch to resize", 11, 0xFF9EB0CC, false);
         hint.setGravity(Gravity.END);
         r1.addView(hint, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -145,7 +148,7 @@ public final class LayoutEditor {
             presetIdx = (presetIdx + 1) % PRESETS.length;
             String p = PRESETS[presetIdx];
             touch.applyPreset(p);
-            presetChip.setText("Preset: " + cap(p));
+            presetChip.setText(Lang.f("Preset: %s", Lang.t(cap(p))));
         });
         r3.addView(presetChip);
 
@@ -153,7 +156,7 @@ public final class LayoutEditor {
         stickChip.setOnClickListener(v -> {
             boolean next = !touch.isLeftStickDynamic();
             touch.setLeftStickDynamic(next);
-            stickChip.setText(next ? "L-Stick: Dynamic" : "L-Stick: Fixed");
+            stickChip.setText(Lang.t(next ? "L-Stick: Dynamic" : "L-Stick: Fixed"));
         });
         r3.addView(stickChip, margins(dp(6), 0));
 
@@ -179,6 +182,8 @@ public final class LayoutEditor {
     public void open() {
         if (open) return;
         open = true;
+        // Built once with the activity: re-label in case the language changed since then.
+        for (Map.Entry<TextView, String> e : labels.entrySet()) e.getKey().setText(Lang.t(e.getValue()));
         backupLayout = touch.exportLayoutJson();
         backupScale = settings.touchScale();
         backupOpacity = touch.getOpacity();
@@ -187,8 +192,8 @@ public final class LayoutEditor {
         String curPreset = settings.touchPreset();
         presetIdx = 0;
         for (int i = 0; i < PRESETS.length; i++) if (PRESETS[i].equals(curPreset)) presetIdx = i;
-        presetChip.setText("Preset: " + cap(PRESETS[presetIdx]));
-        stickChip.setText(backupDyn ? "L-Stick: Dynamic" : "L-Stick: Fixed");
+        presetChip.setText(Lang.f("Preset: %s", Lang.t(cap(PRESETS[presetIdx]))));
+        stickChip.setText(Lang.t(backupDyn ? "L-Stick: Dynamic" : "L-Stick: Fixed"));
 
         syncSliders(touch.currentEditScale(), touch.getOpacity());
         touch.setEditMode(true);
@@ -198,7 +203,7 @@ public final class LayoutEditor {
 
     public void onSelectionChanged(String key, String label, float scale, boolean hidden, boolean canHide) {
         if (!open) return;
-        selectionChip.setText(label);
+        selectionChip.setText(Lang.t(label));
         refreshHideChip(key, hidden, canHide);
         syncSliders(scale, touch.getOpacity());
     }
@@ -211,7 +216,7 @@ public final class LayoutEditor {
     private void refreshHideChip(String key, boolean hidden, boolean canHide) {
         if (canHide) {
             hideChip.setVisibility(View.VISIBLE);
-            hideChip.setText(hidden ? "Show" : "Hide");
+            hideChip.setText(Lang.t(hidden ? "Show" : "Hide"));
         } else {
             hideChip.setVisibility(View.GONE);
         }
@@ -276,7 +281,7 @@ public final class LayoutEditor {
 
     private TextView makeText(String s, int sp, int color, boolean bold) {
         TextView tv = new TextView(activity);
-        tv.setText(s);
+        labels.put(tv, s);
         tv.setTextSize(sp);
         tv.setTextColor(color);
         if (bold) tv.setTypeface(Typeface.DEFAULT_BOLD);

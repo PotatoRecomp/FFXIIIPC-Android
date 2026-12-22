@@ -54,7 +54,6 @@ public final class DeviceProfile {
     public final int     recResW;
     public final int     recResH;
     public final int     recShadowRes;
-    public final int     recFsrMode;
     public final int     recGfxPreset;       /* 0=Default, 1=Balanced, 2=Performance, 3=UltraRaw */
     public final boolean recDxvkLenientClear;
     public final boolean recDxvkFloatEmu;
@@ -69,7 +68,7 @@ public final class DeviceProfile {
                           String gpuRenderer, String gpuVendor, String socName,
                           int totalRamMb, int bigCoreCount, int maxClockMhz,
                           boolean isQualcommAdreno, boolean isArmMali, boolean supportsTurnip,
-                          int recResW, int recResH, int recShadowRes, int recFsrMode, int recGfxPreset,
+                          int recResW, int recResH, int recShadowRes, int recGfxPreset,
                           boolean recDxvkLenientClear, boolean recDxvkFloatEmu, boolean recDxvkGpl,
                           int recDxvkMaxLatency, int recDxvkCompilerThreads, String shortSummary) {
         this.profileId              = profileId;
@@ -87,7 +86,6 @@ public final class DeviceProfile {
         this.recResW                = recResW;
         this.recResH                = recResH;
         this.recShadowRes           = recShadowRes;
-        this.recFsrMode             = recFsrMode;
         this.recGfxPreset           = recGfxPreset;
         this.recDxvkLenientClear    = recDxvkLenientClear;
         this.recDxvkFloatEmu        = recDxvkFloatEmu;
@@ -110,7 +108,7 @@ public final class DeviceProfile {
     /** Hardware descriptor line for logs and UI subtitle. */
     public String hardwareLine() {
         StringBuilder sb = new StringBuilder();
-        if (!gpuRenderer.isEmpty()) sb.append(gpuRenderer);
+        if (!gpuRenderer.isEmpty()) sb.append(gpuRenderer.replace("(TM) ", ""));
         else sb.append("Unknown GPU");
         if (!socName.isEmpty()) sb.append(" \u00B7 ").append(socName);
         if (bigCoreCount > 0) {
@@ -158,34 +156,13 @@ public final class DeviceProfile {
     public void applyOptimal(Context ctx, AppSettings s, boolean clearManualOverride) {
         if (s == null) return;
         // Never invalidate a finished shader pre-compile: keep every shader-affecting option
-        // (floatEmulation, FP16, strictPow, ...) when the current cache is already valid.
-        final boolean keepShaders = ctx != null && !s.needsFirstTimePrecompile(ctx);
+        // (floatEmulation, FP16, strictPow, ...) when the current cache is already valid, or only
+        // needs the short delta run after a seed bump.
+        final boolean keepShaders = ctx != null
+            && (!s.needsFirstTimePrecompile(ctx) || s.canDeltaPrecompile(ctx));
         final AppSettings.ShaderConfig prevShaders = keepShaders ? s.readShaderConfig() : null;
         final boolean prevFloatEmu = s.dxvkFloatEmu();
         final boolean prevFp16 = s.dxvkFp16();
-        boolean hasTurnip = false;
-        if (ctx != null && supportsTurnip) {
-            GpuDrivers.Driver drv = GpuDrivers.find(ctx, s.gpuDriverId());
-            if (drv != null && drv.lib().isFile()) {
-                hasTurnip = true;
-            }
-        }
-
-        int targetW = recResW;
-        int targetH = recResH;
-        int targetFsr = recFsrMode;
-        int targetGfx = recGfxPreset;
-        if (profileId == PROFILE_ADRENO_MID) {
-            if (hasTurnip) {
-                targetW = 1024; targetH = 576;
-                targetFsr = AppSettings.FSR_EASU_RCAS;
-                targetGfx = 1; // Balanced
-            } else {
-                targetW = 960; targetH = 540;
-                targetFsr = AppSettings.FSR_OFF;
-                targetGfx = 1; // Balanced
-            }
-        }
 
         if (clearManualOverride) {
             File ov = new File(s.configDir(), "dxvk_override.conf");
@@ -196,15 +173,13 @@ public final class DeviceProfile {
             }
         }
 
-        s.setResolution(targetW, targetH);
-        s.setMsaaSamples(0);
+        s.setResolution(recResW, recResH);
+        // MSAA and FSR are the user's own choice (both default to off): only the shadow map is tuned.
         s.setShadowRes(recShadowRes);
-        s.setFsrMode(targetFsr);
-        s.setFsrSharpness(75);
-        s.applyGfxPreset(targetGfx);
+        s.applyGfxPreset(recGfxPreset);
         s.setUnlockFramePacer(true);
         s.setFpsCap(0);
-        s.setThermalControl(true);
+        s.setThermalControl(false);
         s.setAdpfEnabled(true);
         s.setAudioPerfMode(0);
 
@@ -230,14 +205,54 @@ public final class DeviceProfile {
         s.markAutoProfileApplied(profileCode);
     }
 
+    /**
+     * Applies only the technical settings (isOptimalActive() plus thermal control). Never touches picture quality,
+     * GPL or shader-affecting options, so it cannot invalidate a pre-compile. Returns "name=old->new ...".
+     */
+    String applyTechnical(AppSettings s) {
+        StringBuilder log = new StringBuilder();
+        noteChange(log, "pacer", s.unlockFramePacer(), true);
+        noteChange(log, "adpf", s.adpfEnabled(), AppSettings.adpfSupported());
+        noteChange(log, "thermal", s.thermalControl(), false);
+        noteChange(log, "latency", s.dxvkMaxLatency(), recDxvkMaxLatency);
+        noteChange(log, "vsync", s.dxvkVsync(), false);
+        noteChange(log, "lenientClear", s.dxvkLenientClear(), recDxvkLenientClear);
+        noteChange(log, "compilerThreads", s.dxvkCompilerThreads(), recDxvkCompilerThreads);
+        noteChange(log, "tbdr", s.dxvkTbdrOpt(), true);
+        noteChange(log, "async", s.dxvkAsync(), true);
+        noteChange(log, "asyncMode", s.dxvkAsyncModeOverride(), -1);
+        noteChange(log, "warmWorkers", s.scWarmWorkersOverride(), -1);
+        noteChange(log, "bufPolicy", s.bufferLockPolicyOverride(), -1);
+        noteChange(log, "csBigPin", s.csBigCorePinOverride(), -1);
+
+        s.setUnlockFramePacer(true);
+        s.setAdpfEnabled(true);
+        s.setThermalControl(false);
+        s.setDxvkMaxLatency(recDxvkMaxLatency);
+        s.setDxvkVsync(false);
+        s.setDxvkLenientClear(recDxvkLenientClear);
+        s.setDxvkCompilerThreads(recDxvkCompilerThreads);
+        s.setDxvkTbdrOpt(true);
+        s.setDxvkAsync(true);
+        s.setDxvkAsyncModeOverride(-1);
+        s.setScWarmWorkersOverride(-1);
+        s.setBufferLockPolicyOverride(-1);
+        s.setCsBigCorePinOverride(-1);
+        return log.toString().trim();
+    }
+
+    private static void noteChange(StringBuilder log, String name, Object cur, Object rec) {
+        if (!cur.equals(rec)) log.append(name).append('=').append(cur).append("->").append(rec).append(' ');
+    }
+
     /** True when current core performance/DXVK settings match this profile's auto-tuned target. */
     public boolean isOptimalActive(Context ctx, AppSettings s) {
         if (s == null) return false;
-        if (!s.unlockFramePacer() || s.msaaSamples() != 0) return false;
+        if (!s.unlockFramePacer()) return false;
         if (s.fpsCap() > 0 && s.fpsCap() <= 30 && s.lsfgMultiplier() <= 1) return false;
         if (new File(s.configDir(), "dxvk_override.conf").isFile()) return false;
         return s.dxvkTbdrOpt() && s.dxvkAsync() && !s.dxvkVsync()
-            && s.adpfEnabled()
+            && s.adpfEnabled() == AppSettings.adpfSupported()
             && s.dxvkAsyncModeOverride() < 0
             && s.scWarmWorkersOverride() < 0
             && s.bufferLockPolicyOverride() < 0
@@ -326,19 +341,19 @@ public final class DeviceProfile {
             int num = extractFirstNumberAfter(rl, "adreno");
             if (num >= 700) {
                 return new DeviceProfile(
-                    PROFILE_ADRENO_HIGH, "adreno_high", "Snapdragon High-End (Adreno 7xx/8xx)",
+                    PROFILE_ADRENO_HIGH, "adreno_high", "Snapdragon High-End",
                     r, v, s, ramMb, bigCount, maxMhz, true, false, true,
-                    1280, 720, 1024, AppSettings.FSR_OFF, 0,
+                    1280, 720, 1024, 0,
                     true, false, true, 2, threads,
                     "720p \u00B7 Default \u00B7 Turnip GPL Ready"
                 );
             }
             return new DeviceProfile(
-                PROFILE_ADRENO_MID, "adreno_mid", "Snapdragon Mid-Range (Adreno 6xx)",
+                PROFILE_ADRENO_MID, "adreno_mid", "Snapdragon Mid-Range",
                 r, v, s, ramMb, bigCount, maxMhz, true, false, true,
-                960, 540, 512, AppSettings.FSR_OFF, 1,
+                960, 540, 512, 1,
                 true, false, true, 2, threads,
-                "540p/576p FSR \u00B7 Balanced \u00B7 Turnip/ETC2 Ready"
+                "540p \u00B7 Balanced \u00B7 Turnip/ETC2 Ready"
             );
         }
 
@@ -357,15 +372,16 @@ public final class DeviceProfile {
                 sl.contains("dimensity 7") || sl.contains("dimensity 8") || sl.contains("dimensity 9");
 
             if (isModernMali) {
-                /* Verified default from Beta 20 Dimensity 7300 (Infinix X6876 / Mali-G615 MC2, naaaa_7):
-                 * 1024x576, MSAA=0, Shadow=512, Balanced, FpsCap=0, Stock Vulkan (hybrid VB/IB,
+                /* Settings verified (at 1024x576, removed in Beta 26) on Beta 20 Dimensity 7300 (Infinix X6876 / Mali-G615 MC2, naaaa_7):
+                 * MSAA=0, Shadow=512, Balanced, FpsCap=0, Stock Vulkan (hybrid VB/IB,
                  * cs_big_pin=1, 1 loading-only worker, 4-big worker pin): 40.4-40.5 FPS avg (min 38.2). */
+                // 720p: the CPU is the limit here. Mali-G615 MC2 logs: 45 FPS at 240p, 43 at 576p, 43 at 1080p.
                 return new DeviceProfile(
-                    PROFILE_MALI_DIMENSITY_MODERN, "mali_dimensity_modern", "Dimensity / Modern Mali (Valhall Gen 3-4+)",
+                    PROFILE_MALI_DIMENSITY_MODERN, "mali_dimensity_modern", "Dimensity / Modern Mali",
                     r, v, s, ramMb, bigCount, maxMhz, false, true, false,
-                    1024, 576, 512, AppSettings.FSR_RCAS, 1,
+                    1280, 720, 512, 1,
                     true, false, false, 2, threads,
-                    "576p FSR RCAS \u00B7 Balanced \u00B7 Fast Mali Native + 4-Big Pin"
+                    "720p \u00B7 Balanced \u00B7 Fast Mali Native + 4-Big Pin"
                 );
             }
 
@@ -377,19 +393,20 @@ public final class DeviceProfile {
                 (ramMb > 0 && ramMb < 4800);
 
             if (isLowEndMali) {
+                // 540p: Mali-G57 MC1 logs show 25 FPS at both 480p and 720p.
                 return new DeviceProfile(
-                    PROFILE_MALI_LOW_END, "mali_low_end", "Mali Low-End (G52 / Unisoc / <=4 GB)",
+                    PROFILE_MALI_LOW_END, "mali_low_end", "Mali Low-End",
                     r, v, s, ramMb, bigCount, maxMhz, false, true, false,
-                    854, 480, 256, AppSettings.FSR_OFF, 2,
+                    960, 540, 256, 2,
                     false, true, false, 2, 2,
-                    "480p \u00B7 Performance \u00B7 Mali Safe + Low-RAM 2-Thread"
+                    "540p \u00B7 Performance \u00B7 Mali Safe + Low-RAM 2-Thread"
                 );
             }
 
             return new DeviceProfile(
-                PROFILE_MALI_MID_G57, "mali_mid_g57", "Mali Mid-Range (Helio G99 / Mali-G57)",
+                PROFILE_MALI_MID_G57, "mali_mid_g57", "Mali Mid-Range",
                 r, v, s, ramMb, bigCount, maxMhz, false, true, false,
-                960, 540, 512, AppSettings.FSR_OFF, 2,
+                960, 540, 512, 2,
                 false, true, false, 2, threads,
                 "540p \u00B7 Performance \u00B7 Mali G99-Stable Safe Preset"
             );
@@ -399,37 +416,37 @@ public final class DeviceProfile {
             || vl.contains("imagination") || sl.contains("mt6855");
         if (isPowerVr) {
             return new DeviceProfile(
-                PROFILE_POWERVR, "powervr", "PowerVR (Imagination B-Series / Rogue)",
+                PROFILE_POWERVR, "powervr", "PowerVR",
                 r, v, s, ramMb, bigCount, maxMhz, false, false, false,
-                960, 540, 512, AppSettings.FSR_RCAS, 2,
+                960, 540, 512, 2,
                 true, false, false, 2, 2,
-                "540p FSR RCAS \u00B7 Performance \u00B7 PowerVR On-Demand Async"
+                "540p \u00B7 Performance \u00B7 PowerVR On-Demand Async"
             );
         }
 
         // Generic / Xclipse / Maleoon
         if (bigCount >= 3 && (ramMb == 0 || ramMb >= 7000)) {
             return new DeviceProfile(
-                PROFILE_GENERIC_MOBILE, "generic_high", "Mobile High-Tier (" + (r.isEmpty() ? "Vulkan" : r) + ")",
+                PROFILE_GENERIC_MOBILE, "generic_high", "Mobile High-Tier",
                 r, v, s, ramMb, bigCount, maxMhz, false, false, false,
-                1024, 576, 512, AppSettings.FSR_RCAS, 1,
+                960, 540, 512, 1,
                 true, false, true, 2, threads,
-                "576p FSR \u00B7 Balanced \u00B7 Auto Vulkan"
+                "540p \u00B7 Balanced \u00B7 Auto Vulkan"
             );
         }
         if (ramMb > 0 && ramMb < 4800) {
             return new DeviceProfile(
-                PROFILE_GENERIC_MOBILE, "generic_low", "Mobile Low-RAM (" + (r.isEmpty() ? "Vulkan" : r) + ")",
+                PROFILE_GENERIC_MOBILE, "generic_low", "Mobile Low-RAM",
                 r, v, s, ramMb, bigCount, maxMhz, false, false, false,
-                854, 480, 256, AppSettings.FSR_OFF, 2,
+                854, 480, 256, 2,
                 true, false, true, 2, 2,
                 "480p \u00B7 Performance \u00B7 Low-RAM 2-Thread"
             );
         }
         return new DeviceProfile(
-            PROFILE_GENERIC_MOBILE, "generic_mid", "Mobile Balanced (" + (r.isEmpty() ? "Vulkan" : r) + ")",
+            PROFILE_GENERIC_MOBILE, "generic_mid", "Mobile Balanced",
             r, v, s, ramMb, bigCount, maxMhz, false, false, false,
-            960, 540, 512, AppSettings.FSR_OFF, 1,
+            960, 540, 512, 1,
             true, false, true, 2, threads,
             "540p \u00B7 Balanced \u00B7 Auto Vulkan"
         );

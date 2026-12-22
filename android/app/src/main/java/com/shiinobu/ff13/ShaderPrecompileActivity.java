@@ -104,12 +104,12 @@ public class ShaderPrecompileActivity extends Activity {
             long cMs = System.currentTimeMillis() - compileStartMs;
             if (cMs >= 3000L && lastCur >= Math.max(20, lastTotal / 100)) {
                 long remSec = Math.max(1L, ((long) (lastTotal - lastCur) * cMs) / ((long) lastCur * 1000L));
-                String rem = String.format(Locale.ROOT, "~%d:%02d left", remSec / 60L, remSec % 60L);
+                String rem = Lang.f("~%s left", String.format(Locale.ROOT, "%d:%02d", remSec / 60L, remSec % 60L));
                 elapsedView.setText(el + "  \u00B7  " + rem);
                 return;
             }
         }
-        elapsedView.setText("Elapsed " + el);
+        elapsedView.setText(Lang.f("Elapsed %s", el));
     }
 
     private static String formatCleanDriverBadge(String rawDriver, boolean isHybridPath) {
@@ -281,7 +281,7 @@ public class ShaderPrecompileActivity extends Activity {
             0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         metaRow.addView(countsView, cntLp);
 
-        elapsedView = text("Elapsed 0:00", 13f, SUB, false);
+        elapsedView = text(Lang.f("Elapsed %s", "0:00"), 13f, SUB, false);
         elapsedView.setPadding(dp(10), 0, 0, 0);
         metaRow.addView(elapsedView, wrap());
         card.addView(metaRow, mrLp);
@@ -301,7 +301,7 @@ public class ShaderPrecompileActivity extends Activity {
         cancelledByUser = true;
         ui.post(() -> {
             if (actionBtn != null) {
-                actionBtn.setText("Saving partial cache...");
+                actionBtn.setText(Lang.t("Saving partial cache..."));
                 actionBtn.setEnabled(false);
                 actionBtn.setAlpha(0.6f);
             }
@@ -369,30 +369,30 @@ public class ShaderPrecompileActivity extends Activity {
                             int p = Math.min(150, (int) ((cur * 150L) / total));
                             progressBar.setProgress(p);
                             pct = p / 10;
-                            statusView.setText("Step 1/2  \u00B7  Scanning game files");
-                            countsView.setText(String.format(Locale.US, "%,d / %,d files", cur, total));
+                            statusView.setText(Lang.t("Step 1/2  \u00B7  Scanning game files"));
+                            countsView.setText(Lang.f("%,d / %,d files", cur, total));
                         } else if (stage == 2 && total > 0) {
                             progressBar.setIndeterminate(false);
                             int p = 150 + Math.min(840, (int) ((cur * 840L) / total));
                             progressBar.setProgress(p);
                             pct = Math.min(99, p / 10);
-                            statusView.setText("Step 2/2  \u00B7  Compiling shaders");
-                            countsView.setText(String.format(Locale.US, "%,d / %,d shaders", cur, total));
+                            statusView.setText(Lang.t("Step 2/2  \u00B7  Compiling shaders"));
+                            countsView.setText(Lang.f("%,d / %,d shaders", cur, total));
                         } else if (stage == 3) {
                             progressBar.setIndeterminate(false);
                             progressBar.setProgress(990);
                             pct = 99;
-                            statusView.setText("Saving shader cache...");
-                            countsView.setText(String.format(Locale.US, "%,d shaders compiled", Math.max(cur, vs + ps)));
+                            statusView.setText(Lang.t("Saving shader cache..."));
+                            countsView.setText(Lang.f("%,d shaders compiled", Math.max(cur, vs + ps)));
                         } else if (stage >= 4) {
                             progressBar.setIndeterminate(false);
                             progressBar.setProgress(1000);
                             pct = 100;
                             pctView.setTextColor(OK);
-                            statusView.setText("Done!");
-                            countsView.setText("Launching game...");
+                            statusView.setText(Lang.t("Done!"));
+                            countsView.setText(Lang.t("Launching game..."));
                         } else {
-                            statusView.setText("Preparing...");
+                            statusView.setText(Lang.t("Preparing..."));
                         }
                         pctView.setText(pct + "%");
                         updateTimeLabel();
@@ -501,7 +501,7 @@ public class ShaderPrecompileActivity extends Activity {
 
     private TextView text(String s, float sp, int color, boolean bold) {
         TextView tv = new TextView(this);
-        tv.setText(s);
+        tv.setText(Lang.t(s));
         tv.setTextSize(sp);
         tv.setTextColor(color);
         if (bold) tv.setTypeface(Typeface.DEFAULT_BOLD);

@@ -60,7 +60,6 @@ public final class AppSettings {
         { 640,  360 },
         { 854,  480 },
         { 960,  540 },
-        { 1024, 576 },
         { 1280, 720 },
         { 1920, 1080 },
     };
@@ -69,7 +68,6 @@ public final class AppSettings {
         "640x360 (360p - Ultra Fast)",
         "854x480 (480p - Fast)",
         "960x540 (540p - Balanced)",
-        "1024x576 (720p FSR Quality - -36% GPU)",
         "1280x720 (720p - Native HD)",
         "1920x1080 (1080p - High)",
     };
@@ -121,10 +119,10 @@ public final class AppSettings {
     };
 
     public static final String[] BTN_NAMES = new String[] {
-        "A (Confirm)", "B (Cancel)", "X (Map/Gestalt)", "Y (Menu/Exec)",
-        "LB (Paradigm)", "RB (Intel/Libra)", "SKIP (Navi/Skip)", "PAUSE (Start)",
+        "A \u00B7 Confirm", "B \u00B7 Cancel", "X \u00B7 Map/Gestalt", "Y \u00B7 Menu/Exec",
+        "LB \u00B7 Paradigm", "RB \u00B7 Intel/Libra", "SKIP \u00B7 Navi/Skip", "PAUSE \u00B7 Start",
         "D-Pad Up", "D-Pad Down", "D-Pad Left", "D-Pad Right",
-        "LT (Zoom/Prev)", "RT (Cam/Next)", "L3 (Walk)", "R3 (Center Cam)"
+        "LT \u00B7 Zoom/Prev", "RT \u00B7 Cam/Next", "L3 \u00B7 Walk", "R3 \u00B7 Center Cam"
     };
     public static final int[] DEFAULT_DIK = new int[] {
         0x1C, 0x0E, 0x2D, 0x12,
@@ -296,7 +294,7 @@ public final class AppSettings {
 
     private final CrossProcessStore prefs;
 
-    private static final int PREFS_SCHEMA_VERSION = 6;
+    private static final int PREFS_SCHEMA_VERSION = 7;
 
     public AppSettings(Context ctx) {
         prefs = new CrossProcessStore(ctx);
@@ -312,11 +310,23 @@ public final class AppSettings {
                   .putBoolean("dxvk_lenient_clear", true)
                   .putBoolean("dxvk_float_emu", false);
             }
+            // 576p was removed in Beta 26.
+            if (ver < 7 && resWidth() == 1024 && resHeight() == 576) {
+                ed.putInt("res_width", 960).putInt("res_height", 540);
+            }
             ed.commit();
             if (ver < 5) {
                 migrateAutoDxvkConfToV5();
             }
         }
+        Lang.apply(uiLanguage());
+    }
+
+    /** "en", "id", or empty while the user has not chosen one (follows the device language). */
+    public String uiLanguage() { return prefs.getString("ui_language", ""); }
+    public void setUiLanguage(String language) {
+        prefs.edit().putString("ui_language", language).commit();
+        Lang.apply(language);
     }
 
     /** Apply hardware-detected optimal settings automatically once on fresh install. */
@@ -328,11 +338,40 @@ public final class AppSettings {
         return true;
     }
 
+    /**
+     * Re-tunes once after the app was updated, for users who never tap Auto-Optimize. A different
+     * detected profile gets the full Auto-Optimize; the same profile only gets its technical settings,
+     * so resolution, FSR, effects, FPS cap, LSFG, GPU driver and GPL stay as the user left them.
+     * Needs storage access (Config/dxvk.conf). Returns a log line, or null when nothing was due.
+     */
+    public String autoTuneAfterUpdate(Context ctx) {
+        if (ctx == null || prefs.getInt("auto_profile_ver", 0) < 1) return null;
+        int from = prefs.getInt("auto_profile_build", 0);
+        if (from == BuildConfig.VERSION_CODE || !configDir().canWrite()) return null;
+        DeviceProfile prof = DeviceProfile.detect(ctx);
+        // A failed GPU probe classifies as generic: keep the current settings and retry on the next start.
+        if (prof.gpuRenderer.isEmpty()) return null;
+        String oldCode = appliedAutoProfileCode();
+        String result;
+        if (!prof.profileCode.equals(oldCode)) {
+            prof.applyOptimal(ctx, this, false);
+            result = "full profile (was " + (oldCode.isEmpty() ? "none" : oldCode) + ")";
+        } else {
+            String changes = prof.applyTechnical(this);
+            markAutoProfileApplied(prof.profileCode);
+            result = changes.isEmpty() ? "already optimal" : changes;
+        }
+        return "build " + from + " -> " + BuildConfig.VERSION_CODE + " | " + prof.profileCode
+            + " (" + prof.gpuRenderer + ") | " + result;
+    }
+
     public void markAutoProfileApplied(String code) {
-        prefs.edit()
+        CrossProcessStore.Editor e = prefs.edit()
             .putInt("auto_profile_ver", 1)
-            .putString("auto_profile_code", code == null ? "" : code)
-            .commit();
+            .putString("auto_profile_code", code == null ? "" : code);
+        // Without storage access Config/dxvk.conf was not written: leave it due for autoTuneAfterUpdate().
+        if (configDir().canWrite()) e.putInt("auto_profile_build", BuildConfig.VERSION_CODE);
+        e.commit();
     }
 
     public String appliedAutoProfileCode() {
@@ -350,6 +389,7 @@ public final class AppSettings {
     /** Force-check disk for changes written by another process (:game / :precompile / Launcher). */
     public void reloadIfChanged() {
         prefs.reloadIfChanged();
+        Lang.apply(uiLanguage());
     }
 
     // ---- Paths (Unified Opsi A workspace under <gameDir>, default /sdcard/FF13-Recomp) ----
@@ -711,7 +751,7 @@ public final class AppSettings {
         for (int i = 0; i < RES_PRESETS.length; i++) {
             if (RES_PRESETS[i][0] == w && RES_PRESETS[i][1] == h) return i;
         }
-        return 5; // 720p
+        return 4; // 720p
     }
 
     // ---- Graphics & Raw Performance Effects ----
@@ -937,37 +977,27 @@ public final class AppSettings {
         e.commit();
     }
 
-    /** Launcher-only 1-click device tier preset (Resolution + Shadow Map + FSR + Effects; leaves LSFG/Driver/Audio/DXVK intact):
-     *  0=Low-End (540p + Shadow 256 + Performance), 1=Balanced (576p FSR Q + Shadow 512 + Balanced), 2=High-End (720p + Shadow 1024 + Default). */
+    /** Launcher quality tiers {width, height, shadow map, effects preset}. MSAA, FSR, LSFG, driver, audio and DXVK stay as they are. */
+    private static final int[][] DEVICE_TIERS = new int[][] {
+        {  640, 360,  256, 2 }, // Lite
+        {  854, 480,  256, 2 }, // Fast
+        {  960, 540,  512, 1 }, // Medium
+        { 1280, 720, 1024, 0 }, // High
+    };
+
     public void applyDevicePreset(int tier) {
-        if (tier == 0) {
-            setResolution(960, 540);
-            setMsaaSamples(0);
-            setShadowRes(256);
-            setFsrMode(FSR_OFF);
-            applyGfxPreset(2);
-        } else if (tier == 1) {
-            setResolution(1024, 576);
-            setMsaaSamples(0);
-            setShadowRes(512);
-            setFsrMode(FSR_EASU_RCAS);
-            applyGfxPreset(1);
-        } else {
-            setResolution(1280, 720);
-            setMsaaSamples(0);
-            setShadowRes(1024);
-            setFsrMode(FSR_OFF);
-            applyGfxPreset(0);
-        }
+        int[] t = DEVICE_TIERS[tier];
+        setResolution(t[0], t[1]);
+        setShadowRes(t[2]);
+        applyGfxPreset(t[3]);
     }
 
-    /** Returns active Launcher device tier: 0=Low-End, 1=Balanced, 2=High-End, -1=Custom. */
+    /** Index of the active quality tier, or -1 when the settings match none. */
     public int activeDevicePreset() {
-        int w = resWidth(), h = resHeight(), msaa = msaaSamples(), sh = shadowRes(), fsr = fsrMode(), gp = activeGfxPreset();
-        if (msaa != 0) return -1;
-        if (w == 960 && h == 540 && sh == 256 && fsr == FSR_OFF && gp == 2) return 0;
-        if (w == 1024 && h == 576 && sh == 512 && fsr == FSR_EASU_RCAS && gp == 1) return 1;
-        if (w == 1280 && h == 720 && sh == 1024 && fsr == FSR_OFF && gp == 0) return 2;
+        for (int i = 0; i < DEVICE_TIERS.length; i++) {
+            int[] t = DEVICE_TIERS[i];
+            if (resWidth() == t[0] && resHeight() == t[1] && shadowRes() == t[2] && activeGfxPreset() == t[3]) return i;
+        }
         return -1;
     }
 
@@ -1546,35 +1576,41 @@ public final class AppSettings {
         return true;
     }
 
+    /** Marker line of the last pre-compile for this driver, or "" when there is none. */
+    public String precompileDetail(Context ctx) {
+        File done = gplPrecompileMarkerFile(ctx);
+        return readFirstLine(done.isFile() ? done : gplHybridMarkerFile(ctx));
+    }
+
     public String gplPrecompileStatusLabel(Context ctx) {
         boolean hasOverride = new File(configDir(), "dxvk_override.conf").isFile();
         String ovNote = hasOverride
-            ? " \u00B7 Custom Config/dxvk_override.conf active"
-            : (isManualDxvkConfActive() ? " \u00B7 Custom Config/dxvk.conf active" : "");
-        if (isOnDemandReady(ctx)) return "Ready \u00B7 " + readFirstLine(gplHybridMarkerFile(ctx)) + ovNote;
+            ? Lang.t(" \u00B7 Custom Config/dxvk_override.conf active")
+            : (isManualDxvkConfActive() ? Lang.t(" \u00B7 Custom Config/dxvk.conf active") : "");
+        if (isOnDemandReady(ctx)) return Lang.t("Ready") + ovNote;
         File cacheBin = vkPipelineCacheFile(ctx);
         boolean hasCache = cacheBin.isFile() && cacheBin.length() >= 64L;
         File done = gplPrecompileMarkerFile(ctx);
         if (hasCache && done.isFile()) {
             String line = readFirstLine(done);
             if (matchesGplMarker(ctx, line)) {
-                return "Ready \u00B7 " + line + ovNote;
+                return Lang.t("Ready") + ovNote;
             }
             if (line.startsWith("Full")) {
-                return "Re-compile required (config/update changed)" + ovNote;
+                return Lang.t("Re-compile required") + ovNote;
             }
         }
         File hyb = gplHybridMarkerFile(ctx);
         if (hasCache && hyb.isFile()) {
             String line = readFirstLine(hyb);
             if (matchesHybridMarker(ctx, line)) {
-                return "Hybrid Ready \u00B7 " + line + ovNote;
+                return Lang.t("Hybrid Ready") + ovNote;
             }
             if (line.startsWith("Full")) {
-                return "Re-compile required (config/update changed)" + ovNote;
+                return Lang.t("Re-compile required") + ovNote;
             }
         }
-        return "Required 1\u00D7 Full compile (runs automatically before Play)" + ovNote;
+        return Lang.t("Not compiled yet") + ovNote;
     }
 
     private static String readFirstLine(File f) {
@@ -1586,11 +1622,13 @@ public final class AppSettings {
         }
     }
 
-    public boolean thermalControl() { return prefs.getBoolean("thermal_control", true); }
+    public boolean thermalControl() { return prefs.getBoolean("thermal_control", false); }
     public void setThermalControl(boolean v) { prefs.edit().putBoolean("thermal_control", v).commit(); }
 
     // ---- Field A/B overrides (native defaults come from the per-driver GPU profile) ----
-    public boolean adpfEnabled() { return prefs.getBoolean("adpf_enabled", true); }
+    /** APerformanceHintManager exists since Android 12. */
+    public static boolean adpfSupported() { return android.os.Build.VERSION.SDK_INT >= 31; }
+    public boolean adpfEnabled() { return adpfSupported() && prefs.getBoolean("adpf_enabled", true); }
     public void setAdpfEnabled(boolean v) { prefs.edit().putBoolean("adpf_enabled", v).commit(); }
 
     /** FF13_DXVK_ASYNC_MODE override: -1 = per-driver default, 0 = off, 1 = safe VFX/shadow, 2 = aggressive 3D. */
@@ -1711,7 +1749,9 @@ public final class AppSettings {
     public void resetAll() {
         String savedDir = gameDir();
         String savedDll = lsfgDllPath();
+        String savedLanguage = uiLanguage();
         prefs.edit().clear()
+            .putString("ui_language", savedLanguage)
             .putString("game_dir", savedDir)
             .putString("lsfg_dll_path", savedDll)
             .commit();

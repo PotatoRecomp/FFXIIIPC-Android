@@ -325,9 +325,9 @@ public final class FF13Log {
             send.putExtra(Intent.EXTRA_STREAM, uri);
             send.putExtra(Intent.EXTRA_SUBJECT, "FF13 Recomp Log (" + BetaGate.displayVersion() + ")");
             send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            act.startActivity(Intent.createChooser(send, "Share FF13 Log"));
+            act.startActivity(Intent.createChooser(send, Lang.t("Share FF13 Log")));
         } catch (Exception e) {
-            Toast.makeText(act, "Share Log failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            Toast.makeText(act, Lang.f("Share Log failed: %s", e.getMessage()), Toast.LENGTH_LONG).show();
         }
     }
 

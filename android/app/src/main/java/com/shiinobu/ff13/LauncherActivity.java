@@ -154,6 +154,7 @@ public class LauncherActivity extends Activity {
         File logDir = FF13Log.resolveLogDir(this, settings);
         FF13Log.mergePendingNativeSession(logDir);
         FF13Log.recordProcessExitReasons(this, settings);
+        autoTuneAfterUpdate();
         FF13Log.prependBlock(logDir, "LAUNCHER START", FF13Log.deviceBanner(this, settings));
 
         driverGuardMsg = GpuDrivers.checkLastStart(this, settings);
@@ -176,8 +177,18 @@ public class LauncherActivity extends Activity {
         }
         FF13Log.mergePendingNativeSession(FF13Log.resolveLogDir(this, settings));
         FF13Log.recordProcessExitReasons(this, settings);
+        autoTuneAfterUpdate();
         buildPage();
         refreshVerify();
+    }
+
+    /** Detects the GPU again and re-tunes once per installed build (also after storage access is granted). */
+    private void autoTuneAfterUpdate() {
+        if (!hasStoragePermission()) return;
+        String result = settings.autoTuneAfterUpdate(this);
+        if (result == null) return;
+        FF13Log.logEvent(this, settings, "AUTO TUNE", result);
+        Toast.makeText(this, Lang.f("Auto-tuned for %s", DeviceProfile.detect(this).profileTitle), Toast.LENGTH_SHORT).show();
     }
 
     @Override
@@ -243,12 +254,12 @@ public class LauncherActivity extends Activity {
                 if (lastVerifyCanLaunch && !betaLocked) {
                     launchGame();
                 } else if (betaLocked) {
-                    Toast.makeText(this, betaLockReason != null ? betaLockReason : "Beta is locked.", Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, Lang.msg(betaLockReason != null ? betaLockReason : "Beta is locked."), Toast.LENGTH_LONG).show();
                 } else if (!hasStoragePermission()) {
-                    Toast.makeText(this, "Grant Storage Permission first.", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, Lang.t("Grant Storage Permission first."), Toast.LENGTH_SHORT).show();
                     requestStoragePermission();
                 } else {
-                    Toast.makeText(this, "Place CLEAN Steam White_Data/ in your workspace folder first.", Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, Lang.t("Place CLEAN Steam White_Data/ in your workspace folder first."), Toast.LENGTH_LONG).show();
                 }
             });
             bottomBar.addView(playBtn, matchWrap());
@@ -258,12 +269,14 @@ public class LauncherActivity extends Activity {
         } else {
             pageList.removeAllViews();
         }
+        playBtn.setText(Lang.t("Play"));
 
         // 2. Centered subtitle
         TextView subtitle = text("Final Fantasy XIII  \u00B7  Android  \u00B7  " + BetaGate.buildTag(), 12.5f, SUB, false);
         subtitle.setGravity(Gravity.CENTER_HORIZONTAL);
         subtitle.setPadding(0, dp(2), 0, dp(6));
         pageList.addView(subtitle, matchWrap());
+        SettingsPanel.buildLanguageCard(this, pageList, settings, launcherSettingsCb);
 
         // 3. Conditional BetaGate Lock Card
         betaBannerCard = makeCard(pageList, "Beta Channel Locked", null);
@@ -271,18 +284,19 @@ public class LauncherActivity extends Activity {
         betaBannerBody = text("", 13f, 0xFFFFD0D4, false);
         betaBannerCard.addView(betaBannerBody);
         betaBannerCard.setVisibility(betaLocked ? View.VISIBLE : View.GONE);
-        if (betaLockReason != null) betaBannerBody.setText(betaLockReason);
+        if (betaLockReason != null) betaBannerBody.setText(Lang.msg(betaLockReason));
 
         // 4. Conditional Driver Safety Guard Card
         driverGuardCard = makeCard(pageList, "Driver Safety Guard", null);
         driverGuardCard.setBackground(roundBox(0xFF2B2218, 16, WARN));
-        driverGuardBody = text(driverGuardMsg != null ? driverGuardMsg : "", 13f, WARN, false);
+        driverGuardBody = text(driverGuardMsg != null ? Lang.msg(driverGuardMsg) : "", 13f, WARN, false);
         driverGuardCard.addView(driverGuardBody);
         driverGuardCard.setVisibility(driverGuardMsg != null ? View.VISIBLE : View.GONE);
 
         // 5. Conditional Storage Access Card
         permCard = makeCard(pageList, "Storage Permission Required",
-            "Grant All Files Access so FF13 can read White_Data/ and keep Saves/, Cache/, Config/, Logs/ff13.log, Mods/, and Texture/ inside " + AppSettings.DEFAULT_GAME_DIR + ".");
+            Lang.f("Grant All Files Access so FF13 can read White_Data/ and keep Saves/, Cache/, Config/, Logs/ff13.log, Mods/, and Texture/ inside %s.",
+                AppSettings.DEFAULT_GAME_DIR));
         permCard.setBackground(roundBox(0xFF2B1A20, 16, WARN));
         TextView permBtn = pillButton("Grant All Files Access", true);
         permBtn.setOnClickListener(v -> requestStoragePermission());
@@ -313,7 +327,7 @@ public class LauncherActivity extends Activity {
             settings.resetAll();
             DeviceProfile prof = DeviceProfile.detect(this);
             prof.applyOptimal(this, settings, true);
-            Toast.makeText(this, "Reset & Auto-Optimized for " + prof.profileTitle, Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, Lang.f("Reset & Auto-Optimized for %s", prof.profileTitle), Toast.LENGTH_SHORT).show();
             buildPage();
             refreshVerify();
         });
@@ -322,7 +336,7 @@ public class LauncherActivity extends Activity {
         utilRow.addView(resetBtn, rLp);
         pageList.addView(utilRow, urLp);
 
-        TextView pkgNote = text(BuildConfig.APPLICATION_ID + "  \u00B7  Logs/ff13.log (newest first)", 11f, 0xFF6B778F, false);
+        TextView pkgNote = text(Lang.f("%s  \u00B7  Logs/ff13.log", BuildConfig.APPLICATION_ID), 11f, 0xFF6B778F, false);
         pkgNote.setGravity(Gravity.CENTER_HORIZONTAL);
         pkgNote.setPadding(0, dp(12), 0, 0);
         pageList.addView(pkgNote, matchWrap());
@@ -347,12 +361,12 @@ public class LauncherActivity extends Activity {
     }
 
     private void buildGameDataCard(LinearLayout parent) {
-        LinearLayout card = makeCard(parent, "Game Data (CLEAN Steam)",
-            "Workspace: " + AppSettings.DEFAULT_GAME_DIR + "  (White_Data/, Saves/, Cache/, Config/, Logs/, Mods/, Texture/)");
+        LinearLayout card = makeCard(parent, "Game Data",
+            Lang.f("Workspace: %s", AppSettings.DEFAULT_GAME_DIR));
 
         String initBadge = (lastVerifySummary != null && !lastVerifySummary.isEmpty())
             ? lastVerifySummary : "\u25CB  Checking CLEAN build...";
-        cleanBadgeView = text(initBadge, 13.5f,
+        cleanBadgeView = text(Lang.msg(initBadge), 13.5f,
             (lastVerifySummary != null && !lastVerifySummary.isEmpty()) ? lastVerifyBadgeColor : SUB, true);
         cleanBadgeView.setPadding(0, dp(6), 0, dp(4));
         card.addView(cleanBadgeView);
@@ -412,6 +426,10 @@ public class LauncherActivity extends Activity {
             startActivityForResult(i, REQ_PICK_LSFG);
         }
         @Override public void onCacheCleared() { buildPage(); }
+        @Override public void onLanguageChanged() {
+            buildPage();
+            refreshVerify();
+        }
     };
 
     private void openDriverChooser() {
@@ -425,7 +443,7 @@ public class LauncherActivity extends Activity {
         }
 
         new AlertDialog.Builder(this)
-            .setTitle("Select Vulkan GPU Driver")
+            .setTitle(Lang.t("Select Vulkan GPU Driver"))
             .setItems(labels.toArray(new String[0]), (dlg, which) -> {
                 if (which == 0) {
                     settings.setGpuDriverId("");
@@ -434,7 +452,7 @@ public class LauncherActivity extends Activity {
                 }
                 buildPage();
             })
-            .setNegativeButton("Cancel", null)
+            .setNegativeButton(Lang.t("Cancel"), null)
             .show();
     }
 
@@ -448,7 +466,7 @@ public class LauncherActivity extends Activity {
         if (BetaGate.isPrivateTrack() && !privateTrackOpen) {
             betaLocked = true;
             betaLockReason = "Checking closed test channel (" + BuildConfig.BETA_TRACK + ")...";
-            if (betaBannerBody != null) betaBannerBody.setText(betaLockReason);
+            if (betaBannerBody != null) betaBannerBody.setText(Lang.msg(betaLockReason));
             if (betaBannerCard != null) betaBannerCard.setVisibility(View.VISIBLE);
             updatePlayButtonState();
         }
@@ -487,7 +505,7 @@ public class LauncherActivity extends Activity {
     private void applyBetaLock(String reason) {
         betaLocked = true;
         betaLockReason = reason;
-        if (betaBannerBody != null) betaBannerBody.setText(reason);
+        if (betaBannerBody != null) betaBannerBody.setText(Lang.msg(reason));
         if (betaBannerCard != null) betaBannerCard.setVisibility(View.VISIBLE);
         updatePlayButtonState();
     }
@@ -522,7 +540,7 @@ public class LauncherActivity extends Activity {
         Collections.sort(dirs, (a, b) -> a.getName().compareToIgnoreCase(b.getName()));
 
         List<String> labels = new ArrayList<>();
-        if (current.getParentFile() != null) labels.add(".. (Parent folder)");
+        if (current.getParentFile() != null) labels.add(Lang.t(".. Parent folder"));
         for (File d : dirs) labels.add(d.getName() + "/");
 
         new AlertDialog.Builder(this)
@@ -535,8 +553,8 @@ public class LauncherActivity extends Activity {
                     openBuiltInDirectoryChooser(dirs.get(which));
                 }
             })
-            .setPositiveButton("Use This Folder", (dlg, w) -> applySelectedDir(current.getAbsolutePath()))
-            .setNegativeButton("Cancel", null)
+            .setPositiveButton(Lang.t("Use This Folder"), (dlg, w) -> applySelectedDir(current.getAbsolutePath()))
+            .setNegativeButton(Lang.t("Cancel"), null)
             .show();
     }
 
@@ -546,11 +564,11 @@ public class LauncherActivity extends Activity {
             File wd = AppSettings.resolveWhiteDataDir(new File(norm));
             if (new File(wd, "prog/win/bin/ffxiiiimg.exe").isFile()) {
                 applySelectedDir(norm);
-                Toast.makeText(this, "Found FF13 workspace: " + norm, Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, Lang.f("Found FF13 workspace: %s", norm), Toast.LENGTH_SHORT).show();
                 return;
             }
         }
-        Toast.makeText(this, "No White_Data/prog/win/bin/ffxiiiimg.exe found in common folders.", Toast.LENGTH_LONG).show();
+        Toast.makeText(this, Lang.t("No White_Data/prog/win/bin/ffxiiiimg.exe found in common folders."), Toast.LENGTH_LONG).show();
     }
 
     private void applySelectedDir(String rawPath) {
@@ -600,17 +618,17 @@ public class LauncherActivity extends Activity {
         sv.addView(tv);
 
         new AlertDialog.Builder(this)
-            .setTitle("Logs/ff13.log (Newest First)")
+            .setTitle(Lang.t("Logs/ff13.log"))
             .setView(sv)
-            .setPositiveButton("Share Log (.zip)", (d, w) -> FF13Log.shareLogZip(this, settings))
-            .setNeutralButton("Copy Log", (d, w) -> {
+            .setPositiveButton(Lang.t("Share Log"), (d, w) -> FF13Log.shareLogZip(this, settings))
+            .setNeutralButton(Lang.t("Copy Log"), (d, w) -> {
                 ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
                 if (cm != null) {
                     cm.setPrimaryClip(ClipData.newPlainText("ff13.log", logText));
-                    Toast.makeText(this, "Copied newest log entries to clipboard.", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, Lang.t("Copied newest log entries to clipboard."), Toast.LENGTH_SHORT).show();
                 }
             })
-            .setNegativeButton("Close", null)
+            .setNegativeButton(Lang.t("Close"), null)
             .show();
     }
 
@@ -644,12 +662,12 @@ public class LauncherActivity extends Activity {
                 settings.setGpuDriverId(d.id);
                 FF13Log.logEvent(this, settings, "GPU DRIVER",
                     "Installed & selected [" + d.kindLabel() + "]: " + d.label());
-                Toast.makeText(this, "Installed [" + d.kindLabel() + "]: " + d.label(), Toast.LENGTH_LONG).show();
+                Toast.makeText(this, Lang.f("Installed [%s]: %s", d.kindLabel(), d.label()), Toast.LENGTH_LONG).show();
                 buildPage();
                 refreshVerify();
             } catch (Exception e) {
                 FF13Log.logEvent(this, settings, "GPU DRIVER ERROR", "Install failed: " + e.getMessage());
-                Toast.makeText(this, "Driver import failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                Toast.makeText(this, Lang.f("Driver import failed: %s", Lang.msg(e.getMessage())), Toast.LENGTH_LONG).show();
             }
         } else if (reqCode == REQ_PICK_LSFG) {
             try (InputStream in = getContentResolver().openInputStream(uri)) {
@@ -657,12 +675,12 @@ public class LauncherActivity extends Activity {
                 File dst = SettingsDialog.importLsfgDll(this, in);
                 settings.setLsfgDllPath(dst.getAbsolutePath());
                 FF13Log.logEvent(this, settings, "LSFG", "Imported Lossless.dll (" + (dst.length() / 1024) + " KB)");
-                Toast.makeText(this, "Imported Lossless.dll (" + (dst.length() / 1024) + " KB)", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, Lang.f("Imported Lossless.dll, %s KB", dst.length() / 1024), Toast.LENGTH_LONG).show();
                 buildPage();
                 refreshVerify();
             } catch (Exception e) {
                 FF13Log.logEvent(this, settings, "LSFG ERROR", "Import failed: " + e.getMessage());
-                Toast.makeText(this, "Lossless.dll import failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                Toast.makeText(this, Lang.f("Lossless.dll import failed: %s", Lang.msg(e.getMessage())), Toast.LENGTH_LONG).show();
             }
         }
     }
@@ -704,7 +722,7 @@ public class LauncherActivity extends Activity {
 
         final int seq = ++verifySeq;
         if (cleanBadgeView != null) {
-            cleanBadgeView.setText("\u25CB  Verifying CLEAN SHA-256...");
+            cleanBadgeView.setText(Lang.t("\u25CB  Verifying CLEAN SHA-256..."));
             cleanBadgeView.setTextColor(SUB);
         }
         lastVerifyCanLaunch = false;
@@ -716,7 +734,7 @@ public class LauncherActivity extends Activity {
             runOnUiThread(() -> {
                 if (seq != verifySeq || isFinishing()) return;
                 if (cleanBadgeView != null) {
-                    cleanBadgeView.setText(r.badgeText);
+                    cleanBadgeView.setText(Lang.msg(r.badgeText));
                     cleanBadgeView.setTextColor(r.badgeColor);
                 }
                 if (statusView != null) statusView.setText(r.details);
@@ -823,43 +841,43 @@ public class LauncherActivity extends Activity {
             r.badgeText = "\u25CB  Missing White_Data/prog/win/bin/ffxiiiimg.exe";
             r.badgeColor = ERR;
         } else if (r.exeIsSteamStub) {
-            r.badgeText = "\u25CB  SteamStub DRM detected (CLEAN unpacked exe required)";
+            r.badgeText = "\u25CB  SteamStub DRM detected \u00B7 use the CLEAN exe";
             r.badgeColor = ERR;
         } else if (!r.exeClean) {
-            r.badgeText = "\u25CB  Invalid ffxiiiimg.exe (SHA-256 mismatch)";
+            r.badgeText = "\u25CB  Invalid ffxiiiimg.exe \u00B7 SHA-256 mismatch";
             r.badgeColor = ERR;
         } else if (!r.sysOk || r.zoneCount == 0) {
-            r.badgeText = "\u25CB  Incomplete CLEAN data (missing sys/ or zone/)";
+            r.badgeText = "\u25CB  Incomplete CLEAN data \u00B7 sys/ or zone/ missing";
             r.badgeColor = WARN;
         } else if (r.moviePackCount >= 18 && r.binkClean) {
-            r.badgeText = "\u25CF  CLEAN Verified \u00B7 Full Edition (18/18 FMV)";
+            r.badgeText = "\u25CF  CLEAN Verified \u00B7 Full Edition";
             r.badgeColor = OK;
         } else if (r.moviePackCount > 0 && r.binkClean) {
-            r.badgeText = "\u25CF  CLEAN Verified \u00B7 Partial FMV (" + r.moviePackCount + "/18)";
+            r.badgeText = "\u25CF  CLEAN Verified \u00B7 Partial FMV " + r.moviePackCount + "/18";
             r.badgeColor = OK;
         } else if (r.zoneCount < 99) {
-            r.badgeText = "\u25CF  CLEAN Verified \u00B7 Partial Zones (" + r.zoneCount + "/99)";
+            r.badgeText = "\u25CF  CLEAN Verified \u00B7 Partial Zones " + r.zoneCount + "/99";
             r.badgeColor = WARN;
         } else {
-            r.badgeText = "\u25CF  CLEAN Verified \u00B7 Lite Edition (FMV Auto-Skip)";
+            r.badgeText = "\u25CF  CLEAN Verified \u00B7 Lite Edition";
             r.badgeColor = OK;
         }
 
-        String exeState = !r.exeExists ? "MISSING"
-            : (r.exeClean ? ("CLEAN OK (" + r.exeShaShort + "...)")
-                : (r.exeIsSteamStub ? ("STEAMSTUB (" + r.exeShaShort + "...)")
-                    : ("MISMATCH (" + r.exeShaShort + "...)")));
-        String binkState = !r.binkExists ? "Missing (FMV skip)"
-            : (r.binkClean ? "CLEAN OK" : "Mismatch (FMV skip)");
-        String sysState = r.sysOk ? "4/4 OK" : ("Missing: " + r.missingSys);
-        String movieState = r.moviePackCount >= 18 ? "18/18 packs (Full)"
-            : (r.moviePackCount > 0 ? (r.moviePackCount + "/18 packs") : "0 (Lite auto-skip)");
+        String exeState = !r.exeExists ? Lang.t("MISSING")
+            : (r.exeClean ? ("CLEAN OK \u00B7 " + r.exeShaShort)
+                : (r.exeIsSteamStub ? ("STEAMSTUB \u00B7 " + r.exeShaShort)
+                    : Lang.f("MISMATCH \u00B7 %s", r.exeShaShort)));
+        String binkState = !r.binkExists ? Lang.t("Missing \u00B7 FMV skipped")
+            : (r.binkClean ? "CLEAN OK" : Lang.t("Mismatch \u00B7 FMV skipped"));
+        String sysState = r.sysOk ? "4/4 OK" : Lang.f("Missing: %s", r.missingSys);
+        String movieState = r.moviePackCount >= 18 ? Lang.t("18/18 packs")
+            : (r.moviePackCount > 0 ? Lang.f("%d/18 packs", r.moviePackCount) : Lang.t("0 \u00B7 FMV skipped"));
 
         StringBuilder sb = new StringBuilder();
         sb.append("exe   : ").append(exeState).append("\n");
         sb.append("bink2 : ").append(binkState).append("\n");
         sb.append("sys   : ").append(sysState).append("\n");
-        sb.append("zone  : ").append(r.zoneCount).append("/99 files   movie: ").append(movieState);
+        sb.append(Lang.f("zone  : %d/99 files\nmovie : %s", r.zoneCount, movieState));
         r.details = sb.toString();
         return r;
     }
@@ -935,7 +953,7 @@ public class LauncherActivity extends Activity {
 
     private void launchPrecompile(boolean launchAfter) {
         if (!lastVerifyCanLaunch) {
-            Toast.makeText(this, "Place CLEAN Steam White_Data/ in your workspace folder first.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, Lang.t("Place CLEAN Steam White_Data/ in your workspace folder first."), Toast.LENGTH_LONG).show();
             return;
         }
         String dir = AppSettings.normalizeGameDir(pathInput != null ? pathInput.getText().toString().trim() : settings.gameDir());
@@ -988,7 +1006,7 @@ public class LauncherActivity extends Activity {
         card.setPadding(dp(14), dp(12), dp(14), dp(14));
         card.setBackground(roundBox(CARD, 16, LINE));
         LinearLayout.LayoutParams lp = matchWrap();
-        lp.topMargin = dp(12);
+        lp.bottomMargin = dp(11); // same spacing as SettingsPanel.card(), which shares this page
         into.addView(card, lp);
 
         if (title != null) {
@@ -1084,7 +1102,7 @@ public class LauncherActivity extends Activity {
 
     private TextView text(String s, float sp, int color, boolean bold) {
         TextView tv = new TextView(this);
-        tv.setText(s);
+        tv.setText(Lang.t(s));
         tv.setTextSize(sp);
         tv.setTextColor(color);
         if (bold) tv.setTypeface(Typeface.DEFAULT_BOLD);

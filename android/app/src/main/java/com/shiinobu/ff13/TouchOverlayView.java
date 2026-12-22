@@ -300,9 +300,9 @@ public class TouchOverlayView extends View {
                     lastLsfgWarnShown = lsfgStatus;
                     String detail = lsfgStatus.replaceFirst("^(Unavailable|Error):\\s*", "");
                     if (detail.contains("timelineSemaphore") || detail.contains("vulkanMemoryModel")) {
-                        detail += " (select a Turnip driver in Settings)";
+                        detail += Lang.t(". Select a Turnip driver in Settings.");
                     }
-                    Toast.makeText(getContext(), "Frame Gen inactive: " + detail, Toast.LENGTH_LONG).show();
+                    Toast.makeText(getContext(), Lang.f("Frame Gen inactive: %s", detail), Toast.LENGTH_LONG).show();
                 }
             } else if (settings.lsfgMultiplier() <= 1 || (lsfgStatus != null && lsfgStatus.startsWith("Active"))) {
                 lastLsfgWarnShown = "";
@@ -1054,7 +1054,7 @@ public class TouchOverlayView extends View {
     }
 
     private void drawLiteFmvHint(Canvas canvas, float w, float h) {
-        final String hint = "Lite Edition (No FMV) \u00B7 Tap SKIP";
+        final String hint = Lang.t("Lite Edition \u00B7 Tap SKIP");
         subTextPaint.setColor(0xFFFFD88A);
         float tw = subTextPaint.measureText(hint);
         float padX = h * 0.022f;
