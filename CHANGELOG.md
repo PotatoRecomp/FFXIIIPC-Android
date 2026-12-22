@@ -22,6 +22,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
   - Beta 26 field logs: buffer copies plus locks took `11.5%` of the frame on Helio G96 and `14.9%` on Redmi 14C, `3.6%` on Xiaomi 15T Pro.
   - Live A/B on Redmi `2209116AG` (480p, no FPS cap, one session alternating every 120 frames): 3D `40.5 -> 41.9 FPS` (`53` pairs, `-0.87 +/- 0.16 ms` per frame); on the battle results screen (`48` elements) copy time fell from `3.2 ms` to `0.04 ms`. `ui_full=0`. HUD, minimap, tutorial, battle and results screens looked correct.
   - Isolated checks: batcher model `82,234` draws with `0` wrong reads and `0` overwrites of drawn data; driver path policy `13/13`. Not verified on Mali.
+- **Redundant D3D9 State Stopped at the Sender ([xrc_bvh_simd_overrides.c](runtime/loader/xrc_bvh_simd_overrides.c), [d3d9_bridge.cpp](runtime/graphics/d3d9_bridge.cpp)):**
+  - FF13 re-sends render, sampler and stream state for every draw. Counted on the Windows host at `374` draws per frame: about `45,000` calls, `95%` of `SetRenderState`, `SetSamplerState` and `SetStreamSource` and `100%` of `SetStreamSourceFreq` redundant. The bridge already filtered them, but only after render wrapper, proxy and bridge had each copied the guest registers.
+  - `0x00EAC800` (16 vertex streams per draw) never did the skip its own comment describes: the check was left out when it was ported.
+  - The wrappers and the proxy methods now ask the bridge first (`rt_d3d9_is_set_*`, same comparison as the existing filter) and return when the device already has the value. `FF13_STATE_SKIP=0` turns this off.
+  - State that reaches the driver is unchanged (`states/f`, `consts/f` and `dedup/f` equal). Applies to all GPU paths: it is CPU work before the driver.
+  - Live on Redmi `2209116AG` (Adreno 618 stock, 480p, no FPS cap, alternating every 120 frames): 3D `43.0 -> 44.0 FPS` (`+2.2%`, `76` pairs, `-0.49 +/- 0.05 ms` per frame). Windows host main thread `6.2 -> 5.9 ms`. Not verified on Mali.
+- **`difftest.py`:** 7 new stack-frame and base+displacement cases, `53/53 PASSED` against x86-32 hardware.
 
 ---
 
