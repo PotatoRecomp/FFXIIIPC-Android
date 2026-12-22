@@ -75,6 +75,7 @@ target_link_libraries(ff13_gpu_lsfg PRIVATE adrenotools lsfg-vk-framegen aurora_
 #   - dxvk_adapter_ahb.cpp: AHB + TBDR load_store_op_none + ETC2 + Mali Stock Vulkan quirks
 #   - dxvk_format_etc2.cpp + d3d9_format_etc2.cpp: hardware ETC2/EAC block format tables
 #   - dxvk_renderpass_tbdr.cpp: TBDR read-only depth STORE_OP_NONE & stencil DONT_CARE
+#   - dxso_util_fixed_slots.cpp: fixed VS -> PS locations so pre-compile and game SPIR-V match
 #   - dxvk_graphics_async.cpp: asynchronous background VkPipeline compilation
 #   - vulkan_loader_custom.cpp: unified custom/system Vulkan loader
 #   - vulkan_presenter_lsfg.cpp: hook swapchain present for Vulkan LSFG + FSR 1.0
@@ -85,6 +86,7 @@ list(REMOVE_ITEM DXVK_D3D9_SRCS
     "src/d3d9/d3d9_format.cpp"
     "src/d3d9/d3d9_options.cpp"
     "src/dxso/dxso_compiler.cpp"
+    "src/dxso/dxso_util.cpp"
     "src/dxvk/dxvk_device.cpp"
     "src/dxvk/dxvk_adapter.cpp"
     "src/dxvk/dxvk_format.cpp"
@@ -105,6 +107,7 @@ list(APPEND DXVK_D3D9_SRCS
     "${FF13_ROOT}/android/jni/dxvk_patches/d3d9_format_etc2.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/d3d9_options_custom.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/dxso_compiler_mali.cpp"
+    "${FF13_ROOT}/android/jni/dxvk_patches/dxso_util_fixed_slots.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_device_cached.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_adapter_ahb.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_format_etc2.cpp"

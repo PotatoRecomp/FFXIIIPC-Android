@@ -401,7 +401,7 @@ public class ShaderPrecompileActivity extends Activity {
 
             long sec = Math.max(1L, (System.currentTimeMillis() - startMs) / 1000L);
             String gplPrefix = settings.precompileMarkerPrefix();
-            String hybPrefix = settings.hybridPrecompileMarkerPrefix(this);
+            String hybPrefix = settings.hybridPrecompileMarkerPrefix();
             boolean readyToLaunch = false;
             if (rc == 0) {
                 String summary = String.format(Locale.ROOT, "%s \u00B7 %d shaders (%ds) \u00B7 %s",

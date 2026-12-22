@@ -265,19 +265,6 @@ public final class DeviceProfile {
      * Mirrors ff13_gpu_profile.h is_legacy_mali_name(): Bifrost / Valhall Gen 1-2 tokens, where a
      * "Mali-Gxx" token must not be followed by another digit (Mali-G71 is legacy, Mali-G710 is not).
      */
-    /** Beta 15/16 native rule: plain case-insensitive substring match of the same tokens. */
-    public static boolean wasLegacyMaliNameBeforeBeta17(String name) {
-        if (name == null) return false;
-        String n = name.toLowerCase(Locale.ROOT);
-        final String[] tokens = { "mali-g31", "mali-g51", "mali-g52", "mali-g57", "mali-g68",
-                                  "mali-g71", "mali-g72", "mali-g76", "mali-g77", "mali-g78",
-                                  "mali-t7", "mali-t8" };
-        for (String tok : tokens) {
-            if (n.contains(tok)) return true;
-        }
-        return false;
-    }
-
     public static boolean isNativeLegacyMaliName(String name) {
         if (name == null) return false;
         String n = name.toLowerCase(Locale.ROOT);
