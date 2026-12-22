@@ -6,6 +6,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 
 ---
 
+## [Unreleased]
+
+### Changed
+- **Built-In Shader Seed `18,045 -> 22,747` Pipelines ([ff13_seed.dxvk-cache](android/app/src/main/assets/ff13_seed.dxvk-cache), [AppSettings.java](android/app/src/main/java/com/shiinobu/ff13/AppSettings.java)):** merged `4,702` new pipelines from the cache of a player who finished the game (`Rara`, Infinix X6837, Mali-G57). `2,495` of them use `1,279` VS/PS pairs the seed did not have, `2,207` are new states of known pairs.
+  - All `1,265` new shaders exist in the game data (SHA-1 match) and use only varyings of the fixed location table. `22,747` unique entries, `0` duplicates, `0` SHA-1 errors, old entries unchanged and first (`5,886,657 B`).
+  - The Hybrid marker moves to `Full-v12`. A `Full-v11` cache (Beta 26) takes the delta run and compiles only the new pipelines. Turnip GPL is not affected.
+  - PowerVR compiles nothing upfront, so its marker now stays valid across seed bumps.
+  - Isolated marker tests `75/75`. Live on Redmi `2209116AG` (Adreno 618 stock): the update from Beta 26 logged `Delta pre-compile` and finished in about `1:45` (a full run took `238 s`).
+- **HUD Buffer Upload Sends Only New Vertices ([d3d9_bridge.cpp](runtime/graphics/d3d9_bridge.cpp), [ff13_gpu_profile.h](android/jni/dxvk_patches/ff13_gpu_profile.h), [dxvk_adapter_ahb.cpp](android/jni/dxvk_patches/dxvk_adapter_ahb.cpp)):**
+  - Root cause: FF13 appends every 2D element (HUD, text, menus) to one 358,400-byte vertex buffer and locks the whole buffer each time (`0x0093D150` -> `0x0075EB70`). The bridge mirrored the full buffer on every `Unlock`: `12-50` copies of 350 KB per frame, on the main thread.
+  - Fix: at `Unlock` (`0x008E3C30`, `0x008FA690`) the batcher's own offsets (`+0x10` start, `+0x14` end) give the exact new range. The first batch after a rewind uses `DISCARD`, later ones `NOOVERWRITE`. If the object or range does not validate, the whole buffer goes to a fresh slice as before.
+  - Per driver path (`uiRangeUpload`): on for `Stock-Mali-Legacy` and `Stock-Adreno-6xx`, off elsewhere and always off with the split buffer policy. A/B switch `HUD Buffer Upload` (Auto / Full / Range, `FF13_UI_RANGE`) under Advanced DXVK Settings.
+  - `[perf-lock]` adds `ui/f`, `ui_disc/f` and `ui_full`; the `[dxvk]` line adds `ui_range`.
+  - Beta 26 field logs: buffer copies plus locks took `11.5%` of the frame on Helio G96 and `14.9%` on Redmi 14C, `3.6%` on Xiaomi 15T Pro.
+  - Live A/B on Redmi `2209116AG` (480p, no FPS cap, one session alternating every 120 frames): 3D `40.5 -> 41.9 FPS` (`53` pairs, `-0.87 +/- 0.16 ms` per frame); on the battle results screen (`48` elements) copy time fell from `3.2 ms` to `0.04 ms`. `ui_full=0`. HUD, minimap, tutorial, battle and results screens looked correct.
+  - Isolated checks: batcher model `82,234` draws with `0` wrong reads and `0` overwrites of drawn data; driver path policy `13/13`. Not verified on Mali.
+
+---
+
 ## [Beta 26] — 2026-12-22 (Pre-Compiled Shaders Now Match the Game, Dimensity 8500 Worker Placement, LSFG Device-Lost Fallback)
 
 > **Evidence:** Beta 22/24 logs of `Kitakatarashima` (Infinix X6882, PanVK), `huang_xingyun` (Infinix X6725, Unisoc, 4 GB), `dimensity8500` (POCO X8 Pro) and `GUPRON` (itel A666LN).
