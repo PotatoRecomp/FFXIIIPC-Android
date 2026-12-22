@@ -6,15 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 
 ---
 
-## [Beta 26] — 2026-12-22 (Stale Pre-Compile After Updates, Dimensity 8500 Worker Placement, LSFG Device-Lost Fallback)
+## [Beta 26] — 2026-12-22 (Pre-Compiled Shaders Now Match the Game, Dimensity 8500 Worker Placement, LSFG Device-Lost Fallback)
 
 > **Evidence:** Beta 22/24 logs of `Kitakatarashima` (Infinix X6882, PanVK), `huang_xingyun` (Infinix X6725, Unisoc, 4 GB), `dimensity8500` (POCO X8 Pro) and `GUPRON` (itel A666LN).
 
 ### Fixed
-- **Shader Hitches After Updating From Beta 16-21 ([AppSettings.java](android/app/src/main/java/com/shiinobu/ff13/AppSettings.java)):**
-  - The Beta 22 seed grew by `1,717` pipelines but the Hybrid marker stayed `Full-v7`, so updated devices never pre-compiled them. Measured: `535` (`8.7 s`) and `622` (`11.5 s`) synchronous compiles in one session with only `0` and `22` pipelines that were not already in the seed.
-  - Hybrid markers are now `Full-v9` (`Full-v10` on reclassified Stock Mali). Updated devices run one delta pre-compile that keeps the existing cache (`44-53 s` on a Helio G99 in earlier field logs, vs `388 s` clean). Turnip GPL and PowerVR markers of older generations stay valid, so those paths do not re-run anything.
-  - The missing `1,717` pipelines are not the only cause. On a Redmi `2209116AG` with a finished `Full-v9` run, the first entry into `z016u` still compiled `157` pipelines (`6.5 s`) although all of them were in the seed. The second launch needed `0.8 s` in total. Why the driver cache misses them is still open.
+- **Pre-Compiled Shaders Never Matched the Game ([dxso_util_fixed_slots.cpp](android/jni/dxvk_patches/dxso_util_fixed_slots.cpp), [AppSettings.java](android/app/src/main/java/com/shiinobu/ff13/AppSettings.java)):**
+  - Root cause: DXVK numbers the vertex-to-pixel varyings (SPIR-V `Location`) in the order shaders first use them, per process. The 4-thread `:precompile` process and the game use different orders, so the same shader got different SPIR-V and the driver cache missed. Measured on a Redmi `2209116AG`: `0` of `47` shaders identical, and that number was the only difference.
+  - The numbers now come from a fixed table shared by both processes. `5,789` of `5,793` pipelines created by the game are identical to pre-compiled ones (before: `0` of `645`).
+  - First entry into `z016u` after a pre-compile: synchronous compiles `157` / `6,485 ms` / max `132 ms` -> `74` / `736 ms` / max `25 ms`, and `63` / `273 ms` / max `22 ms` on the shipped build, which waited longer on the recap screen. The old run was at `1024x576` after a delta pre-compile, the new ones at `854x480` after a full one.
+  - Every driver path compiles through this code, so all pre-compile markers move to `Full-v11` (Hybrid and Turnip GPL) and every updated device runs one full pre-compile from scratch; older caches hold the wrong shaders. PowerVR (on demand) runs nothing. This also covers the Beta 22 seed growth (`+1,717` pipelines) that had no marker bump.
+  - Only the Stock Adreno 618 path is measured. Mali, Turnip and other GPUs still need field logs.
 - **LSFG Stops After About 1 s on Mali-G57 Driver `40.0.0` ([ff13_lsfg.cpp](android/jni/ff13_lsfg.cpp)):** its Vulkan device is lost (`error -4`) with the SPIR-V 1.6 shaders in Beta 22 and 24. LSFG now retries once with the existing SPIR-V 1.3 shaders. The retry runs only after a device loss.
 - **Auto-Optimize Before the Delta Pre-Compile ([DeviceProfile.java](android/app/src/main/java/com/shiinobu/ff13/DeviceProfile.java)):** with a stale marker it treated the shader cache as invalid and could reset Float Emulation / FP16, which turned the short delta run into a full compile. It now keeps the shader options whenever a delta run is possible.
 
@@ -40,11 +42,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 - `[perf-lock]` reports `copy_ms/f` and `copy_kb/f` (vertex/index buffer upload cost), and `[affinity]` reports `little_cap=` and `worker_big_pin=`.
 
 ### Verified
-- **Isolated tests on the shipped code:** marker logic `11/11 PASSED` (old Hybrid -> one delta run; Turnip GPL and PowerVR -> none), CPU topology `21/21 PASSED` (4+4 with slow LITTLE stays pinned, all-big is released, 2+6 unchanged), GPU profile policy `32/32 PASSED`, auto tune and presets `40/40 PASSED` on the real `AppSettings`/`DeviceProfile` classes with stubbed Android APIs (default settings on Mali-G57, Mali-G720, Adreno 740 and PowerVR stay identical).
+- **Isolated tests on the shipped code:** CPU topology `21/21 PASSED` (4+4 with slow LITTLE stays pinned, all-big is released, 2+6 unchanged), GPU profile policy `32/32 PASSED`, auto tune, presets and pre-compile markers `57/57 PASSED` on the real `AppSettings`/`DeviceProfile` classes with stubbed Android APIs (default settings on Mali-G57, Mali-G720, Adreno 740 and PowerVR stay identical).
 - **Real game on the Windows x64 host:** 3D battle at 60 FPS without a fault. `[perf-lock]` measured `11-15 MB` of buffer copies per frame (`0.36-0.47 ms`). The worker placement and LSFG changes are Android-only and were not exercised there; a core-limiting A/B test on the PC showed no effect on worker waits.
 - **Build:** Windows x64 host and Android ARM64 Beta 26 `-O2 + PGO + ThinLTO` (`exit code 0`, `ff13-beta26-android-arm64.apk`, `139.38 MB`, `versionCode 26`, v3-signed).
 - **Isolated language test:** `20/20 PASSED` (device language, manual choice, all format texts, translated error messages).
-- **Live on Redmi `2209116AG` (Snapdragon 732G / Adreno 618, Stock Vulkan `1.1`), updated from Beta 18:** `AUTO TUNE ... already optimal` once and not again on later starts, `1024x576` (before its removal) kept although the profile recommends `960x540`; one delta pre-compile to `Full-v9` (`18,046` pipelines in `57 s`, the clean run took `210 s`); `worker_big_pin=0` on the 2+6 CPU as before; two sessions in `z016u` at `26-29 FPS` (Beta 18: `23-28`) without a fault; both languages in the launcher, in-game menu and layout editor.
+- **Live on Redmi `2209116AG` (Snapdragon 732G / Adreno 618, Stock Vulkan `1.1`), updated from Beta 18:** `AUTO TUNE ... already optimal` once and not again on later starts, `1024x576` (before its removal) kept although the profile recommends `960x540`; later the update to `Full-v11`: the launcher showed `Re-compile required`, Play ran the full pre-compile (`18,046` pipelines in `238 s`) and started the game, `z016u` at `30 FPS` with correct rendering; `worker_big_pin=0` on the 2+6 CPU as before; two sessions in `z016u` at `26-29 FPS` (Beta 18: `23-28`) without a fault; both languages in the launcher, in-game menu and layout editor.
 - **Not verified on a device:** worker placement on the Dimensity 8500, the LSFG retry on Mali driver `40.0.0`, and an Indonesian system language as the default.
 ## [Beta 25] — 2026-12-22 (Movie Dialogue Fix, Texture Lifetime Leak Fix, Stock-PowerVR Relaunch Crash)
 
