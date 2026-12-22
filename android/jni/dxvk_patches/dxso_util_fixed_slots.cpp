@@ -5,7 +5,10 @@
  * the same shader got different SPIR-V in each and the pre-built VkPipelineCache entries never matched
  * (Redmi Adreno 618: 0 of 47 shaders identical). A fixed table makes the SPIR-V the same everywhere.
  *
- * Changing the table changes every compiled shader: bump the pre-compile markers in AppSettings.java.
+ * Hybrid path only. GPL Fast-Link (Turnip) keeps the upstream order: its existing caches stay valid, and
+ * on the same phone the fixed table made the first z016u entry worse (4,968 ms of compiles vs 224 ms).
+ *
+ * Changing the table changes every Hybrid shader: bump HYBRID_MARKER_BASE in AppSettings.java.
  */
 #include "dxso/dxso_util.h"
 
@@ -13,6 +16,9 @@
 
 
 namespace dxvk {
+
+  extern bool g_dxvkHasGpl;
+  extern bool g_dxvkHasGplFastLink;
 
   namespace {
     dxvk::mutex g_linkerSlotMutex;
@@ -28,7 +34,7 @@ namespace dxvk {
       { DxsoUsage::Position, 0 }, { DxsoUsage::Tangent,  0 },
       { DxsoUsage::Binormal, 0 }, { DxsoUsage::Texcoord, 8 },
     }};
-    uint32_t g_linkerSlotCount = 16;
+    constexpr uint32_t FixedSlotCount = 16;
   }
 
   uint32_t RegisterLinkerSlot(DxsoSemantic semantic) {
@@ -36,20 +42,29 @@ namespace dxvk {
     // to make multiple shaders at a time.
     std::lock_guard<dxvk::mutex> lock(g_linkerSlotMutex);
 
-    for (uint32_t i = 0; i < g_linkerSlotCount; i++) {
+    // Decided once, at the first shader: the GPL circuit breaker may clear the flags later.
+    static const bool useFixedSlots = !(g_dxvkHasGpl && g_dxvkHasGplFastLink);
+    static uint32_t linkerSlotCount = [] {
+      Logger::info(useFixedSlots ? "Varying locations: fixed table" : "Varying locations: first use (GPL)");
+      return useFixedSlots ? FixedSlotCount : 0u;
+    }();
+
+    for (uint32_t i = 0; i < linkerSlotCount; i++) {
       if (g_linkerSlots[i] == semantic)
         return i;
     }
 
-    if (g_linkerSlotCount == g_linkerSlots.size())
+    if (linkerSlotCount == g_linkerSlots.size())
       throw DxvkError("RegisterLinkerSlot: out of varying slots");
 
     // Order-dependent again from here on; log it so the table can be extended.
-    Logger::warn(str::format("RegisterLinkerSlot: usage ", uint32_t(semantic.usage), " index ",
-      semantic.usageIndex, " is not in the fixed table -> location ", g_linkerSlotCount));
+    if (useFixedSlots) {
+      Logger::warn(str::format("RegisterLinkerSlot: usage ", uint32_t(semantic.usage), " index ",
+        semantic.usageIndex, " is not in the fixed table -> location ", linkerSlotCount));
+    }
 
-    g_linkerSlots[g_linkerSlotCount] = semantic;
-    return g_linkerSlotCount++;
+    g_linkerSlots[linkerSlotCount] = semantic;
+    return linkerSlotCount++;
   }
 
 }

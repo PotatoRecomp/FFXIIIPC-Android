@@ -1465,11 +1465,8 @@ public final class AppSettings {
         return fallback;
     }
 
-    /**
-     * GPL pre-compile marker generation (compiles 100% of White_Data directly; independent of Hybrid seed
-     * bumps). Full-v11: fixed varying locations, see HYBRID_MARKER_BASE.
-     */
-    static final String GPL_MARKER_BASE = "Full-v11";
+    /** GPL pre-compile marker generation (compiles 100% of White_Data directly; independent of Hybrid seed bumps). */
+    static final String GPL_MARKER_BASE = "Full-v6";
     /**
      * Hybrid pre-compile marker generation. Bump it with every seed growth (delta run) or shader code change.
      * Full-v11: fixed varying locations (dxso_util_fixed_slots.cpp). Older caches hold shaders the game
@@ -1480,7 +1477,7 @@ public final class AppSettings {
     static final int FIRST_DELTA_GENERATION = 11;
     /** Marker text of profiles that skip the upfront compile (rc=5) and keep no VkPipelineCache on disk. */
     static final String ON_DEMAND_MARKER_TAG = "On-Demand Async (PowerVR)";
-    /** Hybrid generation of Beta 16-25: still valid where nothing is compiled upfront. */
+    /** Hybrid generation of Beta 16-25: still valid for GPL and where nothing is compiled upfront. */
     static final String LEGACY_HYBRID_MARKER_BASE = "Full-v7";
 
     public String precompileMarkerPrefix() {
@@ -1492,7 +1489,8 @@ public final class AppSettings {
     }
 
     private boolean matchesGplMarker(Context ctx, String line) {
-        return markerMatches(ctx, line, GPL_MARKER_BASE) || markerMatches(ctx, line, HYBRID_MARKER_BASE);
+        return markerMatches(ctx, line, GPL_MARKER_BASE) || markerMatches(ctx, line, HYBRID_MARKER_BASE)
+            || markerMatches(ctx, line, LEGACY_HYBRID_MARKER_BASE);
     }
 
     private boolean matchesHybridMarker(Context ctx, String line) {

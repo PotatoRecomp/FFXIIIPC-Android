@@ -363,12 +363,14 @@ public final class DeviceProfile {
                  * MSAA=0, Shadow=512, Balanced, FpsCap=0, Stock Vulkan (hybrid VB/IB,
                  * cs_big_pin=1, 1 loading-only worker, 4-big worker pin): 40.4-40.5 FPS avg (min 38.2). */
                 // 720p: the CPU is the limit here. Mali-G615 MC2 logs: 45 FPS at 240p, 43 at 576p, 43 at 1080p.
+                // An older GPU matched only by its SoC name (e.g. Mali-G57) stays at 540p.
+                final boolean hd = !isNativeLegacyMaliName(r);
                 return new DeviceProfile(
                     PROFILE_MALI_DIMENSITY_MODERN, "mali_dimensity_modern", "Dimensity / Modern Mali",
                     r, v, s, ramMb, bigCount, maxMhz, false, true, false,
-                    1280, 720, 512, 1,
+                    hd ? 1280 : 960, hd ? 720 : 540, 512, 1,
                     true, false, false, 2, threads,
-                    "720p \u00B7 Balanced \u00B7 Fast Mali Native + 4-Big Pin"
+                    (hd ? "720p" : "540p") + " \u00B7 Balanced \u00B7 Fast Mali Native + 4-Big Pin"
                 );
             }
 
@@ -380,13 +382,14 @@ public final class DeviceProfile {
                 (ramMb > 0 && ramMb < 4800);
 
             if (isLowEndMali) {
-                // 540p: Mali-G57 MC1 logs show 25 FPS at both 480p and 720p.
+                // 540p only on Mali-G57 (MC1 logs: 25 FPS at both 480p and 720p); others have no such logs.
+                final boolean g57 = rl.contains("g57");
                 return new DeviceProfile(
                     PROFILE_MALI_LOW_END, "mali_low_end", "Mali Low-End",
                     r, v, s, ramMb, bigCount, maxMhz, false, true, false,
-                    960, 540, 256, 2,
+                    g57 ? 960 : 854, g57 ? 540 : 480, 256, 2,
                     false, true, false, 2, 2,
-                    "540p \u00B7 Performance \u00B7 Mali Safe + Low-RAM 2-Thread"
+                    (g57 ? "540p" : "480p") + " \u00B7 Performance \u00B7 Mali Safe + Low-RAM 2-Thread"
                 );
             }
 
