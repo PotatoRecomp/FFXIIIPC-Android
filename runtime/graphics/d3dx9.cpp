@@ -17,6 +17,7 @@
 #include "d3d9_bridge.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -804,9 +805,6 @@ static void shim_D3DXLoadSurfaceFromMemory(CPU *c) {
     (void)dst_pal; (void)src_pal; (void)filter; (void)colorkey;
     D3DSURFACE_DESC dd{};
     dst->GetDesc(&dd);
-    if (dd.Pool == D3DPOOL_MANAGED) {
-        d3d9_note_managed_surface_lock(dst, 0u);
-    }
     uint32_t sw = src_rc ? (uint32_t)(src_rc->right - src_rc->left) : dd.Width;
     uint32_t sh = src_rc ? (uint32_t)(src_rc->bottom - src_rc->top) : dd.Height;
     uint32_t bpp = (dd.Format == D3DFMT_A8 || dd.Format == D3DFMT_L8) ? 1u
@@ -824,7 +822,12 @@ static void shim_D3DXLoadSurfaceFromMemory(CPU *c) {
     bool dst_bc = is_bc_fmt(dd.Format);
     bool dst_etc2 = d3d9_is_etc2_format(dd.Format);
     D3DLOCKED_RECT lr{};
+    const auto lock_t0 = std::chrono::steady_clock::now();
     hr = dst->LockRect(&lr, dst_rc, 0);
+    if (dd.Pool == D3DPOOL_MANAGED) {
+        d3d9_note_managed_surface_lock(dst, 0u, (uint32_t)std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - lock_t0).count());
+    }
     if (SUCCEEDED(hr) && lr.pBits) {
         if (src_bc && dst_etc2) {
             d3d9_bc_transcode_to_etc2(src_fmt, dd.Format, (const uint8_t *)src, (uint8_t *)lr.pBits,

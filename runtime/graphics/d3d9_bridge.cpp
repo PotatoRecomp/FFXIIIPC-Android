@@ -384,7 +384,8 @@ void d3d9_dump_usage_summary(void) {
 static void shadow_flush(void *obj);
 static void shadow_forget(void *obj);
 static void shadow_get_stats(uint32_t *persist_cnt, uint32_t *bufm_cnt, uint32_t *bc_cnt,
-                             uint64_t *managed_locks, uint64_t *managed_relocks);
+                             uint64_t *managed_locks, uint64_t *managed_relocks,
+                             uint64_t *relock_us, uint32_t *relock_max_us);
 
 // ----------------------------------------------------------------- COM object registry
 namespace {
@@ -1481,11 +1482,12 @@ static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uin
                     uint32_t com_live = 0u, com_hwm = 0u;
                     com_get_stats(&com_live, &com_hwm);
                     uint32_t persist_cnt = 0u, bufm_cnt = 0u, bc_cnt = 0u;
-                    uint64_t mlocks = 0ull, mrelocks = 0ull;
-                    shadow_get_stats(&persist_cnt, &bufm_cnt, &bc_cnt, &mlocks, &mrelocks);
+                    uint64_t mlocks = 0ull, mrelocks = 0ull, relock_us = 0ull;
+                    uint32_t relock_max_us = 0u;
+                    shadow_get_stats(&persist_cnt, &bufm_cnt, &bc_cnt, &mlocks, &mrelocks, &relock_us, &relock_max_us);
                     uint32_t ctab_live = rt_d3dx9_get_ctab_live_count();
                     LOG("[perf-mem] f=%llu..%llu rss=%uMB(anon=%u file=%u) swap=%uMB vk=%u/%uMB(rec=%u/%uMB) pipes=%u fb=%u "
-                        "heap=%u/%uMB misc=%u/%uKB va=%uMB(%u) com=%u/%u ctab=%u persist=%u bufm=%u bc=%u mlock=%llu/%llu",
+                        "heap=%u/%uMB misc=%u/%uKB va=%uMB(%u) com=%u/%u ctab=%u persist=%u bufm=%u bc=%u mlock=%llu/%llu relock_ms=%.1f(max=%.1f)",
                         (unsigned long long)(n - s_perf_frames + 1u), (unsigned long long)n,
                         rss_kb >> 10, anon_kb >> 10, file_kb >> 10, swap_kb >> 10,
                         (unsigned)(vk_used >> 20), (unsigned)(vk_alloc >> 20),
@@ -1495,7 +1497,8 @@ static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uin
                         ms.va_reserved_kb >> 10, ms.va_regions_used,
                         com_live, com_hwm, ctab_live,
                         persist_cnt, bufm_cnt, bc_cnt,
-                        (unsigned long long)mrelocks, (unsigned long long)mlocks);
+                        (unsigned long long)mrelocks, (unsigned long long)mlocks,
+                        relock_us / 1000.0, relock_max_us / 1000.0);
                 }
                 s_mem_win++;
             }
@@ -2524,6 +2527,8 @@ std::unordered_map<void *, BcEmulInfo> g_bc_emul; // host tex/surf emulated via 
 std::set<std::pair<void *, uint32_t>> g_managed_locked_subs; // tracks D3DPOOL_MANAGED re-locks for diagnostics
 uint64_t g_managed_tex_locks = 0ull;
 uint64_t g_managed_tex_relocks = 0ull;
+uint64_t g_managed_relock_us = 0ull;  // LockRect time of re-locks: GPU readback when evictManagedOnUnlock is on
+uint32_t g_managed_relock_max_us = 0u;
 
 bool allow_etc2_transcode(void) {
 #ifdef DXVK_NATIVE
@@ -3252,12 +3257,14 @@ bool d3d9_is_etc2_format(D3DFORMAT fmt) {
     }
 }
 
-void d3d9_note_managed_surface_lock(void *obj, uint32_t sub) {
+void d3d9_note_managed_surface_lock(void *obj, uint32_t sub, uint32_t lock_us) {
     if (!obj) return;
     std::lock_guard<std::mutex> lock(g_shadow_lock);
     g_managed_tex_locks++;
     if (!g_managed_locked_subs.insert({obj, sub}).second) {
         g_managed_tex_relocks++;
+        g_managed_relock_us += lock_us;
+        if (lock_us > g_managed_relock_max_us) g_managed_relock_max_us = lock_us;
     }
 }
 
@@ -3277,13 +3284,16 @@ void d3d9_bc_decode_to_argb8888(D3DFORMAT fmt, const uint8_t *src, uint8_t *dst,
 /* Removed from the history: shadow_forget(). Taken over from another project, rewritten later. */
 
 static void shadow_get_stats(uint32_t *persist_cnt, uint32_t *bufm_cnt, uint32_t *bc_cnt,
-                             uint64_t *managed_locks, uint64_t *managed_relocks) {
+                             uint64_t *managed_locks, uint64_t *managed_relocks,
+                             uint64_t *relock_us, uint32_t *relock_max_us) {
     std::lock_guard<std::mutex> lock(g_shadow_lock);
     if (persist_cnt)     *persist_cnt     = (uint32_t)g_persist.size();
     if (bufm_cnt)        *bufm_cnt        = (uint32_t)g_bufmirror.size();
     if (bc_cnt)          *bc_cnt          = (uint32_t)g_bc_emul.size();
     if (managed_locks)   *managed_locks   = g_managed_tex_locks;
     if (managed_relocks) *managed_relocks = g_managed_tex_relocks;
+    if (relock_us)       *relock_us       = g_managed_relock_us;
+    if (relock_max_us)   *relock_max_us   = g_managed_relock_max_us;
 }
 
 /* Removed from the history: B_IDirect3DSurface9_LockRect(). Taken over from another project, rewritten later. */
