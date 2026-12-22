@@ -6,6 +6,46 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 
 ---
 
+## [Beta 26] — 2026-12-22 (Stale Pre-Compile After Updates, Dimensity 8500 Worker Placement, LSFG Device-Lost Fallback)
+
+> **Evidence:** Beta 22/24 logs of `Kitakatarashima` (Infinix X6882, PanVK), `huang_xingyun` (Infinix X6725, Unisoc, 4 GB), `dimensity8500` (POCO X8 Pro) and `GUPRON` (itel A666LN).
+
+### Fixed
+- **Shader Hitches After Updating From Beta 16-21 ([AppSettings.java](android/app/src/main/java/com/shiinobu/ff13/AppSettings.java)):**
+  - The Beta 22 seed grew by `1,717` pipelines but the Hybrid marker stayed `Full-v7`, so updated devices never pre-compiled them. Measured: `535` (`8.7 s`) and `622` (`11.5 s`) synchronous compiles in one session with only `0` and `22` pipelines that were not already in the seed.
+  - Hybrid markers are now `Full-v9` (`Full-v10` on reclassified Stock Mali). Updated devices run one delta pre-compile that keeps the existing cache (`44-53 s` on a Helio G99 in earlier field logs, vs `388 s` clean). Turnip GPL and PowerVR markers of older generations stay valid, so those paths do not re-run anything.
+  - The missing `1,717` pipelines are not the only cause. On a Redmi `2209116AG` with a finished `Full-v9` run, the first entry into `z016u` still compiled `157` pipelines (`6.5 s`) although all of them were in the seed. The second launch needed `0.8 s` in total. Why the driver cache misses them is still open.
+- **LSFG Stops After About 1 s on Mali-G57 Driver `40.0.0` ([ff13_lsfg.cpp](android/jni/ff13_lsfg.cpp)):** its Vulkan device is lost (`error -4`) with the SPIR-V 1.6 shaders in Beta 22 and 24. LSFG now retries once with the existing SPIR-V 1.3 shaders. The retry runs only after a device loss.
+- **Auto-Optimize Before the Delta Pre-Compile ([DeviceProfile.java](android/app/src/main/java/com/shiinobu/ff13/DeviceProfile.java)):** with a stale marker it treated the shader cache as invalid and could reset Float Emulation / FP16, which turned the short delta run into a full compile. It now keeps the shader options whenever a delta run is possible.
+
+### Changed
+- **Launcher and Default Settings ([SettingsPanel.java](android/app/src/main/java/com/shiinobu/ff13/SettingsPanel.java), [DeviceProfile.java](android/app/src/main/java/com/shiinobu/ff13/DeviceProfile.java), [AppSettings.java](android/app/src/main/java/com/shiinobu/ff13/AppSettings.java)):**
+  - Touch Controls & Gamepad, Performance Overlay and Audio moved out of the launcher; they are in the in-game menu only.
+  - MSAA and FSR are off by default and only the user changes them. Auto-Optimize and the quality tiers change the shadow map size of that card and nothing else (some tiers and profiles used to turn FSR on). Values saved by older versions are kept.
+  - Thermal Backoff Control is off by default; Auto-Optimize and the once-per-update tune also turn it off. ADPF is always off below Android 12, where the API does not exist.
+  - The 576p resolution is gone. Saved `1024x576` becomes `960x540`, which the Turnip and high-end generic profiles now use too.
+  - Auto-Optimize resolutions follow the field logs: FF13 is CPU-bound on almost every logged phone. Mali-G57 MC1 reaches `25 FPS` at both `480p` and `720p`, Mali-G615 MC2 `45` / `43` / `43 FPS` at `240p` / `576p` / `1080p`. Dimensity / modern Mali now gets `720p`, low-end Mali `540p`; the other profiles are unchanged. No profile uses `360p`, which showed no gain.
+  - Quality tiers are Lite `360p`, Fast `480p`, Medium `540p` and High `720p`.
+  - Labels no longer contain bracketed details; they moved into the info boxes. The shader cache status is one short line with the marker in its info box.
+  - Launcher cards use one spacing, and `movie` has its own line in the verification details.
+- **Guest Worker Placement on All-Big SoCs ([android_cpu_topology.h](runtime/platform/android_cpu_topology.h), [kernel32.c](runtime/win32/kernel32.c)):** workers are no longer pinned to the 4 fastest cores when the weakest core reaches `50%` of the fastest one's `cpu_capacity`. On the Dimensity 8500 the main thread waited `5.5 ms` per frame for workers in heavy scenes, `0.32` of its own work, the highest ratio of all logged devices (`0.09-0.26`). SoCs with slow LITTLE cores (Dimensity 7300) stay pinned, and 2-big SoCs were never pinned.
+
+### Added
+- **Automatic GPU Detection After Updates ([AppSettings.java](android/app/src/main/java/com/shiinobu/ff13/AppSettings.java), [DeviceProfile.java](android/app/src/main/java/com/shiinobu/ff13/DeviceProfile.java), [LauncherActivity.java](android/app/src/main/java/com/shiinobu/ff13/LauncherActivity.java)):**
+  - Auto-Optimize used to run by itself only on the first start. The launcher now detects the GPU again once per installed build, for users who never tap the button, and logs the result as `AUTO TUNE` in `ff13.log`.
+  - Same GPU profile: only the technical settings return to the recommended values (frame pacer, ADPF, thermal control, frame latency, VSync, Lenient Clear, compiler threads, TBDR, async and the four A/B overrides). Resolution, FSR, effects, MSAA, FPS cap, LSFG, GPU driver, GPL, shader options and `dxvk_override.conf` are kept.
+  - Different GPU profile than last time (for example PowerVR phones first tuned as generic): the full recommended profile is applied. If the GPU cannot be read, nothing changes and the next start tries again.
+  - After a reinstall, a leftover `dxvk.conf` is synced once storage access is granted.
+- **Indonesian UI ([Lang.java](android/app/src/main/java/com/shiinobu/ff13/Lang.java), [LangId.java](android/app/src/main/java/com/shiinobu/ff13/LangId.java)):** launcher, in-game menu, layout editor and pre-compile screen are available in English and Indonesian. The default follows the device language; the "Bahasa / Language" switch at the top of the launcher and in the in-game System tab applies immediately and survives Reset Settings. Logs, markers and settings files stay in English.
+- `[perf-lock]` reports `copy_ms/f` and `copy_kb/f` (vertex/index buffer upload cost), and `[affinity]` reports `little_cap=` and `worker_big_pin=`.
+
+### Verified
+- **Isolated tests on the shipped code:** marker logic `11/11 PASSED` (old Hybrid -> one delta run; Turnip GPL and PowerVR -> none), CPU topology `21/21 PASSED` (4+4 with slow LITTLE stays pinned, all-big is released, 2+6 unchanged), GPU profile policy `32/32 PASSED`, auto tune and presets `40/40 PASSED` on the real `AppSettings`/`DeviceProfile` classes with stubbed Android APIs (default settings on Mali-G57, Mali-G720, Adreno 740 and PowerVR stay identical).
+- **Real game on the Windows x64 host:** 3D battle at 60 FPS without a fault. `[perf-lock]` measured `11-15 MB` of buffer copies per frame (`0.36-0.47 ms`). The worker placement and LSFG changes are Android-only and were not exercised there; a core-limiting A/B test on the PC showed no effect on worker waits.
+- **Build:** Windows x64 host and Android ARM64 Beta 26 `-O2 + PGO + ThinLTO` (`exit code 0`, `ff13-beta26-android-arm64.apk`, `139.38 MB`, `versionCode 26`, v3-signed).
+- **Isolated language test:** `20/20 PASSED` (device language, manual choice, all format texts, translated error messages).
+- **Live on Redmi `2209116AG` (Snapdragon 732G / Adreno 618, Stock Vulkan `1.1`), updated from Beta 18:** `AUTO TUNE ... already optimal` once and not again on later starts, `1024x576` (before its removal) kept although the profile recommends `960x540`; one delta pre-compile to `Full-v9` (`18,046` pipelines in `57 s`, the clean run took `210 s`); `worker_big_pin=0` on the 2+6 CPU as before; two sessions in `z016u` at `26-29 FPS` (Beta 18: `23-28`) without a fault; both languages in the launcher, in-game menu and layout editor.
+- **Not verified on a device:** worker placement on the Dimensity 8500, the LSFG retry on Mali driver `40.0.0`, and an Indonesian system language as the default.
 ## [Beta 25] — 2026-12-22 (Movie Dialogue Fix, Texture Lifetime Leak Fix, Stock-PowerVR Relaunch Crash)
 
 > **Evidence:** `#tester-report` Beta 22 logs (`dimensity8500` POCO X8 Pro / Mali-G720, `mibane404` PowerVR BXM-8-256) and `#internal-access` Beta 24 logs (`Rara` Helio G99, `GUPRON` itel A666LN), reproduced on the Windows x64 host with the real game where noted.
