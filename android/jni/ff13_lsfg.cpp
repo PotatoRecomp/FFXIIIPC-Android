@@ -1870,9 +1870,21 @@ int ff13_lsfg_present(const FF13LsfgPresentArgs *args) {
     if (S.workerFailed) {
         std::string err = S.workerError;
         LSFG_LOGW("LSFG async worker error: %s", err.c_str());
-        S.failedKey = key;
-        set_status("Error: " + err);
+        /* Mali-G57 r40p0 (driver 40.0.0) loses LSFG's own VkDevice about 1 s after start with SPIR-V 1.6 +
+         * VulkanMemoryModel. Retry once with the SPIR-V 1.3 GLSL450 shaders before giving up; drivers
+         * that never report a worker error never get here. */
+        const bool deviceLost = err.find("(error -4)") != std::string::npos;
+        const bool retry = deviceLost && (S.useVmm || S.spirvVersion > 0x00010300u);
         teardown_locked();
+        if (retry) {
+            S.spirvVersion = 0x00010300u;
+            S.useVmm = false;
+            LSFG_LOGW("LSFG device lost: retrying once with SPIR-V 1.3 GLSL450 shaders");
+            set_status("Retrying (compatibility shaders)");
+        } else {
+            S.failedKey = key;
+            set_status("Error: " + err);
+        }
         return 0;
     }
 
