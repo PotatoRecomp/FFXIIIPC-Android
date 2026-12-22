@@ -1206,26 +1206,14 @@ static void XRC_CC xo_00c43bf0(XCtx *c) {
  * state as it is (bind() keeps the same references). That is most of them: ~10k proxy + device calls a frame. */
 static XIc ic_ss, ic_ssf, ic_dcl;
 static void XRC_CC xo_00eac800(XCtx *c) {
-	u32 sp = c->esp, arg = M32(sp + 4), ebx = c->ebx, esi = c->esi, edi = c->edi, i, d, vt, real = 0, hle = 0, e = 0;
-	static int noskip = -1;
+	u32 sp = c->esp, arg = M32(sp + 4), ebx = c->ebx, esi = c->esi, edi = c->edi, i, d, vt;
 	if (mode() == 2) { ORIG(0x00eac800u); orig(c); return; }
-	if (noskip < 0) noskip = xrc_getenv("XRC_NO_STREAM_SKIP") != 0;
 	/* push ebx; push esi; push edi */
 	M32(sp - 4) = ebx; M32(sp - 8) = esi; M32(sp - 12) = edi;
-	d = M32(0x0283eac0u); vt = M32(d);
-	if (!noskip && M32(vt + 0x190) == 0x00ec3370u && M32(vt + 0x198) == 0x00ec2950u) {
-		real = M32(d + 8);
-		hle = 0;
-	}
 	for (i = 0; i < 16; i++) {
-		u32 tb = 0x0283e424u + 16u * i, o = M32(tb), vb = o ? M32(o + 0x10) : 0, off = M32(tb + 4), stride = M32(tb + 8);
-		if (hle) {
-			u32 rv = vb, k;
-			if (M8(0x026e5160u) && vb) { /* (the proxy's unwrap: px_real) */
-				rv = 0;
-				for (k = 0; k < 0x20; k++) if (M32(vb + 4 * k) == 0xb00beed0u) { rv = M32(vb + 4 * k + 4); break; }
-			}
-		}
+		u32 tb = 0x0283e424u + 16u * i, o = M32(tb), vb = o ? M32(o + 0x10) : 0, off = M32(tb + 4), stride = M32(tb + 8), ecx = 0;
+		d = M32(0x0283eac0u);
+		if (rt_d3d9_is_set_stream(d, i, px_real(vb, &ecx), off, stride) && rt_d3d9_is_set_freq(d, i, 1u)) continue;
 		d = M32(0x0283eac0u); vt = M32(d);
 		/* push stride; push offset; push vb; push i; push dev; call [vt+0x190] */
 		M32(sp - 16) = stride; M32(sp - 20) = off; M32(sp - 24) = vb; M32(sp - 28) = i; M32(sp - 32) = d; M32(sp - 36) = 0x00eac837u;
@@ -1236,7 +1224,6 @@ static void XRC_CC xo_00eac800(XCtx *c) {
 		M32(sp - 16) = 1; M32(sp - 20) = i; M32(sp - 24) = d; M32(sp - 28) = 0x00eac84au;
 		c->esp = sp - 28; c->eax = d; c->ecx = vt; c->esi = i; c->edi = tb;
 		px_call(c, M32(vt + 0x198), &ic_ssf, 0x00eac84au);
-		e++;
 	}
 	c->ebx = ebx; c->esi = esi; c->edi = edi;
 	d = M32(0x0283eac0u); vt = M32(d);
@@ -1251,7 +1238,6 @@ static void XRC_CC xo_00eac800(XCtx *c) {
 	}
 	c->esp = sp; /* (ret: cdecl) */
 	xrc_cdecl_ret(c);
-	(void)e;
 }
 
 
@@ -1643,6 +1629,9 @@ static void XRC_CC xo_00ad5550(XCtx *c) {
 		u32 sp = c->esp, a1 = M32(sp + 4), a2 = M32(sp + 8);                                              \
 		W_HEAD(addr_)                                                                                     \
 		W_DEV;                                                                                            \
+		if (rt_d3d9_is_set_vsf(d, a1, a2, (n_) ? (u32)(n_) : M32(sp + 12))) {                             \
+			c->eax = 0; c->ecx = vt; c->edx = a1; xrc_cdecl_ret(c); return;                               \
+		}                                                                                                 \
 		M32(sp - 4) = (n_) ? (u32)(n_) : M32(sp + 12); M32(sp - 8) = a2; M32(sp - 12) = a1; M32(sp - 16) = d; \
 		c->eax = M32(vt + 0x178); c->ecx = vt; c->edx = a1;                                               \
 		w_call(c, sp - 20, c->eax, &ic, ra_);                                                             \
@@ -1662,6 +1651,8 @@ static void XRC_CC xo_00eabc60(XCtx *c) {
 	r = M32((tx ? tx : M32(0x0283eac8u)) + 0x2c);
 	{
 		W_DEV;
+		u32 ecx = 0;
+		if (rt_d3d9_is_set_tex(d, st, px_real(r, &ecx))) { c->eax = 0; c->ecx = ecx; c->edx = st; xrc_cdecl_ret(c); return; }
 		M32(sp - 4) = c->esi; M32(sp - 8) = r; M32(sp - 12) = st; M32(sp - 16) = d;
 		c->eax = d; c->ecx = M32(vt + 0x104); c->edx = st; c->esi = vt;
 		w_call(c, sp - 20, c->ecx, &ic, 0x00eabc93u);
@@ -1728,6 +1719,7 @@ static void XRC_CC xo_00c27cf0(XCtx *c) {
 	W_HEAD(00c27cf0)
 	{
 		W_DEV;
+		if (rt_d3d9_is_set_psf(d, data, reg, 1u)) { c->eax = 0; c->ecx = data; c->edx = M32(vt + 0x1b4); xrc_stdcall_ret(c, 2); return; }
 		M32(sp - 4) = c->esi; M32(sp - 8) = 1; M32(sp - 12) = reg; M32(sp - 16) = data; M32(sp - 20) = d;
 		c->eax = d; c->ecx = data; c->edx = M32(vt + 0x1b4); c->esi = i;
 		w_call(c, sp - 24, c->edx, &ic, 0x00c27d13u);
@@ -1753,6 +1745,9 @@ static void XRC_CC xo_00f32f40(XCtx *c) {
 	}
 	{
 		W_DEV;
+		if (rt_d3d9_is_set_vsf(d, M32(M32(a1 + 8) + reg * 8u - 4u), a3, 1u)) {
+			c->eax = 0; c->ecx = M32(vt + 0x178); c->edx = vt; xrc_stdcall_ret(c, 3); return;
+		}
 		M32(sp - 20) = 1; M32(sp - 24) = a3; M32(sp - 28) = M32(M32(a1 + 8) + reg * 8u - 4u); M32(sp - 32) = d;
 		c->eax = d; c->ecx = M32(vt + 0x178); c->edx = vt; c->ebp = bp;
 		w_call(c, sp - 36, c->ecx, &ic, 0x00f32fe4u);
@@ -1768,14 +1763,16 @@ static void XRC_CC xo_00f32f40(XCtx *c) {
  * the last) */
 static inline void w_samp3(XCtx *c, u32 sp, u32 tab, u32 s0, const u32 *ra, XIc *ic) {
 	u32 s = M32(sp + 4), k;
-	M32(sp - 4) = c->esi;
+	M32(sp - 4) = c->esi; c->esi = s;
 	for (k = 0; k < 3; k++) {
 		u32 v = M32(M32(sp + 8u + 4u * k) * 4u + tab);
 		W_DEV;
+		if (rt_d3d9_is_set_ss(d, s, s0 + k, v)) { c->eax = 0; c->ecx = vt; c->edx = v; continue; }
 		M32(sp - 8) = v; M32(sp - 12) = s0 + k; M32(sp - 16) = s; M32(sp - 20) = d;
 		c->eax = M32(vt + 0x114); c->ecx = vt; c->edx = v; c->esi = s;
 		w_call(c, sp - 24, c->eax, &ic[k], ra[k]);
 	}
+	c->esp = sp - 4;
 }
 static void XRC_CC xo_00eac520(XCtx *c) {
 	static XIc ic[3] = {{NULL}, {NULL}, {NULL}};
@@ -1800,9 +1797,12 @@ static void XRC_CC xo_00eac590(XCtx *c) {
 	{
 		u32 s = c->esi;
 		W_DEV;
-		M32(sp - 8) = bits; M32(sp - 12) = 8; M32(sp - 16) = s; M32(sp - 20) = d;
 		c->eax = d; c->ecx = bits; c->edx = M32(vt + 0x114);
-		w_call(c, sp - 24, c->edx, &ic[3], 0x00eac621u);
+		if (rt_d3d9_is_set_ss(d, s, 8u, bits)) c->eax = 0;
+		else {
+			M32(sp - 8) = bits; M32(sp - 12) = 8; M32(sp - 16) = s; M32(sp - 20) = d;
+			w_call(c, sp - 24, c->edx, &ic[3], 0x00eac621u);
+		}
 	}
 	c->esi = M32(c->esp); c->esp += 4;
 	xrc_cdecl_ret(c);
@@ -1818,6 +1818,7 @@ static void XRC_CC xo_00eac780(XCtx *c) {
 	for (k = 0; k < 3; k++) {
 		u32 v = M32(M32(sp + 8u + 4u * k) * 4u + 0x02624838u), st = M32(M32(sp + 4) * 4u + 0x026248e4u + 8u * k);
 		W_DEV;
+		if (st != 0xaeu && rt_d3d9_is_set_rs(d, st, v)) { c->eax = 0; c->ecx = vt; c->edx = st; continue; }
 		M32(sp - 4) = v; M32(sp - 8) = st; M32(sp - 12) = d;
 		c->eax = M32(vt + 0xe4); c->ecx = vt; c->edx = st;
 		w_call(c, sp - 16, c->eax, &ic[k], ra[k]);
@@ -1836,6 +1837,7 @@ static void XRC_CC xo_00eac720(XCtx *c) {
 		u32 v = k ? M32(sp + 8u + 4u * k) : M32(M32(sp + 8) * 4u + 0x026247c8u);
 		u32 st = k ? 0x38u + k : M32(M32(sp + 4) * 4u + 0x026248dcu);
 		W_DEV;
+		if (st != 0xaeu && rt_d3d9_is_set_rs(d, st, v)) { c->eax = 0; c->ecx = vt; c->edx = k ? v : st; continue; }
 		M32(sp - 4) = v; M32(sp - 8) = st; M32(sp - 12) = d;
 		c->eax = M32(vt + 0xe4); c->ecx = vt; c->edx = k ? v : st;
 		w_call(c, sp - 16, c->eax, &ic[k], ra[k]);
@@ -1993,18 +1995,32 @@ XRC_DEFINE_HOST(F49840, xo_00f49840)
 XRC_DEFINE_HOST(EAC800, xo_00eac800)
 XRC_DEFINE_HOST(C43BF0, xo_00c43bf0)
 XRC_DEFINE_HOST(F14110, xo_00f14110)
-XRC_DEFINE_HOST(EC2890, xo_00ec2890)
-XRC_DEFINE_HOST(EC25F0, xo_00ec25f0)
-XRC_DEFINE_HOST(EC2950, xo_00ec2950)
-XRC_DEFINE_HOST(EC29B0, xo_00ec29b0)
+/* Proxy methods the guest also calls itself: return before any register copying when the device has the value already.
+ * A(0) is the proxy device; the methods are stdcall and return D3D_OK. */
+#define A(n_) M32(c->r[4] + 4u + 4u * (n_))
+#define XRC_DEFINE_PROXY(VA_HEX, XO_FN, NARGS, IS_SET)                     \
+void f_##VA_HEX(CPU *c) {                                                  \
+    if (IS_SET) { c->r[0] = 0; c->r[4] += 4u + 4u * (NARGS); return; }     \
+    XCtx xc;                                                               \
+    xc.cpu = c; xc.orig_fn = NULL;                                         \
+    xrc_sync_from_cpu(&xc);                                                \
+    XO_FN(&xc);                                                            \
+    xrc_sync_to_cpu(&xc);                                                  \
+}
+static inline u32 px_real_of(u32 o) { u32 ecx = 0; return px_real(o, &ecx); }
+XRC_DEFINE_PROXY(EC2890, xo_00ec2890, 4u, rt_d3d9_is_set_vsf(A(0), A(1), A(2), A(3)))
+XRC_DEFINE_PROXY(EC25F0, xo_00ec25f0, 4u, rt_d3d9_is_set_ss(A(0), A(1), A(2), A(3)))
+XRC_DEFINE_PROXY(EC2950, xo_00ec2950, 3u, rt_d3d9_is_set_freq(A(0), A(1), A(2)))
+XRC_DEFINE_PROXY(EC29B0, xo_00ec29b0, 4u, rt_d3d9_is_set_psf(A(0), A(1), A(2), A(3)))
 XRC_DEFINE_HOST(EC2910, xo_00ec2910)
 XRC_DEFINE_HOST(EC2810, xo_00ec2810)
 XRC_DEFINE_HOST(EC2870, xo_00ec2870)
 XRC_DEFINE_HOST(EC2990, xo_00ec2990)
 XRC_DEFINE_HOST(EC2830, xo_00ec2830)
-XRC_DEFINE_HOST(EC24D0, xo_00ec24d0)
-XRC_DEFINE_HOST(EC3370, xo_00ec3370)
-XRC_DEFINE_HOST(EC3230, xo_00ec3230)
+XRC_DEFINE_PROXY(EC24D0, xo_00ec24d0, 3u, A(1) != 0xaeu && rt_d3d9_is_set_rs(A(0), A(1), A(2)))
+XRC_DEFINE_PROXY(EC3370, xo_00ec3370, 5u, rt_d3d9_is_set_stream(A(0), A(1), px_real_of(A(2)), A(3), A(4)))
+XRC_DEFINE_PROXY(EC3230, xo_00ec3230, 3u, rt_d3d9_is_set_tex(A(0), A(1), px_real_of(A(2))))
+#undef A
 XRC_DEFINE_HOST(710F50, xo_00710f50)
 XRC_DEFINE_HOST(CAE180, xo_00cae180)
 XRC_DEFINE_HOST(727690, xo_00727690)

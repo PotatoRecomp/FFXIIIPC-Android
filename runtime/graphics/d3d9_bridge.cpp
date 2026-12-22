@@ -2144,13 +2144,8 @@ void B_IDirect3DDevice9_SetStreamSourceFreq(CPU *c) {
     RET((uint32_t)hr, 3);
 }
 
-void B_IDirect3DDevice9_SetSamplerState(CPU *c) {
-    auto *dev = (IDirect3DDevice9 *)com_host_fast(ARG(0));
-    if (!dev) { RET((uint32_t)D3DERR_INVALIDCALL, 4); }
-    DWORD sampler = (DWORD)ARG(1);
-    D3DSAMPLERSTATETYPE type = (D3DSAMPLERSTATETYPE)ARG(2);
-    DWORD value = (DWORD)ARG(3);
-
+/* The value SetSamplerState really applies: the user's texture filter and LOD bias settings on top of the game's. */
+static inline DWORD d3d9_map_sampler_value(D3DSAMPLERSTATETYPE type, DWORD value) {
     int tf = g_rt_gfx.tex_filter;
     if (tf > 0) {
         if (type == D3DSAMP_MAXANISOTROPY) {
@@ -2178,6 +2173,17 @@ void B_IDirect3DDevice9_SetSamplerState(CPU *c) {
         f += (float)lod;
         memcpy(&value, &f, sizeof(value));
     }
+    return value;
+}
+
+void B_IDirect3DDevice9_SetSamplerState(CPU *c) {
+    auto *dev = (IDirect3DDevice9 *)com_host_fast(ARG(0));
+    if (!dev) { RET((uint32_t)D3DERR_INVALIDCALL, 4); }
+    DWORD sampler = (DWORD)ARG(1);
+    D3DSAMPLERSTATETYPE type = (D3DSAMPLERSTATETYPE)ARG(2);
+    DWORD value = (DWORD)ARG(3);
+
+    value = d3d9_map_sampler_value(type, value);
 
     if (dev != g_d3d_cache.dev) d3d9_cache_reset(dev);
     int s_idx = (sampler < 16u) ? (int)sampler : ((sampler >= 256u && sampler <= 260u) ? (int)(16u + (sampler - 256u)) : -1);
@@ -2455,6 +2461,76 @@ void B_IDirect3DDevice9_SetPixelShaderConstantF(CPU *c) {
     d3d9_note_dev_method(109u, "SetPixelShaderConstantF");
     HRESULT hr = dev->SetPixelShaderConstantF(start_reg, src, count);
     RET((uint32_t)hr, 4);
+}
+
+// ------------------------------------------------------- "already set?" checks for the native state senders
+/* FF13 re-sends nearly all render, sampler and stream state for every draw (about 100 redundant calls per draw). These
+ * use the same comparison as the duplicate filters above, so the senders in xrc_bvh_simd_overrides.c can stop before
+ * the call instead of walking wrapper -> proxy -> bridge to find out. FF13_STATE_SKIP=0 turns them off. */
+extern "C" int g_d3d9_state_skip;
+int g_d3d9_state_skip = [] { const char *e = getenv("FF13_STATE_SKIP"); return (e && e[0] == '0') ? 0 : 1; }();
+
+static inline bool state_dev(uint32_t dev_g) {
+    return g_d3d9_state_skip && g_d3d_cache.dev && com_host_fast(dev_g) == (void *)g_d3d_cache.dev;
+}
+
+static inline bool vec4_range_set(const uint8_t *valid, const float (*cur)[4], uint32_t limit,
+                                  uint32_t reg, uint32_t src_g, uint32_t n) {
+    if (!src_g || n == 0u || reg >= limit || n > limit - reg) return false;
+    const float *src = (const float *)(MEM + src_g);
+    for (uint32_t i = 0; i < n; ++i) {
+        if (!valid[reg + i] || !d3d9_vec4_eq(cur[reg + i], src + i * 4u)) return false;
+    }
+    return true;
+}
+
+extern "C" int rt_d3d9_is_set_rs(uint32_t dev_g, uint32_t state, uint32_t value) {
+    if (state >= 256u || !state_dev(dev_g) || !g_d3d_cache.rs_valid[state] || g_d3d_cache.rs_val[state] != value) return 0;
+    g_frame_dedup++;
+    return 1;
+}
+
+extern "C" int rt_d3d9_is_set_ss(uint32_t dev_g, uint32_t sampler, uint32_t type, uint32_t value) {
+    const int s = (sampler < 16u) ? (int)sampler : ((sampler >= 256u && sampler <= 260u) ? (int)(16u + (sampler - 256u)) : -1);
+    if (s < 0 || type < 1u || type >= 16u || !state_dev(dev_g) || !g_d3d_cache.ss_valid[s][type] ||
+        g_d3d_cache.ss_val[s][type] != d3d9_map_sampler_value((D3DSAMPLERSTATETYPE)type, value)) return 0;
+    g_frame_dedup++;
+    return 1;
+}
+
+extern "C" int rt_d3d9_is_set_tex(uint32_t dev_g, uint32_t stage, uint32_t tex_g) {
+    const int s = (stage < 16u) ? (int)stage : ((stage >= 256u && stage <= 260u) ? (int)(16u + (stage - 256u)) : -1);
+    if (s < 0 || !state_dev(dev_g) || !g_d3d_cache.tex_valid[s] ||
+        (void *)g_d3d_cache.tex_ptr[s] != (tex_g ? com_host_fast(tex_g) : nullptr)) return 0;
+    g_frame_dedup++;
+    return 1;
+}
+
+extern "C" int rt_d3d9_is_set_stream(uint32_t dev_g, uint32_t stream, uint32_t vb_g, uint32_t offset, uint32_t stride) {
+    if (stream >= 16u || !state_dev(dev_g) || !g_d3d_cache.stream_valid[stream] ||
+        g_d3d_cache.stream_off[stream] != offset || g_d3d_cache.stream_stride[stream] != stride ||
+        (void *)g_d3d_cache.stream_vb[stream] != (vb_g ? com_host_fast(vb_g) : nullptr)) return 0;
+    g_frame_dedup++;
+    return 1;
+}
+
+extern "C" int rt_d3d9_is_set_freq(uint32_t dev_g, uint32_t stream, uint32_t divider) {
+    if (stream >= 16u || !state_dev(dev_g) || !g_d3d_cache.freq_valid[stream] ||
+        g_d3d_cache.freq_val[stream] != divider) return 0;
+    g_frame_dedup++;
+    return 1;
+}
+
+extern "C" int rt_d3d9_is_set_vsf(uint32_t dev_g, uint32_t reg, uint32_t src_g, uint32_t n) {
+    if (!state_dev(dev_g) || !vec4_range_set(g_d3d_cache.vs_cf_valid, g_d3d_cache.vs_cf, 256u, reg, src_g, n)) return 0;
+    g_frame_dedup++;
+    return 1;
+}
+
+extern "C" int rt_d3d9_is_set_psf(uint32_t dev_g, uint32_t reg, uint32_t src_g, uint32_t n) {
+    if (!state_dev(dev_g) || !vec4_range_set(g_d3d_cache.ps_cf_valid, g_d3d_cache.ps_cf, 224u, reg, src_g, n)) return 0;
+    g_frame_dedup++;
+    return 1;
 }
 
 // ----------------------------------------------------------------- IDirect3DSwapChain9 hand-written

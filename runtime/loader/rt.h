@@ -334,6 +334,14 @@ void     rt_pgo_flush(void);
 
 /* ---- D3D9 frame telemetry & pacing ---- */
 uint64_t rt_d3d9_get_present_count(void);
+/* 1 when the D3D9 device already has exactly this state, so sending it again would change nothing. */
+int      rt_d3d9_is_set_rs(uint32_t dev_g, uint32_t state, uint32_t value);
+int      rt_d3d9_is_set_ss(uint32_t dev_g, uint32_t sampler, uint32_t type, uint32_t value);
+int      rt_d3d9_is_set_tex(uint32_t dev_g, uint32_t stage, uint32_t tex_g);
+int      rt_d3d9_is_set_stream(uint32_t dev_g, uint32_t stream, uint32_t vb_g, uint32_t offset, uint32_t stride);
+int      rt_d3d9_is_set_freq(uint32_t dev_g, uint32_t stream, uint32_t divider);
+int      rt_d3d9_is_set_vsf(uint32_t dev_g, uint32_t reg, uint32_t src_g, uint32_t n);
+int      rt_d3d9_is_set_psf(uint32_t dev_g, uint32_t reg, uint32_t src_g, uint32_t n);
 float    rt_d3d9_get_fps(void);
 float    rt_d3d9_get_frametime_ms(void);
 int      rt_d3d9_get_telemetry(float *out_stats, int max_stats, float *out_ft_hist, int max_ft_hist);
