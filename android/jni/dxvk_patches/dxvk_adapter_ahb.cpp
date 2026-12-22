@@ -74,6 +74,19 @@ namespace dxvk {
 #endif
   }
 
+  /* Whether d3d9_bridge uploads only the appended part of FF13's 2D vertex buffer (GpuProfileConfig::
+   * uiRangeUpload). FF13_UI_RANGE=0/1 overrides the per-path default for field A/B tests. */
+  extern "C" __attribute__((visibility("default"))) int ff13_dxvk_get_ui_range_upload(void) {
+    const char* env = std::getenv("FF13_UI_RANGE");
+    if (env && (env[0] == '0' || env[0] == '1') && env[1] == '\0')
+      return env[0] - '0';
+#ifdef __ANDROID__
+    return g_dxvkGpuProfile.uiRangeUpload ? 1 : 0;
+#else
+    return 0;
+#endif
+  }
+
   /* Whether d3d9_bridge keeps DxvkCsThread on big cores (applied only on SoCs with >= 3 big cores).
    * FF13_CS_BIG_PIN=0/1 overrides the per-path default. */
   extern "C" __attribute__((visibility("default"))) int ff13_dxvk_get_cs_big_core_pin(void) {
@@ -451,7 +464,8 @@ namespace dxvk {
       " preMaxWorkers=", gpuProf.precompileMaxWorkers,
       " skipPre=", gpuProf.skipMandatoryPrecompile ? 1 : 0,
       " volatileCache=", gpuProf.volatilePipelineCache ? 1 : 0,
-      " compactMem=", gpuProf.compactMemory ? 1 : 0, "]"));
+      " compactMem=", gpuProf.compactMemory ? 1 : 0,
+      " uiRange=", gpuProf.uiRangeUpload ? 1 : 0, "]"));
     __android_log_print(ANDROID_LOG_INFO, "FF13Vk",
       "GPU Profile: %s (origin=%s kind=%d dev='%s' drv='%s' info='%s' drvId=%u clipDist=%d preferEtc2=%d maliStrict=%d maliModernFast=%d zeroStutterAsync=%d)",
       gpuProf.name,

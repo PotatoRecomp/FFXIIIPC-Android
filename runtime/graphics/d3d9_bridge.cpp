@@ -98,6 +98,7 @@ extern "C" const char* ff13_dxvk_driver_origin_name(void);
 extern "C" int      ff13_dxvk_get_async_mode(void);
 extern "C" int32_t  ff13_dxvk_get_state_cache_workers(void);
 extern "C" int      ff13_dxvk_get_buffer_lock_policy(void);
+extern "C" int      ff13_dxvk_get_ui_range_upload(void);
 extern "C" int      ff13_dxvk_get_cs_big_core_pin(void);
 extern "C" int      ff13_dxvk_state_cache_loading_only(void);
 extern "C" void     ff13_dxvk_take_sync_pipeline_stats(uint32_t *count, uint64_t *total_us, uint32_t *max_us);
@@ -124,6 +125,9 @@ static uint64_t g_perf_lock_upg       = 0; /* partial flags==0 locks upgraded to
 static uint64_t g_perf_lock_upg_extra = 0; /* bytes re-uploaded beyond the guest range by those upgrades */
 static uint64_t g_perf_copy_us        = 0; /* guest mirror -> GPU memory copy time in IDirect3D*Buffer9::Unlock */
 static uint64_t g_perf_copy_bytes     = 0;
+static uint64_t g_perf_ui_locks       = 0; /* 2D batcher locks served by the range upload */
+static uint64_t g_perf_ui_discards    = 0; /* ... that started a fresh buffer slice */
+static uint64_t g_perf_ui_fallbacks   = 0; /* ... that had to upload the whole buffer after all */
 static std::atomic<uint32_t> g_shaders_created_burst{0};
 
 extern "C" uint32_t rt_d3d9_get_shader_compile_pending(void) {
@@ -678,12 +682,13 @@ void B_IDirect3D9_CreateDevice(CPU *c) {
         const char *low = getenv("FF13_PRECOMPILE_LOW_RAM");
         const int buf_policy = ff13_dxvk_get_buffer_lock_policy();
         LOG("[dxvk] profile=%s origin=%s gpl=%d async_mode=%d state_cache_workers=%d hybrid_prewarmed=%d low_ram=%d"
-            " buf_policy=%s cs_big_pin=%d sc_loading_only=%d",
+            " buf_policy=%s cs_big_pin=%d sc_loading_only=%d ui_range=%d",
             ff13_dxvk_gpu_profile_name(), ff13_dxvk_driver_origin_name(), ff13_dxvk_has_gpl(),
             ff13_dxvk_get_async_mode(), (int)ff13_dxvk_get_state_cache_workers(),
             (hyb && hyb[0] == '1') ? 1 : 0, (low && low[0] == '1') ? 1 : 0,
             buf_policy == 1 ? "split" : (buf_policy == 2 ? "hybrid" : "direct"),
-            (nbig >= 3 && cs_big_pin) ? 1 : 0, ff13_dxvk_state_cache_loading_only());
+            (nbig >= 3 && cs_big_pin) ? 1 : 0, ff13_dxvk_state_cache_loading_only(),
+            (buf_policy != 1 && ff13_dxvk_get_ui_range_upload()) ? 1 : 0);
     }
 #endif
     rt_diag_flush();
@@ -1432,12 +1437,14 @@ static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uin
                 s_slow_34, s_slow_51, s_slow_100,
                 (double)s_perf_draws / nf, (double)s_perf_consts / nf,
                 (double)s_perf_states / nf, (double)s_perf_dedup / nf);
-            LOG("[perf-lock] f=%llu..%llu locks/f=%.1f lock_ms/f=%.3f sync/f=%.2f discard_upg/f=%.2f upg_extra_kb/f=%.1f copy_ms/f=%.3f copy_kb/f=%.0f",
+            LOG("[perf-lock] f=%llu..%llu locks/f=%.1f lock_ms/f=%.3f sync/f=%.2f discard_upg/f=%.2f upg_extra_kb/f=%.1f copy_ms/f=%.3f copy_kb/f=%.0f ui/f=%.1f ui_disc/f=%.2f ui_full=%llu",
                 (unsigned long long)(n - s_perf_frames + 1u), (unsigned long long)n,
                 (double)g_perf_locks / nf, (double)g_perf_lock_us / (1000.0 * nf),
                 (double)g_perf_lock_sync / nf, (double)g_perf_lock_upg / nf,
                 (double)g_perf_lock_upg_extra / (1024.0 * nf),
-                (double)g_perf_copy_us / (1000.0 * nf), (double)g_perf_copy_bytes / (1024.0 * nf));
+                (double)g_perf_copy_us / (1000.0 * nf), (double)g_perf_copy_bytes / (1024.0 * nf),
+                (double)g_perf_ui_locks / nf, (double)g_perf_ui_discards / nf,
+                (unsigned long long)g_perf_ui_fallbacks);
             {
                 char wbuf[192];
                 rt_perf_format_t1_wait(wbuf, sizeof(wbuf), s_perf_frames);
@@ -1507,6 +1514,7 @@ static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uin
             }
             g_perf_locks = g_perf_lock_us = g_perf_lock_sync = g_perf_lock_upg = g_perf_lock_upg_extra = 0;
             g_perf_copy_us = g_perf_copy_bytes = 0;
+            g_perf_ui_locks = g_perf_ui_discards = g_perf_ui_fallbacks = 0;
             s_perf_wall_us = s_perf_wait_us = s_perf_pres_us = 0;
             s_perf_draws = s_perf_consts = s_perf_states = s_perf_dedup = 0;
             s_perf_frames = 0;
@@ -2509,6 +2517,7 @@ struct Shadow {
     uint32_t  bc_w;
     uint32_t  bc_h;
     INT       bc_dst_pitch;
+    uint32_t  ui_from = UINT32_MAX; /* 2D batcher lock: first byte not uploaded yet (UINT32_MAX = normal lock) */
 };
 
 struct Persist {
@@ -2521,6 +2530,7 @@ struct BufMirror {
     uint32_t guest;
     uint32_t total;
     bool     is_dynamic;
+    bool     ui_live = false; /* current GPU slice holds every 2D batch appended since the last DISCARD */
 };
 
 std::mutex g_shadow_lock;
@@ -3234,6 +3244,14 @@ static void bc_transcode_to_etc2(D3DFORMAT src_fmt, D3DFORMAT dst_fmt,
 
 /* Removed from the history: shadow_begin(). Taken over from another project, rewritten later. */
 
+/* Pending 2D batch [start, end) at Unlock; the default means unknown. */
+struct UiBatch {
+    uint32_t start = UINT32_MAX;
+    uint32_t end   = UINT32_MAX;
+};
+
+/* Sets *ui_full (guest mirror) instead of copying when a 2D batcher lock cannot be uploaded as a range;
+ * the caller then uploads the whole buffer. */
 /* Removed from the history: shadow_end(). Taken over from another project, rewritten later. */
 
 /* Removed from the history: buffer_shadow(). Taken over from another project, rewritten later. */
@@ -3406,8 +3424,91 @@ void B_IDirect3DDevice9_CreateIndexBuffer(CPU *c) {
     RET((uint32_t)hr, 7);
 }
 
+/* FF13 draws every 2D element (HUD, text, menus) through one batcher that appends 32-byte vertices to a
+ * single 358,400-byte vertex buffer. Each element locks the WHOLE buffer with flags 0, writes a few
+ * hundred bytes and unlocks, so mirroring the lock costs a 350 KB copy per element (12-50 per frame).
+ * Batcher fields, from the lifted code: +0x08 engine vertex buffer (its +0x10 is a proxy of the D3D9 buffer),
+ * +0x10 start of the pending batch, +0x14 write end.
+ *   Lock:   f_93D150 -> f_75EB70 (returns to 0x93D222 / 0x75EBED), appends at +0x14.
+ *   Unlock: f_8E3C30 (returns to 0x8E3C60), then draws exactly [+0x10, +0x14);
+ *           f_8FA690 (returns to 0x8FA6BF), closes the batch without drawing.
+ *   Rewind: f_8F91E0 sets both offsets to 0; nothing else moves the write end back.
+ * So only the bytes appended since Lock are new, and earlier ones are never rewritten before a rewind. */
+static bool ui_range_upload_enabled(void) {
+    static int s_on = -1;
+    if (s_on < 0) {
+#ifdef __ANDROID__
+        s_on = (buffer_lock_policy() != 1 && ff13_dxvk_get_ui_range_upload()) ? 1 : 0;
+#else
+        const char *env = getenv("FF13_UI_RANGE");
+        s_on = (env && env[0] == '1') ? 1 : 0;
+#endif
+    }
+    return s_on != 0;
+}
+
+/* Reads the pending batch of the batcher at guest address self, if it really owns this D3D9 buffer. */
+static bool ui_batch_read(uint32_t self, uint32_t vb_g, UiBatch *out) {
+    if (!rt_mem_is_valid_ptr(self, 0x20u)) return false;
+    const uint32_t evb = M32(self + 0x08u);
+    if (!rt_mem_is_valid_ptr(evb, 0x14u)) return false;
+    /* Crystal Tools proxy: the D3D9 buffer is at +8 (same layout as com_host() unwraps). */
+    const uint32_t proxy = M32(evb + 0x10u);
+    if (proxy != vb_g && (!rt_mem_is_valid_ptr(proxy, 0x0Cu) || M32(proxy + 0x08u) != vb_g)) return false;
+    out->start = M32(self + 0x10u);
+    out->end   = M32(self + 0x14u);
+    return true;
+}
+
+static bool ui_batch_at_lock(CPU *c, uint32_t total, uint32_t *append_at) {
+    const uint32_t ebp = c->r[5];
+    if (M32(c->r[4]) != 0x0075EBEDu || !rt_mem_is_valid_ptr(ebp, 8u) || M32(ebp + 4u) != 0x0093D222u)
+        return false;
+    const uint32_t outer = M32(ebp);
+    UiBatch ui;
+    if (!rt_mem_is_valid_ptr(outer - 0x30u, 0x34u) || !ui_batch_read(M32(outer - 0x30u), ARG(0), &ui) ||
+        ui.start > ui.end || ui.end > total) return false;
+    *append_at = (ui.end + 31u) & ~31u; /* same rounding as f_93D150 */
+    return true;
+}
+
+static bool ui_batch_at_unlock(CPU *c, UiBatch *out) {
+    const uint32_t ret = M32(c->r[4]);
+    const uint32_t slot = (ret == 0x008E3C60u) ? c->r[5] - 0x0Cu : (ret == 0x008FA6BFu) ? c->r[5] - 0x08u : 0u;
+    return slot != 0u && rt_mem_is_valid_ptr(slot, 4u) && ui_batch_read(M32(slot), ARG(0), out);
+}
+
 template <class B, class D>
 /* Removed from the history: buffer_lock_impl(). Taken over from another project, rewritten later. */
+
+/* The batch written since Lock is unknown (rewound while locked, or unlocked from somewhere else):
+ * move the buffer to a fresh slice and upload the complete mirror, as a normal lock does. Leaves the
+ * buffer locked once, like shadow_end(). */
+template <class B>
+static void ui_batch_upload_all(B *b, uint32_t mirror_g, uint32_t caller, size_t *copied) {
+    uint32_t total = 0u;
+    bool is_dynamic = false;
+    {
+        std::lock_guard<std::mutex> lock(g_shadow_lock);
+        auto it = g_bufmirror.find(b);
+        if (it == g_bufmirror.end()) return;
+        total = it->second.total;
+        is_dynamic = it->second.is_dynamic;
+        it->second.ui_live = false;
+    }
+    b->Unlock();
+    void *p = nullptr;
+    const HRESULT hr = b->Lock(0u, 0u, &p, is_dynamic ? D3DLOCK_DISCARD : 0u);
+    if (SUCCEEDED(hr) && p) {
+        memcpy(p, MEM + mirror_g, total);
+        *copied = total;
+    }
+    g_perf_ui_fallbacks++;
+    static std::atomic<uint32_t> s_logged{0};
+    if (s_logged.fetch_add(1u, std::memory_order_relaxed) < 8u)
+        rt_log("[d3d9] 2D batch range unknown at Unlock (caller 0x%08X): uploaded the whole %u-byte buffer hr=0x%08X",
+               caller, total, (uint32_t)hr);
+}
 
 template <class B>
 /* Removed from the history: buffer_unlock_impl(). Taken over from another project, rewritten later. */

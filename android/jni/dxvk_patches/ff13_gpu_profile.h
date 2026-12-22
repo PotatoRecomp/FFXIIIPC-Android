@@ -124,6 +124,8 @@ struct GpuProfileConfig {
   bool             volatilePipelineCache; /* Gameplay VkPipelineCache stays in memory: never loaded from or saved to disk */
   bool             compactMemory;         /* Beta 24 memory policy: evictManagedOnUnlock, 32 MiB chunks + empty-chunk
                                            * reclaim, speculative pipelines destroyed after warming the cache */
+  bool             uiRangeUpload;         /* 2D batcher locks upload only the appended vertices, not all 358,400 bytes
+                                           * (runtime/graphics/d3d9_bridge.cpp); ignored by the split buffer policy */
 };
 
 /* Vertex/index buffer policy applied by runtime/graphics/d3d9_bridge.cpp. */
@@ -535,6 +537,7 @@ inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
      * T1 waited 400 ms for it 4 times. Run it only right after the game creates shaders (zone loads,
      * new battle effects) and never block T1 for it. */
     out.warmWorkersLoadingOnly = true;
+    out.uiRangeUpload          = !is7xx; /* A/B on Redmi 2209116AG (Adreno 618); 7xx has no device test yet */
     return out;
   }
 
@@ -569,6 +572,9 @@ inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
       /* Measured on this path only (Helio G99, Beta 23 -> 24: RSS+swap 2,072 -> 1,285 MB at minute 3,
        * 40.1 -> 38.6 FPS 3D avg). Other paths keep Beta 23 behaviour until they have field logs. */
       out.compactMemory          = true;
+      /* Beta 26 field logs: buffer copies + locks took 11.5% of the frame on Helio G96 and 14.9% on
+       * Mali-G52 (Redmi 14C), against 3.6% on Dimensity 9400. */
+      out.uiRangeUpload          = true;
     } else {
       out.id                     = GPU_PROFILE_STOCK_MALI_MODERN;
       out.name                   = "Stock-Mali-Modern";
