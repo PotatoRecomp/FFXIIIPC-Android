@@ -1437,12 +1437,15 @@ public final class AppSettings {
 
     /** GPL pre-compile marker generation (compiles 100% of White_Data directly; independent of Hybrid seed bumps). */
     static final String GPL_MARKER_BASE = "Full-v6";
-    /** Hybrid pre-compile marker generation (Full-v7: 16,328-pipeline Ch.1-12 seed & Mali-Modern fix). */
-    static final String HYBRID_MARKER_BASE = "Full-v7";
+    /** Hybrid pre-compile marker generation (Full-v9: 18,045-pipeline seed). Bump it with every seed growth. */
+    static final String HYBRID_MARKER_BASE = "Full-v9";
     /** Marker text of profiles that skip the upfront compile (rc=5) and keep no VkPipelineCache on disk. */
     static final String ON_DEMAND_MARKER_TAG = "On-Demand Async (PowerVR)";
-    /** Full-v8: Stock Mali-G310/G510/G710/G720 only, whose native D3D9 preset changed in Beta 17. */
-    static final String HYBRID_MARKER_BASE_MALI_RECLASSIFIED = "Full-v8";
+    /** Stock Mali-G310/G510/G710/G720 only, whose native D3D9 preset changed in Beta 17 (Full-v8). */
+    static final String HYBRID_MARKER_BASE_MALI_RECLASSIFIED = "Full-v10";
+    /** Hybrid generations of Beta 16-25 (16,328-pipeline seed): still valid where the seed size does not matter. */
+    static final String LEGACY_HYBRID_MARKER_BASE = "Full-v7";
+    static final String LEGACY_HYBRID_MARKER_BASE_MALI_RECLASSIFIED = "Full-v8";
 
     /**
      * True on Stock Mali GPUs (Vulkan 1.3+) that Beta 15/16 native code classified as Mali-Legacy
@@ -1462,6 +1465,10 @@ public final class AppSettings {
         return isMaliReclassifiedInBeta17(ctx) ? HYBRID_MARKER_BASE_MALI_RECLASSIFIED : HYBRID_MARKER_BASE;
     }
 
+    private String legacyHybridMarkerBase(Context ctx) {
+        return isMaliReclassifiedInBeta17(ctx) ? LEGACY_HYBRID_MARKER_BASE_MALI_RECLASSIFIED : LEGACY_HYBRID_MARKER_BASE;
+    }
+
     public String precompileMarkerPrefix() {
         return GPL_MARKER_BASE + "[" + shaderConfigSignature() + "]";
     }
@@ -1471,7 +1478,8 @@ public final class AppSettings {
     }
 
     private boolean matchesGplMarker(Context ctx, String line) {
-        return markerMatches(ctx, line, GPL_MARKER_BASE) || markerMatches(ctx, line, hybridMarkerBase(ctx));
+        return markerMatches(ctx, line, GPL_MARKER_BASE) || markerMatches(ctx, line, hybridMarkerBase(ctx))
+            || markerMatches(ctx, line, legacyHybridMarkerBase(ctx));
     }
 
     private boolean matchesHybridMarker(Context ctx, String line) {
@@ -1483,7 +1491,8 @@ public final class AppSettings {
         File hyb = gplHybridMarkerFile(ctx);
         if (!hyb.isFile()) return false;
         String line = readFirstLine(hyb);
-        return line.contains(ON_DEMAND_MARKER_TAG) && matchesHybridMarker(ctx, line);
+        return line.contains(ON_DEMAND_MARKER_TAG)
+            && (matchesHybridMarker(ctx, line) || markerMatches(ctx, line, legacyHybridMarkerBase(ctx)));
     }
 
     /** True when Hybrid (non-GPL) 1x pre-compile has already warmed vk_pipeline_cache_<driver>.bin. */
@@ -1520,7 +1529,8 @@ public final class AppSettings {
         String base = markerBase(line);
         if (base == null) return false;
         // A reclassified Mali GPU compiled different shaders before; start clean instead.
-        if (isMaliReclassifiedInBeta17(ctx) && !base.equals(HYBRID_MARKER_BASE_MALI_RECLASSIFIED)) return false;
+        if (isMaliReclassifiedInBeta17(ctx) && !base.equals(HYBRID_MARKER_BASE_MALI_RECLASSIFIED)
+            && !base.equals(LEGACY_HYBRID_MARKER_BASE_MALI_RECLASSIFIED)) return false;
         return markerMatches(ctx, line, base);
     }
 
