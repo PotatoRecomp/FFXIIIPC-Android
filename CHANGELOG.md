@@ -6,6 +6,34 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 
 ---
 
+## [Beta 25] — 2026-12-22 (Movie Dialogue Fix, Texture Lifetime Leak Fix, Stock-PowerVR Relaunch Crash)
+
+> **Evidence:** `#tester-report` Beta 22 logs (`dimensity8500` POCO X8 Pro / Mali-G720, `mibane404` PowerVR BXM-8-256) and `#internal-access` Beta 24 logs (`Rara` Helio G99, `GUPRON` itel A666LN), reproduced on the Windows x64 host with the real game where noted.
+
+### Fixed
+- **Missing Dialogue in FMV Cutscenes ([xaudio2.c](runtime/com/xaudio2.c)):**
+  - Root cause: FF13 routes the movies' 5.1 center track to speaker 2, and `bink2w32` (`0x04018B80`) truncates the routing to the channel count returned by `IXAudio2::GetDeviceDetails()`. The runtime reported `2` channels although the game's mastering voice is 5.1, so the center (dialogue), LFE and surround tracks got an all-zero matrix. `GetDeviceDetails()` now reports the mastering voice layout once it exists; `engine_pass()` keeps downmixing to stereo.
+  - `SetOutputMatrix()` / `GetOutputMatrix()` accept a NULL destination for single-send voices. `bink2w32` always passes NULL, so every volume update after the first one was dropped.
+  - Added capped `[xaudio2] GetDeviceDetails` and `movie voice ... matrix` log lines.
+- **Textures Never Freed (all GPUs, since M3) ([d3d9_bridge.h](runtime/graphics/d3d9_bridge.h)):**
+  - Root cause: `bridge_call()` cast the host pointer itself to `const GUID&`, so `Set/Get/FreePrivateData` received 16 bytes of stack instead of the key. Crystal Tools' lookup of its texture proxy (`0x00EC2DC0`) always failed with `D3DERR_NOTFOUND`, and the reference taken by `GetContainer()` (`0x00EC3B90`) leaked once per mip surface. Reference parameters are now dereferenced.
+  - Freed textures exposed a latent race in `com_Release()`: the wrapper was forgotten after the host object died, so a loader thread that got the same address for a new texture could lose its wrapper and BC format. The bookkeeping is now dropped first, under one lock.
+- **Stock-PowerVR `SIGSEGV` on Every Relaunch ([ff13_gpu_profile.h](android/jni/dxvk_patches/ff13_gpu_profile.h), [dxvk_pipecache_custom.cpp](android/jni/dxvk_patches/dxvk_pipecache_custom.cpp), [dxvk_state_cache_custom.cpp](android/jni/dxvk_patches/dxvk_state_cache_custom.cpp), [AppSettings.java](android/app/src/main/java/com/shiinobu/ff13/AppSettings.java)):**
+  - Measured: 5/5 launches that loaded a saved gameplay `VkPipelineCache` crashed in `vulkan.mtk.so` under `DxvkContext::draw`; 2/2 launches after clearing it ran. The new `volatilePipelineCache` policy keeps the cache in memory only. The saved blob as root cause is an inference until a tester confirms it.
+  - Seed state-cache workers stay off on this profile: they queued ~8,000 undrawn pipelines (~3.4/s) ahead of the visible ones.
+  - The launcher no longer treats the skipped pre-compile as a warm cache, and does not repeat the setup screen when no cache file exists.
+
+### Changed
+- **Beta 24 memory policy is now per driver path ([ff13_gpu_profile.h](android/jni/dxvk_patches/ff13_gpu_profile.h)):** new `compactMemory` flag, on for `Stock-Mali-Legacy` only (the one path with before/after field logs). It gates `evictManagedOnUnlock`, 32 MiB chunks, empty-chunk reclaim, destroying speculative pipelines and the 5 ms cold-compile threshold. Adreno, Mali-Modern, PowerVR, PanVK, Xclipse and generic paths return to Beta 23 behaviour. The `GPU Profile:` log line prints `volatileCache=` and `compactMem=`.
+
+### Added
+- `[perf-mem]` reports `relock_ms=<total>(max=<ms>)`, the `LockRect` time of repeated managed-texture uploads, to decide whether `evictManagedOnUnlock` should stay on.
+
+### Verified
+- **Real game on the Windows x64 host:** before the fix the movies' center voice had `FL=0.00 FR=0.00 C=0.00`; after it `C=1.00` with PCM peaks up to `1.0` in `OPN`. Before the GUID fix `0/281` textures were ever freed (level-10 textures kept 11 references); after it they keep `1` and `65/412` were freed. More than 5 minutes in `z016u` 3D at 60 FPS without a crash. The final host build (with the `com_Release()` fix) reached 3D in two parallel runs without a fault, and live COM objects dropped `8,374 -> 7,791` on a scene change. Zone changes and repeated battles were not covered.
+- **Isolated tests:** MSVC `/std:c++20 /W4 /WX` policy and GUID-forwarding test (`32/32 PASSED`): only Stock-PowerVR gets the volatile cache and, among the profiles tested, only Stock-Mali-Legacy gets `compactMemory`. Four-thread stress test of the bridge registry code (600,000 textures): 1,097 lost their wrapper or format with the old `com_Release()`, 0 with the new one.
+- **Build:** Windows x64 host (`exit code 0`); Android ARM64 Beta 25 `-O2 + PGO + ThinLTO` (`-Beta -BetaNumber 25`, `exit code 0`, `ff13-beta25-android-arm64.apk`, `139.37 MB`, `versionCode 25`, v3-signed).
+- **Not verified on an Android device yet:** no device attached.
 ## [Beta 24] — 2026-12-22 (Wave 2 DXVK Memory-Bloat & LMK Fix: `evictManagedOnUnlock`, `32 MiB` Chunk Reclaim, Warm-Cache-Only Speculative Workers & Cold-Only `dirty` Tracking)
 
 > **Evidence from Beta 23 `[perf-mem]` field log (`Rara` `Infinix X6837`, Helio G99 / Mali-G57, 4 min in `white_z027u`):** Wave 1 confirmed `misc=3/14336KB` and `ctab=0` (`0` byte leak, `43.3 FPS` avg), while isolating the remaining **`1,922 MB` (`2,072 MB` peak) `RSS+Swap`** to three DXVK causes: (1) `D3DPOOL_MANAGED` textures uploaded via `D3DXLoadSurfaceFromMemory` retained permanent host-visible `m_buffers[0..8]` staging copies (`evictManagedOnUnlock=false`), doubling texture RAM (`vk_used=496 MB`); (2) upstream `DxvkMemoryAllocator` allocated `128 MiB` slabs on UMA heaps and never freed empty chunks (`vk_alloc=896 MB` = **`400 MB` dead slab slack** in `RssFile=1,091 MB`); (3) speculative `DxvkStateCache` loading-only workers materialized `6,791` live `VkPipeline` handles from the `18,045` seed (`+390 MB` `RssAnon`, `1,488` pipes added in one window where only `21` drew) and marked all `6,783` warm cache hits as `dirty`, triggering a `+158 MB` transient `vkGetPipelineCacheData()` heap spike.
