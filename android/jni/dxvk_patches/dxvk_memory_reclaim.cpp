@@ -14,11 +14,14 @@
  */
 #include "dxvk_device.h"
 #include "dxvk_memory.h"
+#include "ff13_gpu_profile.h"
 
 #include <atomic>
 #include <unordered_map>
 
 namespace dxvk {
+
+extern ff13::GpuProfileConfig g_dxvkGpuProfile;
 
 namespace {
   struct ChunkTrack {
@@ -478,7 +481,7 @@ extern "C" __attribute__((visibility("default"))) void ff13_dxvk_get_reclaimed_m
           }
           /* Keep 1 hot spare empty chunk per (type, flags, priority) so steady gameplay/staging
            * allocations never thrash vkAllocateMemory/vkFreeMemory; reclaim all extra empty chunks. */
-          if (emptySameBucket > 1u) {
+          if (emptySameBucket > 1u && g_dxvkGpuProfile.compactMemory) {
             shouldReclaim = true;
             reclaimedSize = it->second.totalBytes;
             g_chunkTrack.erase(it);
@@ -518,9 +521,9 @@ extern "C" __attribute__((visibility("default"))) void ff13_dxvk_get_reclaimed_m
     VkMemoryHeap heap = m_memProps.memoryHeaps[type.heapIndex];
 
 #ifdef __ANDROID__
-    // Cap chunks to 32 MiB on mobile UMA (vs 128 MiB desktop default) to eliminate
+    // Compact profiles cap chunks to 32 MiB (vs the 128 MiB default) to eliminate
     // 100-400 MiB of dead slab slack mapped into RssFile on 4-8 GB phones.
-    VkDeviceSize chunkSize = 32 << 20;
+    VkDeviceSize chunkSize = g_dxvkGpuProfile.compactMemory ? (32 << 20) : (128 << 20);
 #else
     VkDeviceSize chunkSize = 128 << 20;
 

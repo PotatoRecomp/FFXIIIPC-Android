@@ -450,7 +450,8 @@ namespace dxvk {
       gpuProf.warmWorkersLoadingOnly ? "(loading-only)" : "",
       " preMaxWorkers=", gpuProf.precompileMaxWorkers,
       " skipPre=", gpuProf.skipMandatoryPrecompile ? 1 : 0,
-      " volatileCache=", gpuProf.volatilePipelineCache ? 1 : 0, "]"));
+      " volatileCache=", gpuProf.volatilePipelineCache ? 1 : 0,
+      " compactMem=", gpuProf.compactMemory ? 1 : 0, "]"));
     __android_log_print(ANDROID_LOG_INFO, "FF13Vk",
       "GPU Profile: %s (origin=%s kind=%d dev='%s' drv='%s' info='%s' drvId=%u clipDist=%d preferEtc2=%d maliStrict=%d maliModernFast=%d zeroStutterAsync=%d)",
       gpuProf.name,

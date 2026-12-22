@@ -64,10 +64,9 @@ namespace dxvk {
     this->presentInterval               = config.getOption<int32_t>     ("d3d9.presentInterval",               -1);
     this->shaderModel                   = config.getOption<int32_t>     ("d3d9.shaderModel",                   3);
 #ifdef __ANDROID__
-    /* Default evictManagedOnUnlock=true on Android UMA: FF13 uploads D3DPOOL_MANAGED textures
-     * once via D3DXLoadSurfaceFromMemory and never re-locks them, so retaining host-visible
-     * staging buffers doubles texture RAM (~220-400 MB wasted). Still overridable in dxvk.conf. */
-    this->evictManagedOnUnlock          = config.getOption<bool>        ("d3d9.evictManagedOnUnlock",          true);
+    /* Per-profile: dropping the staging copy halves texture RAM, but a later re-lock then waits for a
+     * GPU readback ([perf-mem] relock_ms). Still overridable in dxvk.conf. */
+    this->evictManagedOnUnlock          = config.getOption<bool>        ("d3d9.evictManagedOnUnlock",          g_dxvkGpuProfile.compactMemory);
 #else
     this->evictManagedOnUnlock          = config.getOption<bool>        ("d3d9.evictManagedOnUnlock",          false);
 #endif

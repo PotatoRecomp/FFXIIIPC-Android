@@ -44,6 +44,12 @@ extern ff13::GpuProfileConfig g_dxvkGpuProfile;
 
 namespace {
   thread_local bool t_ff13SpeculativeStateCache = false;
+
+  /* Compact profiles count a compile as cold (worth persisting) only from 5 ms; the others keep the
+   * Beta 23 behaviour of marking the cache dirty after every compile. */
+  bool ff13IsColdCompile(int64_t us) {
+    return !g_dxvkGpuProfile.compactMemory || us >= 5000ll;
+  }
 }
 
 /* Scoped marker set by DxvkStateCache::compilePipelines() during gameplay so speculative
@@ -399,7 +405,7 @@ extern "C" __attribute__((visibility("default"))) int ff13_dxvk_get_async_mode(v
       this->writePipelineStateToCache(state, renderPass->format());
       // Only mark VkPipelineCache dirty when compilation actually took >= 5 ms (genuine cold
       // shader compile, not a ~0.5-3 ms warm cache hit), avoiding spurious 150+ MB async saves.
-      if (syncUs >= 5000ll) {
+      if (ff13IsColdCompile(syncUs)) {
         ff13_dxvk_notify_pipeline_compiled();
         ff13_dxvk_flush_pipeline_cache();
       }
@@ -478,7 +484,7 @@ extern "C" __attribute__((visibility("default"))) int ff13_dxvk_get_async_mode(v
     }
     if (duplicate) {
       this->destroyPipeline(newPipelineHandle);
-    } else if (newPipelineHandle != VK_NULL_HANDLE && compUs >= 5000ll) {
+    } else if (newPipelineHandle != VK_NULL_HANDLE && ff13IsColdCompile(compUs)) {
       ff13_dxvk_notify_pipeline_compiled();
       ff13_dxvk_flush_pipeline_cache();
     }

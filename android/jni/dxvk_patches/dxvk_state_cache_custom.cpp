@@ -222,7 +222,7 @@ namespace dxvk {
   void ff13SetSpeculativeStateCacheCompile(bool active);
 
   struct SpeculativeStateCacheScope {
-    SpeculativeStateCacheScope()  { ff13SetSpeculativeStateCacheCompile(true);  }
+    SpeculativeStateCacheScope()  { ff13SetSpeculativeStateCacheCompile(g_dxvkGpuProfile.compactMemory); }
     ~SpeculativeStateCacheScope() { ff13SetSpeculativeStateCacheCompile(false); }
   };
 

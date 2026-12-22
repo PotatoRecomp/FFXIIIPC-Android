@@ -122,6 +122,8 @@ struct GpuProfileConfig {
   uint32_t         precompileMaxWorkers;  /* :precompile state-cache worker cap; 0 = generic policy (6, low-RAM 2) */
   bool             skipMandatoryPrecompile;/* Skip 16K upfront :precompile when driver OOMs/stalls (compile on-demand async) */
   bool             volatilePipelineCache; /* Gameplay VkPipelineCache stays in memory: never loaded from or saved to disk */
+  bool             compactMemory;         /* Beta 24 memory policy: evictManagedOnUnlock, 32 MiB chunks + empty-chunk
+                                           * reclaim, speculative pipelines destroyed after warming the cache */
 };
 
 /* Vertex/index buffer policy applied by runtime/graphics/d3d9_bridge.cpp. */
@@ -564,6 +566,9 @@ inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
        * direct VB/IB and unpinned DxvkCsThread untouched. */
       out.gameplayWarmWorkers    = 1u;
       out.warmWorkersLoadingOnly = true;
+      /* Measured on this path only (Helio G99, Beta 23 -> 24: RSS+swap 2,072 -> 1,285 MB at minute 3,
+       * 40.1 -> 38.6 FPS 3D avg). Other paths keep Beta 23 behaviour until they have field logs. */
+      out.compactMemory          = true;
     } else {
       out.id                     = GPU_PROFILE_STOCK_MALI_MODERN;
       out.name                   = "Stock-Mali-Modern";
