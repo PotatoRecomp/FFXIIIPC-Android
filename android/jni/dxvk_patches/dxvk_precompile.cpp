@@ -564,7 +564,7 @@ int ff13_dxvk_precompile_white_data(
       if (gpuProf.skipMandatoryPrecompile && !forcePrecompile) {
 #ifdef __ANDROID__
         __android_log_print(ANDROID_LOG_INFO, "FF13Precompile",
-          "Profile %s requests skipMandatoryPrecompile=1; using on-demand async + persistent VkPipelineCache",
+          "Profile %s requests skipMandatoryPrecompile=1; using on-demand async compile",
           gpuProf.name ? gpuProf.name : "?");
 #endif
         emitProg(4, 1, 1, 0, 0, 0, "On-demand async shader cache enabled.");

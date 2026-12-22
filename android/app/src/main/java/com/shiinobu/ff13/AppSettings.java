@@ -1439,6 +1439,8 @@ public final class AppSettings {
     static final String GPL_MARKER_BASE = "Full-v6";
     /** Hybrid pre-compile marker generation (Full-v7: 16,328-pipeline Ch.1-12 seed & Mali-Modern fix). */
     static final String HYBRID_MARKER_BASE = "Full-v7";
+    /** Marker text of profiles that skip the upfront compile (rc=5) and keep no VkPipelineCache on disk. */
+    static final String ON_DEMAND_MARKER_TAG = "On-Demand Async (PowerVR)";
     /** Full-v8: Stock Mali-G310/G510/G710/G720 only, whose native D3D9 preset changed in Beta 17. */
     static final String HYBRID_MARKER_BASE_MALI_RECLASSIFIED = "Full-v8";
 
@@ -1476,8 +1478,17 @@ public final class AppSettings {
         return markerMatches(ctx, line, hybridMarkerBase(ctx));
     }
 
+    /** True when the current driver + config was set up without an upfront compile (nothing is prewarmed). */
+    private boolean isOnDemandReady(Context ctx) {
+        File hyb = gplHybridMarkerFile(ctx);
+        if (!hyb.isFile()) return false;
+        String line = readFirstLine(hyb);
+        return line.contains(ON_DEMAND_MARKER_TAG) && matchesHybridMarker(ctx, line);
+    }
+
     /** True when Hybrid (non-GPL) 1x pre-compile has already warmed vk_pipeline_cache_<driver>.bin. */
     public boolean isHybridPrewarmed(Context ctx) {
+        if (isOnDemandReady(ctx)) return false;
         File cacheBin = vkPipelineCacheFile(ctx);
         if (!cacheBin.isFile() || cacheBin.length() < 64L) return false;
         File hyb = gplHybridMarkerFile(ctx);
@@ -1515,6 +1526,7 @@ public final class AppSettings {
 
     /** Full 1x shader pre-compile is mandatory once per active GPU driver + shader config (no quick/skip bypass). */
     public boolean needsFirstTimePrecompile(Context ctx) {
+        if (isOnDemandReady(ctx)) return false;
         File cacheBin = vkPipelineCacheFile(ctx);
         if (!cacheBin.isFile() || cacheBin.length() < 64L) return true;
         File done = gplPrecompileMarkerFile(ctx);
@@ -1529,6 +1541,7 @@ public final class AppSettings {
         String ovNote = hasOverride
             ? " \u00B7 Custom Config/dxvk_override.conf active"
             : (isManualDxvkConfActive() ? " \u00B7 Custom Config/dxvk.conf active" : "");
+        if (isOnDemandReady(ctx)) return "Ready \u00B7 " + readFirstLine(gplHybridMarkerFile(ctx)) + ovNote;
         File cacheBin = vkPipelineCacheFile(ctx);
         boolean hasCache = cacheBin.isFile() && cacheBin.length() >= 64L;
         File done = gplPrecompileMarkerFile(ctx);

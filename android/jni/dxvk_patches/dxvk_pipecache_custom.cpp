@@ -8,6 +8,7 @@
  * overwriting a warm larger cache with an empty 0-byte blob on shutdown.
  */
 #include "dxvk_pipecache.h"
+#include "ff13_gpu_profile.h"
 #include "../util/log/log.h"
 #include "../util/util_string.h"
 
@@ -26,6 +27,10 @@
 #include <android/log.h>
 #include <sys/resource.h>
 #endif
+
+namespace dxvk {
+  extern ff13::GpuProfileConfig g_dxvkGpuProfile;
+}
 
 namespace {
 
@@ -335,6 +340,14 @@ namespace dxvk {
     const Rc<vk::DeviceFn>& vkd)
   : m_vkd(vkd), m_handle(VK_NULL_HANDLE) {
     std::string path = build_cache_path();
+    const char *preMode = std::getenv("FF13_PRECOMPILE_MODE");
+    const bool inPrecompile = (preMode && preMode[0] == '1');
+    if (g_dxvkGpuProfile.volatilePipelineCache && !inPrecompile) {
+      // An empty path disables both the load below and every save hook.
+      path.clear();
+      Logger::info(str::format("VkPipelineCache: disk persistence off for profile ",
+        g_dxvkGpuProfile.name ? g_dxvkGpuProfile.name : "?"));
+    }
     std::vector<uint8_t> initial;
     bool loadedValid = false;
 

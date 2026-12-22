@@ -461,7 +461,11 @@ namespace dxvk {
         g_ff13_sc_gate_enabled.load(std::memory_order_relaxed) ? ", loading-only" : "", "]"));
     } else {
       g_ff13_sc_silent_warm.store(false, std::memory_order_relaxed);
-      if (inPrecompile) {
+      if (!inPrecompile && g_dxvkGpuProfile.skipMandatoryPrecompile) {
+        // On-demand profiles (Stock-PowerVR): the seed would queue thousands of ~264 ms compiles
+        // that are never drawn and starve the async compiler that builds the visible ones.
+        numWorkers = 0u;
+      } else if (inPrecompile) {
         // Standalone :precompile (no active game threads): ignore dxvk.conf's gameplay
         // numCompilerThreads cap and use up to 6 cores on normal devices (2 on low-RAM <=4.5 GB)
         // so 16K+ Hybrid seed pipelines compile ~1.5x faster without risking LMK.

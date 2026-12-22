@@ -121,6 +121,7 @@ struct GpuProfileConfig {
   bool             warmWorkersLoadingOnly;/* Gameplay state-cache workers run only right after shader creation */
   uint32_t         precompileMaxWorkers;  /* :precompile state-cache worker cap; 0 = generic policy (6, low-RAM 2) */
   bool             skipMandatoryPrecompile;/* Skip 16K upfront :precompile when driver OOMs/stalls (compile on-demand async) */
+  bool             volatilePipelineCache; /* Gameplay VkPipelineCache stays in memory: never loaded from or saved to disk */
 };
 
 /* Vertex/index buffer policy applied by runtime/graphics/d3d9_bridge.cpp. */
@@ -584,9 +585,12 @@ inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
      * Measured on field logs: vkCreateGraphicsPipelines averages ~264 ms/pipe and retains
      * ~200 KB of driver compiler heap per pipeline, so 16K Hybrid :precompile takes ~59 min,
      * hits 2.7-3.0 GB PSS (LMK SIGKILL / EXCESSIVE_CPU), and stalls inside the driver.
-     * Bypass upfront 16K :precompile, compile only live gameplay shaders on-demand with
-     * Mode 2 (Full 3D Async) capped to 2 LITTLE-core workers, and persist them into
-     * vk_pipeline_cache_<driver>.bin incrementally via async/onPause/exit flush hooks. */
+     * Bypass upfront 16K :precompile and compile only live gameplay shaders on-demand with
+     * Mode 2 (Full 3D Async) capped to 2 LITTLE-core workers. skipMandatoryPrecompile also keeps the
+     * seed state-cache workers off, so they never queue ~8,000 undrawn pipelines ahead of them.
+     * Beta 22 (driver 1.615.2347): 5/5 launches that loaded a saved gameplay cache died with SIGSEGV
+     * in vulkan.mtk.so under DxvkContext::draw, 2/2 launches after clearing it ran, so the cache is
+     * kept in memory only. */
     out.id                      = GPU_PROFILE_STOCK_POWERVR;
     out.name                    = "Stock-PowerVR";
     out.allowGpl                = false;
@@ -594,6 +598,7 @@ inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
     out.gameplayWarmWorkers     = 0u;
     out.precompileMaxWorkers    = 2u;
     out.skipMandatoryPrecompile = true;
+    out.volatilePipelineCache   = true;
     return out;
   }
 

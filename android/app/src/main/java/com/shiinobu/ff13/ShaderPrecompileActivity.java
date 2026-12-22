@@ -427,7 +427,7 @@ public class ShaderPrecompileActivity extends Activity {
                 FF13Log.logEvent(this, settings, "PRECOMPILE", "Complete with watchdog stop: " + summary);
                 readyToLaunch = true;
             } else if (rc == 5) {
-                String summary = hybPrefix + " \u00B7 On-Demand Async (PowerVR) \u00B7 " + fDriver;
+                String summary = hybPrefix + " \u00B7 " + AppSettings.ON_DEMAND_MARKER_TAG + " \u00B7 " + fDriver;
                 try { settings.gplPrecompileMarkerFile(this).delete(); } catch (Exception ignored) {}
                 writeMarker(settings.gplHybridMarkerFile(this), summary);
                 FF13Log.logEvent(this, settings, "PRECOMPILE", "Complete (PowerVR On-Demand Async): " + summary);
