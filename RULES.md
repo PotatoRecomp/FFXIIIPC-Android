@@ -90,7 +90,8 @@ Every file must live in its designated folder. Do not dump scripts, configs, log
 ## 5. Git, `.gitignore` & Commit Signing Rules (Mandatory)
 
 1. **Mandatory `.gitignore` Entries:**
-   - `AGENTS.md` **MUST** remain git-ignored and untracked (local agent persona/config).
+   - `AGENTS.md` and `CLAUDE.md` **MUST** remain git-ignored and untracked (local agent persona/config).
+     - They **MUST NEVER** reach a remote, not even inside an old commit. `git log --all -- AGENTS.md CLAUDE.md` must print nothing before a push.
    - `docs/` is temporarily git-ignored (local research/census notes).
    - `build/`, `generated/`, `refs/`, `.agents/`, `.claude/`, `CLAUDE.md`, compiled binaries (`*.exe`, `*.dll`, `*.obj`, `*.o`, `*.so`, `*.apk`), signing keys (`*.keystore`, `*.jks`), and game assets (`*.bin`, `*.wmp`, `*.sdat`, `*.img`, `*.iso`) **MUST** remain git-ignored.
 2. **Mandatory Changelog Updates:**
@@ -111,7 +112,7 @@ Every file must live in its designated folder. Do not dump scripts, configs, log
    - If local cryptographic SSH/GPG commit signing (`commit.gpgsign=true`) is enabled in `.git/config`, every commit must also pass `git commit -S` verification without `--no-gpg-sign`.
 4. **Commit & Push Discipline:**
    - Never run `git push`, force-push, or rewrite shared history unless explicitly requested by the repository owner.
-   - Before every commit, verify `git status -sb` confirms zero files from `AGENTS.md`, `docs/`, `build/`, `generated/`, `refs/`, or game assets are staged.
+   - Before every commit, verify `git status -sb` confirms zero files from `AGENTS.md`, `CLAUDE.md`, `docs/`, `build/`, `generated/`, `refs/`, or game assets are staged.
 
 ---
 
