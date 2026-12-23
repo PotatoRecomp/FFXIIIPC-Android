@@ -31,7 +31,7 @@ Every file must live in its designated folder. Do not dump scripts, configs, log
 - **`tools/paths.py`** is the **single source of truth** for all repository paths and target binary constants (`DEFAULT_EXE`, `EXPECTED_SHA256`). Every tool must import paths from `tools/paths.py` rather than hardcoding relative paths.
 - `tools/recomp/` — Static recompilation pipeline scripts (`pe_analyze.py`, `discover.py`, `audit_opcodes.py`, `lift.py`, `lift_core.py`, `lift_opt.py`, `abi_plan.py`, `lift_bink2.py`).
 - `tools/verify/` — Automated verification & differential testing (`difftest.py`).
-- `tools/build/` — Host Windows and Android NDK build/staging drivers (M2+).
+- `tools/build/` — Host Windows and Android NDK build/staging drivers, and generators (`gen_d3d9_bridge.py`, `gen_dxvk_shaders.py`, `gen_fsr_spv.py`). Never edit generated files by hand: change the generator.
 - **Rules for `tools/`:**
   - Permanent, reusable scripts only. One-off exploratory scripts go in `generated/tasks/<milestone>/<task>/`, never in `tools/`.
   - Python tools use **Python 3 standard library + Capstone only** (no `pefile` or undocumented external dependencies).
@@ -51,8 +51,8 @@ Every file must live in its designated folder. Do not dump scripts, configs, log
 ### 2.4 `build/` (Git-Ignored)
 - Holds all disposable compiler, linker, and isolated test build outputs:
   - `build/win/` — Windows x64 Host CMake/Ninja build tree
-  - `build/android/` — Android ARM64 NDK CMake/Ninja build tree
-  - `build/android-native/` — Staged `jniLibs/` and native assets for Gradle
+  - `build/android/` — APKs, their staging folder, and the PGO profile
+  - `build/android-native/` — Android ARM64 NDK CMake/Ninja build tree, with the unpacked DXVK sources
   - `build/tests/{difftest,m1_check}/` — Isolated verification binaries and object checks
 - Deleting `build/` must never destroy source code, config, saves, or lifted C chunks.
 

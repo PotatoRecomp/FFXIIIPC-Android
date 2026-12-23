@@ -41,6 +41,7 @@ tools/recomp/audit_opcodes.py -> config/reports/opcode_audit.json
          │
          ▼
 tools/recomp/lift.py        ──>  generated/lifted/ (64 C chunks, table, IAT)
+  ├─ lift_core.py                translates one function to C
   ├─ abi_plan.py                 register plan proved over all functions
   └─ lift_opt.py                 applies it; keeps the C statement structure (PGO hash)
 tools/recomp/lift_bink2.py  ──>  generated/lifted/ (bink2_lifted.c, 659 funcs)
@@ -54,6 +55,8 @@ runtime/ (C11/C++20 HLE: CPU, Loader, Win32, COM, D3D9/D3DX9, XAudio2, DInput8, 
          ├──> Windows x64 Host (build/win/)        [Native D3D9 validation + PGO/ThinLTO]
          └──> Android ARM64 APK (build/android/)   [DXVK-Native Vulkan TBDR/Async + Turnip + FSR 1.0 + LSFG + PGO/ThinLTO]
 ```
+
+`libdxvk_d3d9.so` for the APK is built by `android/jni/dxvk/CMakeLists.txt`: it unpacks the official DXVK-Native commit from `refs/dxvk-native` into the build folder, applies `android/jni/dxvk_patches/android.patch`, compiles the shaders with `tools/build/gen_dxvk_shaders.py`, and swaps in the replacement files from `android/jni/dxvk_patches/`. SDL2 is built unmodified from `refs/SDL2`.
 
 ---
 
