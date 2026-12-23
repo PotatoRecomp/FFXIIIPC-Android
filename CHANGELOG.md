@@ -360,7 +360,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
   - Root cause: `FF13_PRECOMPILE_LOW_RAM` was only exported by `ShaderPrecompileActivity`, so `<= 4.5 GB` devices (Infinix X6725) ran the full gameplay worker count.
   - Moved the guard into `AppSettings.isLowRamDevice()` (shared by both processes) and export it from `applyEnvToProcess()`; low-RAM now forces `0` Hybrid gameplay workers and caps non-Hybrid gameplay state-cache workers at `2`.
 - **FSR 1.0 RCAS Limiter Ignored the Center Pixel ([fsr_rcas.frag](android/jni/shaders/fsr_rcas.frag), [ff13_fsr_spv.h](android/jni/ff13_fsr_spv.h)):**
-  - Root cause: `fsr_rcas.frag` computed `hitMin`/`hitMax` from the 4-neighbour `mn4`/`mx4` only, while AMD `ffx_fsr1.h` `FsrRcasF` uses `min(mn4, e)` / `max(mx4, e)`, so a bright or dark 1-px detail at the center (logo edges, thin lines) was sharpened without limit and only cut by the final `clamp(0, 1)` (remaining halo source after `9933ea4`).
+  - Root cause: `fsr_rcas.frag` computed `hitMin`/`hitMax` from the 4-neighbour `mn4`/`mx4` only, while AMD `ffx_fsr1.h` `FsrRcasF` uses `min(mn4, e)` / `max(mx4, e)`, so a bright or dark 1-px detail at the center (logo edges, thin lines) was sharpened without limit and only cut by the final `clamp(0, 1)` (remaining halo source after `410d6fe`).
   - Limiters now include `e` (keeping the `max(..., 1e-4)` / `min(..., -1e-4)` denominator guards), and `ff13_fsr_spv.h` was regenerated with `python tools/build/gen_fsr_spv.py` (only `kFsrRcasFragSpv` changed). Isolated single-channel model: a `0.95` line on `0.2` now outputs `1.0` instead of `3.2`, a `0.05` line on `0.8` outputs `0.0` instead of `-2.2`; flat and step inputs are unchanged.
 - **Modern Mali `G310`/`G510`/`G710`/`G720` Classified as Legacy ([ff13_gpu_profile.h](android/jni/dxvk_patches/ff13_gpu_profile.h)):**
   - Root cause: `is_legacy_mali_name()` used plain substring matching, so `"Mali-G31"`/`"Mali-G51"`/`"Mali-G71"`/`"Mali-G72"` also matched `Mali-G310`/`G510`/`G710`/`G720` and forced the slow G99-stable preset on Valhall Gen 3+ GPUs.
@@ -439,7 +439,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 
 ### Fixed
 - **Mid-Frame GPU Pipeline Drain (`WaitForResource`) on Partial VB/IB Locks ([d3d9_bridge.cpp](runtime/graphics/d3d9_bridge.cpp)):**
-  - Root cause: promoting all `D3DPOOL_MANAGED` and `D3DPOOL_DEFAULT` vertex/index buffers to `D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY` (`D3D9_COMMON_BUFFER_MAP_MODE_DIRECT`) after removing `D3DLOCK_NOOVERWRITE` injection in `fa5b841` caused every partial `Lock(flags == 0)` to hit `D3D9DeviceEx::WaitForResource()` (`Flush()` + `SynchronizeCsThread()` + `waitIdle()`) because `EnableStagingBufferUploads()` is a no-op for `DIRECT` buffers — serializing CPU and GPU mid-frame during ATB combat and dense NPC scenes (causing `29.6 -> 10.7–17 FPS` drops on Dimensity 7300 at `240p`, `36 -> 13 FPS` drops on Helio G99, and `37%` GPU utilization in Chapter 8 with `d3d_present=0 ms`).
+  - Root cause: promoting all `D3DPOOL_MANAGED` and `D3DPOOL_DEFAULT` vertex/index buffers to `D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY` (`D3D9_COMMON_BUFFER_MAP_MODE_DIRECT`) after removing `D3DLOCK_NOOVERWRITE` injection in `cab3cf1` caused every partial `Lock(flags == 0)` to hit `D3D9DeviceEx::WaitForResource()` (`Flush()` + `SynchronizeCsThread()` + `waitIdle()`) because `EnableStagingBufferUploads()` is a no-op for `DIRECT` buffers — serializing CPU and GPU mid-frame during ATB combat and dense NPC scenes (causing `29.6 -> 10.7–17 FPS` drops on Dimensity 7300 at `240p`, `36 -> 13 FPS` drops on Helio G99, and `37%` GPU utilization in Chapter 8 with `d3d_present=0 ms`).
   - Split buffer placement cleanly by size/usage: buffers `<= 256 KiB` (and guest-explicit `D3DUSAGE_DYNAMIC` buffers) stay `DIRECT` and upgrade partial `flags == 0` write locks to race-free full-buffer `D3DLOCK_DISCARD` backed by `g_bufmirror`; non-dynamic buffers `> 256 KiB` use `D3DPOOL_DEFAULT` without `DYNAMIC | WRITEONLY` (`D3D9_COMMON_BUFFER_MAP_MODE_BUFFER`) so DXVK flushes only the locked sub-range via `AllocTempBuffer()` on contention (`0` `WaitForResource()`, `0` full-buffer copy, `0` Mali mesh race).
 - **Modern ARM Mali (Dimensity 7000/8000/9000 `Mali-G610/G615/G715/G720/Immortalis`) Forced Legacy G57 Slowdown ([ff13_gpu_profile.h](android/jni/dxvk_patches/ff13_gpu_profile.h), [dxvk_adapter_ahb.cpp](android/jni/dxvk_patches/dxvk_adapter_ahb.cpp), [d3d9_options_custom.cpp](android/jni/dxvk_patches/d3d9_options_custom.cpp)):**
   - Introduced a unified non-overlapping native GPU profile classifier (`classify_gpu_profile`) covering `Mali-Legacy-Proprietary`, `Mali-Modern-Proprietary`, `Mali-PanVK`, `Adreno-Stock-6xx`, `Adreno-Stock-7xx`, `Adreno-Turnip`, and `Generic-Mobile`.
@@ -793,7 +793,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 - **ARM64 Native Crash Backtrace, Tombstone Re-Raise & DXVK Log Bundling ([diag_posix.c](runtime/loader/diag_posix.c), [android/jni/CMakeLists.txt](android/jni/CMakeLists.txt), [FF13Log.java](android/app/src/main/java/com/shiinobu/ff13/FF13Log.java)):**
   - Upgraded `crash_signal_handler()` to record thread name (`prctl(PR_GET_NAME)`), `pid`/`tid`, `si_code`, ARM64 `PC`/`LR`/`SP`/`FP`/`PSTATE`/`X0..X30`, `dladdr()` module+offset/symbol resolution, and 24-frame `_Unwind_Backtrace`, flushing registers via `rt_log_sync_to_master(0)` before unwinding and re-raising the fatal signal (`SIG_DFL` + `tgkill`) so Android `debuggerd` captures `REASON_CRASH_NATIVE` and `last_crash_tombstone.pb`.
   - Extended `FF13Log.shareLogZip()` to bundle `Logs/*_d3d9.log` / `Logs/dxvk*` and `Config/dxvk_override.conf` (when present) alongside `Logs/ff13.log` and `last_crash_tombstone.pb`.
-- **Side-by-Side `.pgorec` Package & `sgw.dll` Lite MD5 Bypass (`47366fe`, `12cbafa`):**
+- **Side-by-Side `.pgorec` Package & `sgw.dll` Lite MD5 Bypass (`07180a7`, `9c87854`):**
   - Assigned `.pgorec` Application ID suffix and `PGO` label to PGO Recorder builds so testers can install PGO Recorder side-by-side with Beta/Release APKs sharing one workspace; added `0x00C1BC10` (`SgwWrapper_Init`) offline HLE override in [sgw.c](runtime/middleware/sgw.c) and [overrides.json](config/ff13/overrides.json) so CLEAN Lite installs without `sgw.dll` boot directly.
 
 ### Fixed
@@ -1128,12 +1128,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 ## [M1] — 2026-12-17
 
 ### Added
-- **M1.1–M1.4 (`59209b8`):**
+- **M1.1–M1.4 (`6d19239`):**
   - Locked lifter decision **D1** (`CPU *c` struct + 4 GiB `MEM + addr` model).
   - PE32 stdlib analyzer (`pe_analyze`) producing `ff13_config.json` with SHA-256 verification, 271 static imports, and resolved `WS2_32.dll` (11) / `OLEAUT32.dll` (5) ordinals from `SysWOW64`.
   - Full `.text` function discovery (`62,366` functions, `1,133` jump tables, `3,390,376` unique instructions, `99.747%` non-padding coverage).
   - Opcode dry-run audit across all `312` unique mnemonics (`99.9876%` coverage).
-- **M1.5–M1.6 (`f941d21`):**
+- **M1.5–M1.6 (`2d37226`):**
   - `FF13Lifter` (`x86-32 -> C`) adding 7 missing FF13 SSE2 ops (`cvtss2sd`, `cvtsd2ss`, `cvtps2pd`, `cvtpd2ps`, `psubusw`, `minsd`, `movmskpd`, plus `maxsd`) -> `61,945` functions lifted across 64 C chunks (`5,968,506` lines), `271` IAT entries, and `0` user-mode `rt_unimpl()` traps.
   - Portable CPU runtime (`runtime/cpu/x86.h`, `rt_table.h`, `lift_prelude.h`, `fpu.c`), verified with `clang-cl` x64 (`0` warnings / `0` errors).
   - Hardware x86-32 silicon (`clang-cl -m32`) vs lifted 64-bit C (`clang-cl` x64) differential test harness passing `45/45` cases (39 ISA tests + 6 real `ffxiiiimg.exe` leaf functions).
