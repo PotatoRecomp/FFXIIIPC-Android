@@ -128,6 +128,8 @@ Beta builds check channel status online against [`shiinobu/ff13-beta-android`](h
 
 ## Building from Source
 
+Build the newest commit. Commits before `5116248` lack some files on purpose (see "Git History Without the Old Code" in [CHANGELOG.md](CHANGELOG.md)) and do not build.
+
 ### Prerequisites (Windows Build Host)
 - Your own legal PC copy of *Final Fantasy XIII* (`FF13_EXE` pointing to `white_data/prog/win/bin/ffxiiiimg.exe`)
 - Python 3.10+ with `capstone` (`pip install capstone`)
