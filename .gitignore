@@ -22,6 +22,10 @@ CMakeFiles/
 *.aab
 *.dex
 
+# APK signing keys (never commit)
+*.keystore
+*.jks
+
 # Game assets & dumps (never commit copyrighted Square Enix game files)
 *.bin
 *.wmp

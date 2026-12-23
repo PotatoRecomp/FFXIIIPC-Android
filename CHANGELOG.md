@@ -54,6 +54,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 - **`difftest.py`:** tests the lifter class the game uses instead of its own copy, and adds 7 stack-frame and base+displacement cases and 9 call graphs. `62/62 PASSED` against x86-32 hardware. Seven deliberate errors in the register plan are all caught.
 
 ### Added
+- **APK Signing Rule ([RULES.md](RULES.md), [.gitignore](.gitignore)):** Release APKs must be signed with our own release key, never with the debug key, and the build may not fall back to it. Beta keeps its current key so testers can update. The release key does not exist yet and `build_android.ps1` does not support it yet, so no Release APK may be published until then. `*.keystore` and `*.jks` are git-ignored.
 - **APK for ARMv8.0 Phones ([build_android.ps1](tools/build/build_android.ps1), [CpuCheck.java](android/app/src/main/java/com/shiinobu/ff13/CpuCheck.java)):** `-ArmV80` builds `ff13-beta28-armv80-android-arm64.apk`. The normal APK needs ARMv8.2 and stopped with `SIGILL` (`CASALB`) on Snapdragon 680 and 685.
   - All libraries scanned: newer instructions remain only in the runtime-checked `__aarch64_*` helpers. The normal APK uses them in more than `1,000` functions.
   - The normal APK checks the CPU before any native code runs and names the APK the phone needs (detection `6/6`). Neither has been seen on an ARMv8.0 phone.

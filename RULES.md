@@ -1,6 +1,6 @@
 # Project Rules — `ff13-recomp`
 
-Mandatory engineering, repository, verification, legal, and Git rules for all contributors and AI agents working in `D:\Data\Vscode\ff13-recomp`.
+Mandatory engineering, repository, verification, legal, Git, and APK signing rules for all contributors and AI agents working in `D:\Data\Vscode\ff13-recomp`.
 
 Read this file together with [ARCHITECTURE.md](ARCHITECTURE.md), [CHANGELOG.md](CHANGELOG.md), and [ROADMAP.md](ROADMAP.md) before making changes.
 
@@ -92,7 +92,7 @@ Every file must live in its designated folder. Do not dump scripts, configs, log
 1. **Mandatory `.gitignore` Entries:**
    - `AGENTS.md` **MUST** remain git-ignored and untracked (local agent persona/config).
    - `docs/` is temporarily git-ignored (local research/census notes).
-   - `build/`, `generated/`, `refs/`, `.agents/`, `.claude/`, `CLAUDE.md`, compiled binaries (`*.exe`, `*.dll`, `*.obj`, `*.o`, `*.so`, `*.apk`), and game assets (`*.bin`, `*.wmp`, `*.sdat`, `*.img`, `*.iso`) **MUST** remain git-ignored.
+   - `build/`, `generated/`, `refs/`, `.agents/`, `.claude/`, `CLAUDE.md`, compiled binaries (`*.exe`, `*.dll`, `*.obj`, `*.o`, `*.so`, `*.apk`), signing keys (`*.keystore`, `*.jks`), and game assets (`*.bin`, `*.wmp`, `*.sdat`, `*.img`, `*.iso`) **MUST** remain git-ignored.
 2. **Mandatory Changelog Updates:**
    - Every notable code, configuration, tool, or structure change **MUST** be recorded in root `CHANGELOG.md` before committing.
 3. **Mandatory Commit Trailer ("Sign Key" — Matching `re4wii-android`):**
@@ -120,3 +120,18 @@ Every file must live in its designated folder. Do not dump scripts, configs, log
 - **Final Fantasy XIII** executable code and assets (`ffxiiiimg.exe`, `white_*.win32.bin`, `.wmp`, `.sdat`) belong to Square Enix. Users must supply their own legal PC copy.
 - Never commit, upload, or distribute original game files, recompiled C output (`generated/lifted/`), or compiled binaries containing lifted game code.
 - External reference projects under `refs/` are read-only; respect their upstream licenses and never copy proprietary game code.
+
+---
+
+## 7. APK Signing (Mandatory)
+
+1. **Release APKs use our own key.** Every Release APK (`com.shiinobu.ff13`, built without `-Beta`) **MUST** be signed with the project's own release key. The debug key (`build/android/debug.keystore`, alias `androiddebugkey`) is forbidden for Release: its password is public in `build_android.ps1`, so anyone who gets the file can sign a fake update.
+2. **No fallback.** A Release build must stop with an error when the release key or its password is missing. It must never fall back to the debug key.
+   - **Current state:** `build_android.ps1` still signs every APK with the debug key. No Release APK may be published until it supports the release key.
+3. **Keep the key secret.** The release keystore and its passwords stay outside the repository. Never put them in Git, scripts, logs, documents, or chat. The build reads the password from the environment or a prompt.
+4. **Back it up.** Keep at least two copies in different places. Android refuses an update signed with another key, so a lost key means every player has to uninstall first.
+5. **One key for good.** Do not change the release key after the first public release.
+6. **Check before publishing.** Run `apksigner verify --print-certs` and compare the certificate SHA-256 with the value recorded here:
+   - Release key: `UNKNOWN` (not created yet)
+   - Beta key: `f9e0da2e7bfef1a4f63475bbb9bbdadceaeb88c202c88df1856101246a4cb000`
+7. **Beta keeps its current key.** Beta APKs (`com.shiinobu.ff13.beta`) stay on the existing key so testers can update without uninstalling. Only the repository owner may change this. Back this key up too: it lives in `build/`, which is disposable.
