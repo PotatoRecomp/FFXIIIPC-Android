@@ -1,7 +1,7 @@
 # HANDOFF — Final Fantasy XIII Static Recompilation Port (`ff13-recomp`)
 
 > Tanggal handoff: **2026-12-23**  
-> Repo: `https://github.com/PotatoRecomp/FFXIIIPC-Android` (privat, branch `main`). Push hanya kalau user memintanya. Pada 23 Desember `AGENTS.md` dihapus dari seluruh riwayat, jadi semua kode commit berubah; dokumen sudah memakai kode yang baru.  
+> Repo: `https://github.com/PotatoRecomp/FFXIIIPC-Android` (privat, branch `main`). Push hanya kalau user memintanya. Pada 23 Desember riwayat git ditulis ulang dua kali: `AGENTS.md` dihapus, lalu kode turunan `Skyrim_Android` dibuang. Semua kode commit berubah dan dokumen sudah memakai kode yang baru. Tidak ada commit yang hilang, tetapi commit sebelum `5116248` tidak bisa di-build. Riwayat lama tersimpan lokal di `generated/backup/*.bundle` dan jangan pernah di-push.  
 > Referensi wajib: [`RULES.md`](RULES.md), [`ARCHITECTURE.md`](ARCHITECTURE.md), [`CHANGELOG.md`](CHANGELOG.md), [`ROADMAP.md`](ROADMAP.md), [`LICENSES/`](LICENSES/).  
 > Lisensi proyek: **GPLv3** ([`LICENSE`](LICENSE), `GPL-3.0-only`). Kode turunan `Skyrim_Android` sudah ditulis ulang pada 23 Desember; proyek itu kini hanya referensi. Kode baru sudah diuji di Redmi dan Windows, belum di Mali, PowerVR, dan HP ARMv8.0. DXVK dan SDL2 dibangun dari sumber resminya (`refs/dxvk-native`, `refs/SDL2`, perintah clone di README) dengan perubahan di `android/jni/dxvk_patches/`. Komponen pihak ketiga ada di [`LICENSES/THIRD-PARTY-NOTICES.md`](LICENSES/THIRD-PARTY-NOTICES.md).
 
@@ -9,7 +9,7 @@
 
 ## 1. Status Proyek Saat Ini
 - **M0 (Binary Census & Workspace Setup):** `[x]` Selesai.
-- **M1 (Function Discovery, Lifter & Difftest):** `[x]` Selesai 100% (`62,329` fungsi, `99.817%` `.text`, `61,928` ter-lift, `0` user-mode trap, **`46/46`** hardware x86-32 difftest).
+- **M1 (Function Discovery, Lifter & Difftest):** `[x]` Selesai 100% (`62,329` fungsi, `99.817%` `.text`, `61,928` ter-lift, `0` user-mode trap, **`62/62`** hardware x86-32 difftest).
 - **M2 (Host Validation Build — Windows x64):** `[x]` Selesai 100% (`--stop-at-d3d9` regression gate lulus `exit code 0`).
 - **M3 (Host Full Bring-Up — Windows x64):** `[x]` Selesai 100% (live verified 3.400 frame dari First `Present()`, Title Screen, Settings, Chapter 1 3D Hanging Edge, hingga live 3D Manasvin Warmech ATB battle + XAudio2; ditambah fix mouse lock di `user32.c`/`dinput8.c` dan fix local save di `sgw.c`).
 - **M4 (Android ARM64 Bring-Up):** `[x]` Selesai 100% (live 3D di `2209116AG`, 4.290+ frame, `dut_arm64` 45/46).
