@@ -127,7 +127,6 @@ public class TouchOverlayView extends View {
     private boolean lstickDynActive = false;
     private float rstickX = 0f, rstickY = 0f;
     private int btnMask = 0;
-    private int macroBtnMask = 0;
     private boolean userPausedDummyFmv = false;
 
     // Live 2 Hz hardware telemetry state (zero double-smoothing; direct from native 500 ms window + 60-frame ring)
@@ -212,51 +211,15 @@ public class TouchOverlayView extends View {
     private final Paint graphRefPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final Runnable skipMacroReleasePause = new Runnable() {
-        @Override
-        public void run() {
-            macroBtnMask = 0;
-            recomputeAndPush(0, 0);
-            invalidate();
-        }
-    };
-    private final Runnable skipMacroPressSkip = new Runnable() {
-        @Override
-        public void run() {
-            macroBtnMask = (1 << BIT_SELECT);
-            recomputeAndPush(0, 0);
-            invalidate();
-        }
-    };
-    private final Runnable skipMacroFinish = new Runnable() {
-        @Override
-        public void run() {
-            macroBtnMask = 0;
-            userPausedDummyFmv = false;
-            recomputeAndPush(0, 0);
-            invalidate();
-        }
-    };
-
-    private void cancelSkipMacro() {
-        handler.removeCallbacks(skipMacroReleasePause);
-        handler.removeCallbacks(skipMacroPressSkip);
-        handler.removeCallbacks(skipMacroFinish);
-        macroBtnMask = 0;
-    }
 
     /**
      * FF13 requires PAUSE (START) -> SKIP (SELECT) to skip an FMV. When Lite Edition plays a
      * dummy missing-FMV stream, a single tap on SKIP or the Lite hint pill runs that sequence.
+     * The runtime does it frame by frame, because the PAUSED menu ignores SKIP while it opens.
      */
-    private void triggerDummyFmvSkipMacro() {
-        cancelSkipMacro();
-        macroBtnMask = (1 << BIT_START);
-        recomputeAndPush(0, 0);
-        invalidate();
-        handler.postDelayed(skipMacroReleasePause, 90L);
-        handler.postDelayed(skipMacroPressSkip, 250L);
-        handler.postDelayed(skipMacroFinish, 340L);
+    private void skipDummyFmv() {
+        try { FF13Activity.nativeSkipDummyFmv(userPausedDummyFmv); } catch (UnsatisfiedLinkError ignored) {}
+        userPausedDummyFmv = false;
     }
 
     private final Runnable telemetryTicker = new Runnable() {
@@ -284,10 +247,7 @@ public class TouchOverlayView extends View {
             if (binkDummy != 0) {
                 if (binkDummyTicks < 120) binkDummyTicks++;
             } else {
-                if (binkDummyTicks > 0) {
-                    userPausedDummyFmv = false;
-                    cancelSkipMacro();
-                }
+                if (binkDummyTicks > 0) userPausedDummyFmv = false;
                 binkDummyTicks = 0;
             }
             try { shaderPending = Math.max(0, FF13Activity.nativeGetShaderCompilePending()); }
@@ -674,7 +634,6 @@ public class TouchOverlayView extends View {
             memThread.quitSafely();
             memThread = null;
         }
-        cancelSkipMacro();
         super.onDetachedFromWindow();
     }
 
@@ -720,7 +679,6 @@ public class TouchOverlayView extends View {
     }
 
     private void clearAllPointers() {
-        cancelSkipMacro();
         for (int i = 0; i < MAX_PTRS; i++) {
             ptrId[i] = -1;
             ptrRole[i] = 0;
@@ -780,7 +738,7 @@ public class TouchOverlayView extends View {
                     return true;
                 }
                 if (binkDummyTicks >= 4 && hintRect.contains(x, y)) {
-                    triggerDummyFmvSkipMacro();
+                    skipDummyFmv();
                     return true;
                 }
                 int slot = allocSlot(id);
@@ -794,17 +752,15 @@ public class TouchOverlayView extends View {
                         if (!inDummyFmv && c.kind == KIND_BUTTON && (c.bit == BIT_SELECT || c.bit == BIT_START)) {
                             try { inDummyFmv = FF13Activity.nativeIsBinkDummy() != 0; } catch (UnsatisfiedLinkError ignored) {}
                         }
-                        if (inDummyFmv && c.kind == KIND_BUTTON && c.bit == BIT_SELECT && !userPausedDummyFmv) {
+                        if (inDummyFmv && c.kind == KIND_BUTTON && c.bit == BIT_SELECT) {
                             ptrId[slot] = -1;
                             ptrRole[slot] = 0;
                             ptrCtrl[slot] = -1;
-                            triggerDummyFmvSkipMacro();
+                            skipDummyFmv();
                             return true;
                         }
                         if (inDummyFmv && c.kind == KIND_BUTTON && c.bit == BIT_START) {
                             userPausedDummyFmv = !userPausedDummyFmv;
-                        } else if (inDummyFmv && c.kind == KIND_BUTTON && c.bit == BIT_SELECT) {
-                            userPausedDummyFmv = false;
                         }
                         ptrCtrl[slot] = ci;
                         if (c.kind == KIND_LSTICK) {
@@ -993,7 +949,6 @@ public class TouchOverlayView extends View {
                 }
             }
         }
-        mask |= macroBtnMask;
         lstickX = lsx;
         lstickY = lsy;
         rstickX = rsx;

@@ -89,6 +89,54 @@ Java_com_shiinobu_ff13_FF13Activity_nativeSetTouchInput(
     if (cam_dy) __atomic_fetch_add(&g_jni_cam_dy, (int32_t)cam_dy, __ATOMIC_RELAXED);
 }
 
+/* One tap on SKIP during a missing (dummy) FMV. The game needs PAUSE, then SKIP, and ignores SKIP until its PAUSED
+ * menu has finished opening. That time depends on the frame rate, so SKIP is repeated until the movie closes. */
+enum { FMV_SKIP_IDLE, FMV_SKIP_PAUSE_DOWN, FMV_SKIP_PAUSE_UP, FMV_SKIP_DOWN, FMV_SKIP_UP };
+#define FMV_SKIP_HOLD_MS     70u   /* and at least FMV_SKIP_HOLD_FRAMES presents, so no frame rate misses a press */
+#define FMV_SKIP_HOLD_FRAMES 3u
+#define FMV_SKIP_RETRY_MS    4000u /* still playing: the game may have missed PAUSE, press it again */
+#define FMV_SKIP_GIVE_UP_MS  11000u
+static volatile int g_fmv_skip_request = 0; /* 1: open the menu first, 2: the player already opened it */
+
+JNIEXPORT void JNICALL
+Java_com_shiinobu_ff13_FF13Activity_nativeSkipDummyFmv(JNIEnv *env, jclass cls, jboolean menu_open) {
+    (void)env; (void)cls;
+    __atomic_store_n(&g_fmv_skip_request, menu_open ? 2 : 1, __ATOMIC_RELEASE);
+}
+
+/* Buttons the skip sequence holds in this frame. Called once per input poll of the game. */
+static uint32_t fmv_skip_buttons(void) {
+    static int      phase = FMV_SKIP_IDLE;
+    static uint32_t begin_ms, menu_ms, phase_ms;
+    static uint64_t phase_frame;
+    uint32_t now   = SDL_GetTicks();
+    uint64_t frame = rt_d3d9_get_present_count();
+    int      next  = phase;
+    int      req   = __atomic_exchange_n(&g_fmv_skip_request, 0, __ATOMIC_ACQ_REL);
+    if (req && phase == FMV_SKIP_IDLE) {
+        begin_ms = menu_ms = now;
+        next = (req == 2) ? FMV_SKIP_DOWN : FMV_SKIP_PAUSE_DOWN;
+    } else if (phase == FMV_SKIP_IDLE) {
+        return 0u;
+    } else if (!rt_bink2_is_dummy_active() || now - begin_ms > FMV_SKIP_GIVE_UP_MS) {
+        LOG("[platform] FMV skip: %s after %u ms", rt_bink2_is_dummy_active() ? "gave up" : "closed", now - begin_ms);
+        next = FMV_SKIP_IDLE;
+    } else if (now - phase_ms >= FMV_SKIP_HOLD_MS && frame - phase_frame >= FMV_SKIP_HOLD_FRAMES) {
+        if (phase == FMV_SKIP_UP && now - menu_ms > FMV_SKIP_RETRY_MS) {
+            menu_ms = now;
+            next = FMV_SKIP_PAUSE_DOWN;
+        } else {
+            next = (phase == FMV_SKIP_UP) ? FMV_SKIP_DOWN : phase + 1;
+        }
+    }
+    if (next != phase) {
+        phase = next;
+        phase_ms = now;
+        phase_frame = frame;
+    }
+    return phase == FMV_SKIP_PAUSE_DOWN ? 1u << TOUCH_BIT_START : phase == FMV_SKIP_DOWN ? 1u << TOUCH_BIT_SELECT : 0u;
+}
+
 JNIEXPORT void JNICALL
 Java_com_shiinobu_ff13_FF13Activity_nativeSetKeyMap(JNIEnv *env, jclass cls, jintArray arr) {
     (void)cls;
@@ -719,6 +767,9 @@ void rt_platform_sample_dik(uint8_t out[256]) {
     float jsx = g_jni_stick_x;
     float jsy = g_jni_stick_y;
     uint32_t jmask = __atomic_load_n(&g_jni_btn_mask, __ATOMIC_ACQUIRE);
+#ifdef __ANDROID__
+    jmask |= fmv_skip_buttons();
+#endif
     if (jsy < -0.22f) { out[0x11] = 0x80u; out[0xC8] = 0x80u; }
     if (jsy >  0.22f) { out[0x1F] = 0x80u; out[0xD0] = 0x80u; }
     if (jsx < -0.22f) { out[0x1E] = 0x80u; out[0xCB] = 0x80u; }

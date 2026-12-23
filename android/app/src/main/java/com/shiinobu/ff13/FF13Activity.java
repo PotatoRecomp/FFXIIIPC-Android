@@ -41,6 +41,7 @@ public class FF13Activity extends SDLActivity {
     public static native void    nativeSetGamePaused(boolean paused);
     public static native int     nativeIsBinkPlaying();
     public static native int     nativeIsBinkDummy();
+    public static native void    nativeSkipDummyFmv(boolean menuOpen);
     public static native int     nativeGetShaderCompilePending();
     public static native void    nativeSetGfxOpts(int shadows, boolean bloom, boolean dof, boolean blur,
                                                   boolean volLight, boolean postfx, int lightingMode,
