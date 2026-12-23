@@ -1,13 +1,33 @@
 # Third-Party Notices
 
-This project builds on and studies several open-source projects. Each component remains subject to its own copyright and license terms.
+`ff13-recomp` itself is licensed under the GPLv3 (see [`../LICENSE`](../LICENSE)). The components below keep their own licenses, all of which allow use in a GPLv3 program.
 
-| Component / Reference | Upstream Author / Project | License | Local License File | How Used in `ff13-recomp` |
-|---|---|---|---|---|
-| Lifter base (`lift.py`) & CPU runtime heritage (`x86.h`) | Toby Tomkinson (`Skyrim_Android`) | Custom Open-Source / All Rights Reserved for binaries | [Skyrim_Android-LICENSE.txt](Skyrim_Android-LICENSE.txt) | Static lifter base imported by `tools/recomp/lift.py` (local `refs/Skyrim_Android`); design heritage for `runtime/cpu/` |
-| Static recompilation & Win32/Bink HLE reference | sp00nz (`pcrecomp`) | MIT License | [pcrecomp-MIT.txt](pcrecomp-MIT.txt) | Read-only design reference for Win32/Bink/trace HLE patterns |
-| Capstone Disassembly Engine | Capstone Project | BSD-3-Clause | *(installed via Python package `capstone`)* | Used at build/analysis time by `tools/recomp/` and `tools/verify/difftest.py` |
-| Simple DirectMedia Layer 2 (SDL2 2.30.9) | Sam Lantinga (`libsdl-org/SDL`) | zlib License | [SDL2-zlib.txt](SDL2-zlib.txt) | Built out-of-tree (`libSDL2.so`) for Android windowing, Vulkan surface, AAudio/SDL2 audio, GameController, and multi-touch input |
-| DXVK-Native 1.9.2b (`dxvk_d3d9`) | Philip Rebohle, Joshua Ashton & DXVK contributors | zlib/libpng License | *(referenced out-of-tree from `refs/Skyrim_Android/android/app/jni/dxvk`)* | Built out-of-tree (`libdxvk_d3d9.so`) to translate D3D9 calls from `d3d9_bridge` to Vulkan on Android ARM64 |
-| `libadrenotools` & `linkernsbypass` | Billy Laws (`bylaws/libadrenotools`) | BSD-2-Clause | [libadrenotools-BSD-2-Clause.txt](libadrenotools-BSD-2-Clause.txt) | Vendored under `android/jni/third_party/libadrenotools/` for loading user-supplied Turnip/custom Vulkan drivers on Android ARM64 |
-| `lsfg-vk-android` (`framegen`, `extract`, `volk`, `pe-parse`, `dxbc`) | `lsfg-vk` / FrankBarretta, Trail of Bits, Arseny Kapoulkine, DXVK contributors | MIT & zlib/libpng | [lsfg-vk-MIT.txt](lsfg-vk-MIT.txt) | Vendored under `android/jni/third_party/lsfgvk/` for optional Android Vulkan frame generation using the player's own `Lossless.dll` (no proprietary shaders included) |
+## Part of the source or the APK
+
+| Component | Author | License | How it is used |
+|---|---|---|---|
+| DXVK-Native 1.9.2b (`libdxvk_d3d9.so`) | Philip Rebohle, Joshua Ashton and DXVK contributors | zlib/libpng, [DXVK-zlib.txt](DXVK-zlib.txt) | Translates Direct3D 9 to Vulkan on Android. Built from the official sources. **Altered:** `android/jni/dxvk_patches/` holds our changed copies of DXVK files, our additions, and a patch for the other files. |
+| Direct3D 9 headers in DXVK-Native | Jason Edmeades and the Wine project | LGPL-2.1-or-later | Declarations only, at compile time |
+| Vulkan headers | The Khronos Group | Apache-2.0 | Declarations only, at compile time |
+| SDL2 2.30.9 (`libSDL2.so`, `org.libsdl.app`) | Sam Lantinga and SDL contributors | zlib, [SDL2-zlib.txt](SDL2-zlib.txt) | Window, input and audio on Android. Unmodified. |
+| `libadrenotools`, `linkernsbypass` | Billy Laws | BSD-2-Clause, [libadrenotools-BSD-2-Clause.txt](libadrenotools-BSD-2-Clause.txt) | Loads the player's own Vulkan driver. In `android/jni/third_party/libadrenotools/`. |
+| `lsfg-vk-android` with `volk`, `pe-parse` and the DXVK shader compiler | `lsfg-vk` / FrankBarretta, Arseny Kapoulkine, Trail of Bits, DXVK contributors | MIT and zlib/libpng, [lsfg-vk-MIT.txt](lsfg-vk-MIT.txt) | Optional frame generation with the player's own `Lossless.dll`. In `android/jni/third_party/lsfgvk/`. No proprietary shaders are included. |
+| FidelityFX Super Resolution 1.0 | Advanced Micro Devices, Inc. | MIT, [FidelityFX-FSR-MIT.txt](FidelityFX-FSR-MIT.txt) | `android/jni/shaders/fsr_easu.frag` and `fsr_rcas.frag` implement its EASU and RCAS passes. |
+| XRC (`ps4star/XRC`) | ps4star | Unlicense (public domain), [XRC-Unlicense.txt](XRC-Unlicense.txt) | Faster versions of game functions, adapted in `runtime/loader/xrc_bvh_simd_overrides.c`, `xrc_crt_zlib_overrides.c` and `xrc_compat.h`. |
+
+## Used while building
+
+| Component | Author | License | How it is used |
+|---|---|---|---|
+| Capstone | Capstone project | BSD-3-Clause | Disassembler for `tools/recomp/` and `tools/verify/`, installed as a Python package |
+
+## Read as a reference
+
+No code of these projects is part of `ff13-recomp`.
+
+| Project | Author | License | What we learned from it |
+|---|---|---|---|
+| `Skyrim_Android` | Toby Tomkinson | Own terms | How a recompiled 32-bit Windows game can run on Android: CPU state in a C struct, a 4 GiB memory window, Direct3D 9 through DXVK. |
+| `pcrecomp` | sp00nz | MIT, [pcrecomp-MIT.txt](pcrecomp-MIT.txt) | Patterns for replacing Win32 and Bink functions |
+
+Early versions of `ff13-recomp` used the lifter of `Skyrim_Android` and code derived from its CPU helpers, audio mixer, heap, Direct3D 9 bridge generator and function discovery, and were built with its copy of DXVK. All of it was replaced by our own implementation on 23 December 2026, written from the Intel, Microsoft and DirectX SDK documentation and from the recorded behaviour of the old code, which it reproduces. It is a rewrite checked by equivalence tests, not a formal clean-room process.
