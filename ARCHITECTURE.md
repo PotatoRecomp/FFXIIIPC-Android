@@ -100,6 +100,7 @@ Every file in `ff13-recomp` belongs to one strictly defined top-level directory.
 - **Threads & TIB:** Each guest thread owns a dedicated guest stack, `CPU` context, and simulated TIB (`FS:[0]` SEH chain, `FS:[0x18]` self pointer, `FS:[0x24]` TID, `FS:[0x2C]` TLS array).
 - **Bring-Up Diagnostics (mandatory from M2.3):**
   - Vectored Exception Handler (Windows) / POSIX signal handler (Android `diag_posix.c`) dumping guest EIP, 8 GPRs, flags, guest stack trace, and full native ARM64 host context (thread name, `si_code`, `PC`/`LR`/`SP`/`FP`/`PSTATE`/`X0..X30`, `dladdr()` module+offset, 24-frame `_Unwind_Backtrace`), then re-raising the fatal signal for Android `debuggerd` tombstone capture (`last_crash_tombstone.pb`).
+  - Freeze recorder (Android `diag_posix.c`): when no frame is presented for 5 s, and again at 15 s, the call stacks of the present, DXVK and engine threads are logged as `[freeze]`. Paused and minimised games are ignored.
   - Fixed-size ICALL ring buffer (32–64 entries) with fail-fast logging on any unresolved indirect call target.
   - Unconditional logging of failed `CreateFileA` / `FindFirstFileA` calls, DXVK diagnostic logs (`Logs/*_d3d9.log`), and runtime CLI trace flags (`--firsthit`, `--calltrace`).
 

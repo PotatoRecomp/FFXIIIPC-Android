@@ -13,7 +13,7 @@ Permanent, reusable automation scripts for the `ff13-recomp` static recompilatio
 | `recomp/lift_opt.py` | Text passes over the lifted C: address folding, `.rdata` literals, register copies per `abi_plan.py`; used by `lift.py` (`--plain` skips it) | `generated/lifted/` |
 | `recomp/lift_bink2.py` | Static recompilation driver for `bink2w32.dll` (`KB2i`, relocated to `0x04000000`, `659` functions) | `generated/lifted/bink2_lifted.c` |
 | `verify/difftest.py` | Hardware x86-32 silicon (`clang-cl -m32`) vs lifted 64-bit C (`clang-cl` x64) bit-for-bit difftest | `build/tests/difftest/` |
-| `build/` | Host Windows, Android NDK (Release/Beta/PGO/ThinLTO), D3D9 bridge, and FSR SPIR-V build scripts | `build/win/`, `build/android/` |
+| `build/` | Host Windows, Android NDK (Release/Beta/PGO/ThinLTO), D3D9 bridge, and FSR SPIR-V build scripts. `build_android.ps1 -ArmV80` builds the APK for ARMv8.0 phones | `build/win/`, `build/android/` |
 
 ## Rules
 - All scripts must import paths and binary constants from `tools/paths.py`.

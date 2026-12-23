@@ -414,27 +414,33 @@ Semua jumlah dan nama fungsi di bawah **diukur langsung** dari Import Directory 
   - [x] **Beta 26 — launcher:** UI Indonesia/Inggris, deteksi GPU ulang sekali per update, default dan tier resolusi baru.
   - [ ] **Beta 26 — belum terbukti di HP:** penempatan worker Dimensity 8500 dan LSFG coba ulang SPIR-V 1.3 di driver Mali `40.0.0`.
   - **Log lapangan Beta 26 (6 HP, #R90):** Xiaomi 15T Pro rata-rata `52 FPS` selama 26 menit (720p), POCO F6 `39–53 FPS`, Infinix Hot 20S `22–34 FPS`, Redmi 14C `17–35 FPS`. Redmi Note 11 dan Redmi Note 12 4G force close (`SIGILL`, lihat Rencana Berikutnya nomor 1).
-- [~] **M7.18 (Beta 27 — SEDANG DIKERJAKAN):**
+- [~] **M7.18 (Beta 27 — DIBAGIKAN KE TIM INTERNAL; dua butir terakhir baru ikut di Beta 28):**
   - [x] **Seed shader `18.045` -> `22.747` pipeline (`47b5afd`):** marker Hybrid `Full-v12`. Di Redmi `2209116AG`, update dari Beta 26 hanya menjalankan delta pre-compile, sekitar `1:45` (compile penuh `238 s`).
   - [x] **Unggah buffer HUD per rentang (`63d084e`):** hanya vertex HUD baru yang disalin, bukan 350 KB per elemen. Aktif di `Stock-Mali-Legacy` dan `Stock-Adreno-6xx`. A/B di Redmi `2209116AG`: 3D `40,5 -> 41,9 FPS` (53 pasang), salinan di layar hasil battle `3,2 -> 0,04 ms`.
   - [x] **Tombol A/B `HUD Buffer Upload` (`3c97025`)** di Setelan DXVK Lanjutan.
   - [x] **State D3D9 mubazir dihentikan di pengirim (`7a4aa45`):** ~100 panggilan per objek tidak lagi menempuh tiga lapis fungsi. A/B di Redmi `2209116AG`: 3D `43,0 -> 44,0 FPS` (76 pasang). Belum diuji di Mali.
   - [x] **Rencana register antar fungsi (`1157344`):** register hanya disalin di sekitar panggilan kalau nilainya masih dipakai, alamat dilipat, `.rdata` jadi literal. Redmi `2209116AG`: `43,3 -> 45,6 FPS` (6 lawan 5 run), siklus CPU `-8,9%`, APK `146,5 -> 131,0 MB`. `difftest` `62/62`, build pemeriksa `0` pelanggaran sampai satu battle. Belum diuji di Mali.
   - [x] **Profil PGO yang tidak cocok kini menggagalkan build Android (`d08dc95`).**
+- [~] **M7.19 (Beta 28 — DIBAGIKAN KE TIM INTERNAL):**
+  - [x] **SKIP di Edisi Lite cukup satu tap (`5a30274`):** lolos di Redmi `2209116AG`, di batas 30 FPS dan tanpa batas.
+  - [~] **APK ARMv8.0 dan cek CPU (`85edf86`):** build dan pemeriksaan instruksi selesai, belum dites di Snapdragon 680/685.
+  - [~] **Peringatan LSFG di bawah 20 FPS (`523d507`):** belum dilihat di HP.
+  - [~] **Shader objek yang tampil didahulukan di Stock-PowerVR (`fa2c28f`):** uji pemilihan jalur `5/5`, belum dites di HP PowerVR.
+  - [~] **Batas waktu untuk semua tunggu LSFG (`8e89b65`):** tes tiruan `18/18`, LSFG 2x di Redmi `38 -> 76 FPS`. Belum dites di Mali-G52 yang macet.
+  - [x] **Kunci device DXVK lebih ringan (`2fc4a82`):** CPU `-0,9%`, FPS `+0,3%` (dalam derau) di Redmi. Dipertahankan atas keputusan user, HP lain masih perlu dibandingkan.
+  - [x] **Pencatat beku `[freeze]` (`2f7789c`).**
+  - [x] **Kajian thread D3D9 terpisah:** tidak dikerjakan. Perkiraan realistis `0` sampai `+6%` FPS dengan risiko tinggi.
   - [ ] Sisanya ada di "Rencana Berikutnya".
 
 ### Rencana Berikutnya
 
-**Untuk Beta 27, sesuai urutan pengerjaan:**
-1. [ ] **Force close di CPU ARMv8.0:** APK dibangun untuk ARMv8.2, sehingga instruksi atomik `CASALB` memicu `SIGILL` di Snapdragon 680/685. Buat APK ARMv8.0 terpisah dan cek CPU sebelum pre-compile. Selesai bila salah satu HP pelapor bisa masuk ke game.
-2. [ ] **Tombol SKIP malah membuka PAUSE di Edisi Lite (`TouchOverlayView.java`):** SKIP dikirim sebelum menu PAUSED siap. Selesai bila satu tap melewati cutscene, dengan batas 30 FPS maupun tanpa batas.
-3. [ ] **Karakter hilang di Stock-PowerVR (`dxvk_graphics_async.cpp`):** dahulukan shader yang sedang tampil. Penyebabnya masih dugaan kuat. Cache pipeline tetap tidak boleh disimpan ke disk di jalur ini.
-4. [ ] **Peringatan LSFG** bila FPS asli di bawah 20.
-5. [ ] **Uji unggah buffer HUD, penghentian state mubazir, dan rencana register di Mali** (Helio G96/G99 atau Redmi 14C).
-6. [ ] **Build dan uji akhir Beta 27** di Redmi `2209116AG`, termasuk minimalkan lalu buka lagi.
+**Setelah Beta 28, sesuai urutan pengerjaan:**
+1. [ ] **Latar judul hitam:** sekitar `1` dari `8` peluncuran di Redmi `2209116AG`, `0` dari `69` di host Windows. Buffer indeks kecil yang disalin ke GPU sekali saja tidak menggambar apa pun. Selesai bila 60 peluncuran berturut-turut normal.
+2. [ ] **GPU crash saat boot (`VK_ERROR_DEVICE_LOST`):** `4` dari `80` peluncuran dengan LSFG 2x di build sebelum Beta 28. Cari sebabnya, dan siapkan mulai ulang otomatis sebagai cadangan. Selesai bila 100 peluncuran berturut-turut lolos.
+3. [ ] **Hasil tes Beta 28 dari tim internal:** FPS di Mali (buffer HUD, state mubazir, rencana register, kunci DXVK), LSFG di Mali-G52, SKIP, APK ARMv8.0, dan karakter di PowerVR.
+4. [ ] **PGO dan ThinLTO untuk `libdxvk_d3d9.so`:** sekarang masih `-O2` biasa. Perkiraan `+1` sampai `+2%` FPS, belum diukur.
 
 **Masih ditelusuri:**
-- [ ] Game membeku saat dibuka di `1` dari `70` peluncuran Beta 27 (Redmi `2209116AG`), tepat setelah thread game dibuat. Selesai bila 100 peluncuran berturut-turut lolos.
 - [ ] Pipeline masih dibuat di tengah game setelah pre-compile (Helio G99: `3.534` pipeline, `74 s` dalam sekitar 1 jam), dan hasil pre-compile tidak selalu dikenali cache driver.
 - [ ] PanVK lebih patah-patah daripada driver bawaan di Mali-G52, meski FPS stabilnya setara.
 - [ ] Karakter berkedip saat gerakan cepat di Infinix X6882 (PanVK). Menunggu log Beta 26.
@@ -501,3 +507,4 @@ Setiap item di bawah **dilarang ditebak** — wajib diisi setelah diukur di mile
 | `2026-12-22` | Sesi 27 | **Beta 26 — Precompile Usang, Worker Dimensity 8500 & Fallback LSFG** | Nomor varying tetap sehingga shader pre-compile cocok dengan game (`5.789/5.793`), marker Hybrid `Full-v11` (satu pre-compile penuh; Turnip GPL & PowerVR tidak terpengaruh), worker dilepas dari 4 core besar hanya bila `little_cap >= 50%`, LSFG coba ulang SPIR-V 1.3 setelah device lost, auto-detect GPU sekali per update, UI Indonesia/Inggris, telemetri `copy_ms/f`, dan fix layar hitam setelah diminimalkan (lock audio SDL + surface baru). | APK `ff13-beta26-android-arm64.apk` (`exit code 0`); sebagian terverifikasi di Redmi `2209116AG`. |
 | `2026-12-22..23` | Sesi 28 | **Beta 27 (berjalan) — Seed `22.747` & Unggah Buffer HUD per Rentang** | Analisis laporan Telegram #R90 (6 HP), profil thread utama di Redmi (3D 43%, logika game 32%, HUD 8%), seed dan marker `Full-v12`, state D3D9 mubazir dihentikan di pengirim, buffer HUD hanya mengirim vertex baru di `Stock-Mali-Legacy`/`Stock-Adreno-6xx`, tombol A/B. | APK uji `ff13-beta27-android-arm64.apk` (`139.67 MB`, `code 27`, `exit code 0`); model batcher `82.234` draw `0` salah, kebijakan jalur `13/13`; live di Redmi `2209116AG`, belum diuji di Mali. |
 | `2026-12-23` | Sesi 29 | **Beta 27 (berjalan) — Rencana Register Antar Fungsi & Penjaga PGO** | Riset metode rekompiler lain (XRC), sebab gagalnya percobaan lifter sebelumnya ditemukan (profil PGO dibuang diam-diam), `abi_plan.py` + `lift_opt.py`, build pemeriksa `FF13_ABI_CHECK`, `difftest` memakai kelas lifter yang sama dengan game. | `difftest` `62/62`; build Android dan Windows `exit code 0`; Redmi `2209116AG` `43,3 -> 45,6 FPS`, 70 peluncuran per versi; laporan Beta 25–27 dari 4 HP dicatat, LSFG macet di Mali-G52 belum dikerjakan. |
+| `2026-12-23` | Sesi 30 | **Beta 28 — SKIP, APK ARMv8.0, Batas Waktu LSFG & Pencatat Beku** | SKIP satu tap lewat runtime, APK `-ArmV80` dan cek CPU, peringatan LSFG, shader objek tampil didahulukan di PowerVR, semua tunggu LSFG dibatasi, kunci device DXVK lebih ringan, pencatat `[freeze]`. Thread D3D9 dikaji dan tidak dikerjakan. Beku saat boot terbukti GPU crash (`VK_ERROR_DEVICE_LOST`), latar judul hitam dipersempit ke buffer indeks kecil. | APK biasa `124.92 MB` dan ARMv8.0 `124.97 MB` (`code 28`, `exit code 0`); live di Redmi `2209116AG`: judul, lapangan, LSFG, minimalkan. Battle di build ini, Mali, PowerVR, dan HP ARMv8.0 belum diuji. |

@@ -8,7 +8,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 
 ## [Unreleased]
 
+### Fixed
+- **SKIP Opened PAUSE in Lite Edition ([platform_sdl.c](runtime/platform/platform_sdl.c), [TouchOverlayView.java](android/app/src/main/java/com/shiinobu/ff13/TouchOverlayView.java)):**
+  - Root cause: one tap sent PAUSE and `250 ms` later SKIP. The game ignores SKIP until its PAUSED menu has finished opening, and that time depends on the frame rate.
+  - The runtime now runs the sequence once per input poll: PAUSE for at least `70 ms` and 3 presents, then SKIP again and again until the dummy movie closes. It presses PAUSE again after `4 s` and gives up after `11 s`.
+  - Live on Redmi `2209116AG`, opening movie, one tap: closed at the 30 FPS limit (`1/1`) and without a limit (`2/2`, `2.35` and `2.39 s`).
+- **LSFG Could Freeze the Game Forever ([ff13_lsfg.cpp](android/jni/ff13_lsfg.cpp), [framegen](android/jni/third_party/lsfgvk/framegen)):**
+  - Reported on Mali-G52 (realme RMX3710, driver `32.1.0`): `3` of `11` launches with LSFG on stayed black after frame 2. From the code: the worker waited in `vkDeviceWaitIdle` without a limit and `dxvk-submit` waited for the worker.
+  - Limits are now `2 s` (DXVK fences), `3 s` (one LSFG job) and `6 s` (worker). After a timeout or a final device loss LSFG stays off until the game restarts, the overlay shows the reason and the game goes on.
+  - Host test of the real source with a mock driver `18/18`; the old source hangs in the same scenario. Live on Redmi `2209116AG`: 2x runs at `38 -> 76 FPS`, switching 4x / Off / 2x and `5/5` returns from the background work. Not verified on the frozen phone. Why its driver rejects the LSFG job (`error -4`) is unknown.
+- **PowerVR Characters Waited Behind Old Shaders ([dxvk_graphics_async.cpp](android/jni/dxvk_patches/dxvk_graphics_async.cpp), [ff13_gpu_profile.h](android/jni/dxvk_patches/ff13_gpu_profile.h)):** the async pipeline queue takes jobs that a draw asked for within the last `250 ms` first. `asyncVisibleFirst` is on for `Stock-PowerVR` only (policy test `5/5`). Not verified on a PowerVR phone.
+
 ### Changed
+- **Cheaper D3D9 Device Lock ([sync_recursive_tp.cpp](android/jni/dxvk_patches/sync_recursive_tp.cpp), [android/jni/CMakeLists.txt](android/jni/CMakeLists.txt)):** DXVK takes this lock about `5,600` times per frame and looked up the thread id through emulated TLS each time. It now uses the thread pointer register, and calls inside `libdxvk_d3d9.so` skip the PLT (`-Bsymbolic-functions`).
+  - Lock test on the phone with 2, 4 and 8 threads: `0` errors, `20.1 -> 14.0 ns` per lock and unlock. The exported symbols are unchanged.
+  - Redmi `2209116AG`, 5 against 3 alternating runs: main thread `16.33 -> 16.18 ms` per frame (`-0.9%`), cycles `-1.3%`, instructions `-2.8%`, FPS `46.14 -> 46.28` (within noise). Kept for all GPU paths, other phones still have to be compared.
 - **Built-In Shader Seed `18,045 -> 22,747` Pipelines ([ff13_seed.dxvk-cache](android/app/src/main/assets/ff13_seed.dxvk-cache), [AppSettings.java](android/app/src/main/java/com/shiinobu/ff13/AppSettings.java)):** merged `4,702` new pipelines from the cache of a player who finished the game (`Rara`, Infinix X6837, Mali-G57). `2,495` of them use `1,279` VS/PS pairs the seed did not have, `2,207` are new states of known pairs.
   - All `1,265` new shaders exist in the game data (SHA-1 match) and use only varyings of the fixed location table. `22,747` unique entries, `0` duplicates, `0` SHA-1 errors, old entries unchanged and first (`5,886,657 B`).
   - The Hybrid marker moves to `Full-v12`. A `Full-v11` cache (Beta 26) takes the delta run and compiles only the new pipelines. Turnip GPL is not affected.
@@ -40,10 +54,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 - **`difftest.py`:** tests the lifter class the game uses instead of its own copy, and adds 7 stack-frame and base+displacement cases and 9 call graphs. `62/62 PASSED` against x86-32 hardware. Seven deliberate errors in the register plan are all caught.
 
 ### Added
+- **APK for ARMv8.0 Phones ([build_android.ps1](tools/build/build_android.ps1), [CpuCheck.java](android/app/src/main/java/com/shiinobu/ff13/CpuCheck.java)):** `-ArmV80` builds `ff13-beta28-armv80-android-arm64.apk`. The normal APK needs ARMv8.2 and stopped with `SIGILL` (`CASALB`) on Snapdragon 680 and 685.
+  - All libraries scanned: newer instructions remain only in the runtime-checked `__aarch64_*` helpers. The normal APK uses them in more than `1,000` functions.
+  - The normal APK checks the CPU before any native code runs and names the APK the phone needs (detection `6/6`). Neither has been seen on an ARMv8.0 phone.
+- **LSFG Warning ([SettingsPanel.java](android/app/src/main/java/com/shiinobu/ff13/SettingsPanel.java)):** the in-game LSFG menu says so when the game itself runs below `20 FPS`, where frame generation usually lowers it further. Not seen on a phone yet.
+- **Freeze Recorder ([diag_posix.c](runtime/loader/diag_posix.c)):** when no frame is presented for `5 s`, and again at `15 s`, the log gets the call stacks of the present, DXVK and engine threads (`[freeze]`). Paused and minimised games are ignored. Tested on the phone with a stand-in program; `0` false records during `20 s` in the background.
 - **Register Plan Check Build (`FF13_ABI_CHECK`, `lift.py --abi-check`):** dead registers are filled with junk, `.rdata` after the import table is write-protected, and each claim of the plan that the running game contradicts is logged as `[abi] VIOLATION`. Windows host, field and one battle: `0` violations. Normal builds contain none of this code.
 
 ### Known Issues
-- **Rare Freeze at Start-Up:** on Redmi `2209116AG` the shipped Beta 27 test build stopped after frame 5 in `1` of `70` launches, right after the game created its threads. The cause is unknown.
+- **Freeze at Start-Up Is a GPU Crash:** caught `4` times in `80` launches on Redmi `2209116AG` (Adreno 618 stock, LSFG 2x), each with `Command submission failed: VK_ERROR_DEVICE_LOST` after frame 4. DXVK then drops the work and the main thread waits forever. All four were in the build before the LSFG and lock changes, `0` of `40` after them, which can still be chance. Why the GPU crashes is unknown.
+- **Black Title Background:** in about `1` of `8` launches on the same phone the title shows only its menu text. Older than this version (`6/40` before, `4/40` after these changes), also without LSFG, and never on the Windows host (`0/69`).
+  - Draws 2 to 37 leave no pixel although their state equals a normal launch. They use small index buffers that DXVK copies to the GPU once; the menu text uses directly mapped ones. Texture data (`728` uploads) is identical in both cases.
+  - Ruled out: LSFG, the background shader worker, and CPU cache lines that were not written back. Restarting the game helps.
 
 ---
 
