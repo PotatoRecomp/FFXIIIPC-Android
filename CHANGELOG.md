@@ -28,7 +28,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
   - The wrappers and the proxy methods now ask the bridge first (`rt_d3d9_is_set_*`, same comparison as the existing filter) and return when the device already has the value. `FF13_STATE_SKIP=0` turns this off.
   - State that reaches the driver is unchanged (`states/f`, `consts/f` and `dedup/f` equal). Applies to all GPU paths: it is CPU work before the driver.
   - Live on Redmi `2209116AG` (Adreno 618 stock, 480p, no FPS cap, alternating every 120 frames): 3D `43.0 -> 44.0 FPS` (`+2.2%`, `76` pairs, `-0.49 +/- 0.05 ms` per frame). Windows host main thread `6.2 -> 5.9 ms`. Not verified on Mali.
-- **`difftest.py`:** 7 new stack-frame and base+displacement cases, `53/53 PASSED` against x86-32 hardware.
+- **Lifted Code Copies Registers Only Where They Matter ([abi_plan.py](tools/recomp/abi_plan.py), [lift_opt.py](tools/recomp/lift_opt.py), [lift.py](tools/recomp/lift.py), [lift_prelude.h](runtime/cpu/lift_prelude.h)):**
+  - The lifter copied all eight general registers, and every xmm register the function used, to and from `CPU` around each of its `260,052` direct and `39,401` pointer calls.
+  - `abi_plan.py` analyses the whole program: which of ebx, ebp, esi and edi a function returns unchanged, how many argument bytes it removes, and which registers are read after a call. `esp` after the call is known for `50,271` of `61,928` functions, `94%` of the calls in the PGO profile. In the `400` hottest functions the emitted copies fell to `35%` (stores) and `53%` (loads).
+  - `lift_opt.py` applies the plan, folds base+displacement addresses into one load or store, and turns reads of `.rdata` after the import table into literals.
+  - Calls through pointers follow the x86 conventions and pass nothing in xmm. That last part is a property of this game, checked over the whole image: the only two places that read xmm after a pointer call are junk bytes.
+  - Live on Redmi `2209116AG` (Adreno 618 stock, 480p, no FPS cap, `1.555 GHz`, HUD upload `Range`, alternating runs at the save point): `43.3 -> 45.6 FPS` (`+5.2%`, 6 against 5 runs, ranges do not overlap), CPU cycles per frame `-8.9%`, instructions `-12.8%`. Windows host `5.72 -> 5.05 ms` per frame (4 pairs). `libmain.so` `84.0 -> 68.5 MB`, APK `146.5 -> 131.0 MB`.
+  - Field, tutorial, one battle and dialogue looked correct on the phone. Start-up stalls: `1` of `70` launches both before and after. Not verified on Mali, in long sessions or in other chapters.
+  - `lift.py --plain` gives the previous output byte for byte (line endings aside). A full lift takes `212 s` instead of `139 s`.
+- **Lost PGO Data Is Now a Build Error ([android/jni/CMakeLists.txt](android/jni/CMakeLists.txt)):** clang drops the profile of a function whose statement structure changed, and the warning was silenced. An earlier version of the address folding lost the profile of `376` of `669` functions in one chunk that way, which hid its gain. All `64` chunks match now.
+- **`difftest.py`:** tests the lifter class the game uses instead of its own copy, and adds 7 stack-frame and base+displacement cases and 9 call graphs. `62/62 PASSED` against x86-32 hardware. Seven deliberate errors in the register plan are all caught.
+
+### Added
+- **Register Plan Check Build (`FF13_ABI_CHECK`, `lift.py --abi-check`):** dead registers are filled with junk, `.rdata` after the import table is write-protected, and each claim of the plan that the running game contradicts is logged as `[abi] VIOLATION`. Windows host, field and one battle: `0` violations. Normal builds contain none of this code.
+
+### Known Issues
+- **Rare Freeze at Start-Up:** on Redmi `2209116AG` the shipped Beta 27 test build stopped after frame 5 in `1` of `70` launches, right after the game created its threads. The cause is unknown.
 
 ---
 

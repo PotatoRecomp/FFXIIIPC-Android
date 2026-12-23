@@ -63,7 +63,7 @@ D:\Data\Vscode\ff13-recomp\
 ├── docs/                      (ada, git-ignored sementara) Catatan riset & census lokal
 ├── refs/                      (ada, git-ignored) pcrecomp/, Skyrim_Android/, mafia2-re/, nfsmwpc-recompiled/ (read-only)
 ├── config/                    (ada) ff13/{ff13_config.json, overrides.json}, reports/{discovery_summary,opcode_audit,lift_summary}.json
-├── tools/                     (ada) paths.py, recomp/{pe_analyze,discover,audit_opcodes,lift,lift_bink2}.py, verify/difftest.py, build/
+├── tools/                     (ada) paths.py, recomp/{pe_analyze,discover,audit_opcodes,lift,abi_plan,lift_opt,lift_bink2}.py, verify/difftest.py, build/
 ├── generated/                 (git-ignored) analysis/, lifted/, cache/, data/, logs/, packages/, runs/, tasks/
 ├── runtime/                   (ada) Host/Android runtime C11/C++20:
 │   ├── cpu/                         CPU state struct, flags, x87, SSE1/SSE2, simulated TIB (FS:[0])
@@ -419,6 +419,8 @@ Semua jumlah dan nama fungsi di bawah **diukur langsung** dari Import Directory 
   - [x] **Unggah buffer HUD per rentang (`63d084e`):** hanya vertex HUD baru yang disalin, bukan 350 KB per elemen. Aktif di `Stock-Mali-Legacy` dan `Stock-Adreno-6xx`. A/B di Redmi `2209116AG`: 3D `40,5 -> 41,9 FPS` (53 pasang), salinan di layar hasil battle `3,2 -> 0,04 ms`.
   - [x] **Tombol A/B `HUD Buffer Upload` (`3c97025`)** di Setelan DXVK Lanjutan.
   - [x] **State D3D9 mubazir dihentikan di pengirim (`7a4aa45`):** ~100 panggilan per objek tidak lagi menempuh tiga lapis fungsi. A/B di Redmi `2209116AG`: 3D `43,0 -> 44,0 FPS` (76 pasang). Belum diuji di Mali.
+  - [x] **Rencana register antar fungsi (`1157344`):** register hanya disalin di sekitar panggilan kalau nilainya masih dipakai, alamat dilipat, `.rdata` jadi literal. Redmi `2209116AG`: `43,3 -> 45,6 FPS` (6 lawan 5 run), siklus CPU `-8,9%`, APK `146,5 -> 131,0 MB`. `difftest` `62/62`, build pemeriksa `0` pelanggaran sampai satu battle. Belum diuji di Mali.
+  - [x] **Profil PGO yang tidak cocok kini menggagalkan build Android (`d08dc95`).**
   - [ ] Sisanya ada di "Rencana Berikutnya".
 
 ### Rencana Berikutnya
@@ -428,10 +430,11 @@ Semua jumlah dan nama fungsi di bawah **diukur langsung** dari Import Directory 
 2. [ ] **Tombol SKIP malah membuka PAUSE di Edisi Lite (`TouchOverlayView.java`):** SKIP dikirim sebelum menu PAUSED siap. Selesai bila satu tap melewati cutscene, dengan batas 30 FPS maupun tanpa batas.
 3. [ ] **Karakter hilang di Stock-PowerVR (`dxvk_graphics_async.cpp`):** dahulukan shader yang sedang tampil. Penyebabnya masih dugaan kuat. Cache pipeline tetap tidak boleh disimpan ke disk di jalur ini.
 4. [ ] **Peringatan LSFG** bila FPS asli di bawah 20.
-5. [ ] **Uji unggah buffer HUD dan penghentian state mubazir di Mali** (Helio G96/G99 atau Redmi 14C).
+5. [ ] **Uji unggah buffer HUD, penghentian state mubazir, dan rencana register di Mali** (Helio G96/G99 atau Redmi 14C).
 6. [ ] **Build dan uji akhir Beta 27** di Redmi `2209116AG`, termasuk minimalkan lalu buka lagi.
 
 **Masih ditelusuri:**
+- [ ] Game membeku saat dibuka di `1` dari `70` peluncuran Beta 27 (Redmi `2209116AG`), tepat setelah thread game dibuat. Selesai bila 100 peluncuran berturut-turut lolos.
 - [ ] Pipeline masih dibuat di tengah game setelah pre-compile (Helio G99: `3.534` pipeline, `74 s` dalam sekitar 1 jam), dan hasil pre-compile tidak selalu dikenali cache driver.
 - [ ] PanVK lebih patah-patah daripada driver bawaan di Mali-G52, meski FPS stabilnya setara.
 - [ ] Karakter berkedip saat gerakan cepat di Infinix X6882 (PanVK). Menunggu log Beta 26.
@@ -497,3 +500,4 @@ Setiap item di bawah **dilarang ditebak** — wajib diisi setelah diukur di mile
 | `2026-12-22` | Sesi 26 | **Beta 25 — Fix Dialog FMV, Kebocoran Tekstur Semua GPU & Crash Relaunch PowerVR** | `GetDeviceDetails()` melapor layout mastering voice (trek tengah FMV tidak lagi bervolume 0), `bridge_call()` meneruskan `REFGUID` dengan benar (tekstur kini dibebaskan: `0/281` -> `65/412` di host), `volatilePipelineCache` khusus `Stock-PowerVR`, race `com_Release()` ditutup, `compactMemory` membatasi kebijakan memori Beta 24 ke `Stock-Mali-Legacy`, telemetri `relock_ms`. | APK `ff13-beta25-android-arm64.apk` (`exit code 0`), uji `32/32 PASSED`; belum diverifikasi di perangkat Android. |
 | `2026-12-22` | Sesi 27 | **Beta 26 — Precompile Usang, Worker Dimensity 8500 & Fallback LSFG** | Nomor varying tetap sehingga shader pre-compile cocok dengan game (`5.789/5.793`), marker Hybrid `Full-v11` (satu pre-compile penuh; Turnip GPL & PowerVR tidak terpengaruh), worker dilepas dari 4 core besar hanya bila `little_cap >= 50%`, LSFG coba ulang SPIR-V 1.3 setelah device lost, auto-detect GPU sekali per update, UI Indonesia/Inggris, telemetri `copy_ms/f`, dan fix layar hitam setelah diminimalkan (lock audio SDL + surface baru). | APK `ff13-beta26-android-arm64.apk` (`exit code 0`); sebagian terverifikasi di Redmi `2209116AG`. |
 | `2026-12-22..23` | Sesi 28 | **Beta 27 (berjalan) — Seed `22.747` & Unggah Buffer HUD per Rentang** | Analisis laporan Telegram #R90 (6 HP), profil thread utama di Redmi (3D 43%, logika game 32%, HUD 8%), seed dan marker `Full-v12`, state D3D9 mubazir dihentikan di pengirim, buffer HUD hanya mengirim vertex baru di `Stock-Mali-Legacy`/`Stock-Adreno-6xx`, tombol A/B. | APK uji `ff13-beta27-android-arm64.apk` (`139.67 MB`, `code 27`, `exit code 0`); model batcher `82.234` draw `0` salah, kebijakan jalur `13/13`; live di Redmi `2209116AG`, belum diuji di Mali. |
+| `2026-12-23` | Sesi 29 | **Beta 27 (berjalan) — Rencana Register Antar Fungsi & Penjaga PGO** | Riset metode rekompiler lain (XRC), sebab gagalnya percobaan lifter sebelumnya ditemukan (profil PGO dibuang diam-diam), `abi_plan.py` + `lift_opt.py`, build pemeriksa `FF13_ABI_CHECK`, `difftest` memakai kelas lifter yang sama dengan game. | `difftest` `62/62`; build Android dan Windows `exit code 0`; Redmi `2209116AG` `43,3 -> 45,6 FPS`, 70 peluncuran per versi; laporan Beta 25–27 dari 4 HP dicatat, LSFG macet di Mali-G52 belum dikerjakan. |
