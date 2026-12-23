@@ -3,7 +3,7 @@
 > Tanggal handoff: **2026-12-23**  
 > Repo: `https://github.com/PotatoRecomp/FFXIIIPC-Android` (privat, branch `main`). Push hanya kalau user memintanya. Pada 23 Desember `AGENTS.md` dihapus dari seluruh riwayat, jadi semua kode commit berubah; dokumen sudah memakai kode yang baru.  
 > Referensi wajib: [`RULES.md`](RULES.md), [`ARCHITECTURE.md`](ARCHITECTURE.md), [`CHANGELOG.md`](CHANGELOG.md), [`ROADMAP.md`](ROADMAP.md), [`LICENSES/`](LICENSES/).  
-> Lisensi proyek: **GPLv3** ([`LICENSE`](LICENSE), `GPL-3.0-only`). Masih terbuka: berkas turunan `Skyrim_Android` butuh izin penulisnya atau ditulis ulang, daftarnya di [`LICENSES/README.md`](LICENSES/README.md).
+> Lisensi proyek: **GPLv3** ([`LICENSE`](LICENSE), `GPL-3.0-only`). Kode turunan `Skyrim_Android` sudah ditulis ulang pada 23 Desember; proyek itu kini hanya referensi. Kode baru sudah diuji di Redmi dan Windows, belum di Mali, PowerVR, dan HP ARMv8.0. DXVK dan SDL2 dibangun dari sumber resminya (`refs/dxvk-native`, `refs/SDL2`, perintah clone di README) dengan perubahan di `android/jni/dxvk_patches/`. Komponen pihak ketiga ada di [`LICENSES/THIRD-PARTY-NOTICES.md`](LICENSES/THIRD-PARTY-NOTICES.md).
 
 ---
 

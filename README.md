@@ -132,7 +132,11 @@ Beta builds check channel status online against [`shiinobu/ff13-beta-android`](h
 - Your own legal PC copy of *Final Fantasy XIII* (`FF13_EXE` pointing to `white_data/prog/win/bin/ffxiiiimg.exe`)
 - Python 3.10+ with `capstone` (`pip install capstone`)
 - Visual Studio 2022 Build Tools with Clang-CL (`clang-cl` x86 & x64), CMake, and Ninja
-- Local read-only clone of `Skyrim_Android` at `refs/Skyrim_Android/` (used by `tools/recomp/lift.py` and the out-of-tree DXVK/SDL2 Android build)
+- For Android APKs: the official sources of DXVK-Native and SDL2
+  ```bash
+  git clone --depth 1 --branch native-1.9.2b https://github.com/Joshua-Ashton/dxvk-native refs/dxvk-native
+  git clone --depth 1 --branch release-2.30.9 https://github.com/libsdl-org/SDL refs/SDL2
+  ```
 - For Android APKs: Android SDK (`platforms/android-34`, `build-tools/34.0.0`), Android NDK 28+, and JDK 17
 
 ### 1. Recompile Game Binaries (`ffxiiiimg.exe` & `bink2w32.dll`)
@@ -188,10 +192,10 @@ The Android build stops with an error when the lifted code no longer matches the
 
 ## Credits & Licenses
 
-See [LICENSES/THIRD-PARTY-NOTICES.md](LICENSES/THIRD-PARTY-NOTICES.md) and [LICENSES/README.md](LICENSES/README.md) for full third-party attribution and upstream license texts (`Skyrim_Android`, `pcrecomp`, `Capstone`, `SDL2`, `DXVK-Native`, `libadrenotools`, `lsfg-vk-android`).
-
 `ff13-recomp` is licensed under the **GNU General Public License v3.0** (`GPL-3.0-only`). See [LICENSE](LICENSE).
 
 Copyright (C) 2026 shiinobu
 
-The GPL covers this project's own code. Third-party components, and the files derived from them, keep their upstream licenses. *Final Fantasy XIII* and everything extracted or recompiled from it belong to Square Enix and are not covered.
+The GPL covers the code written for this project. *Final Fantasy XIII*, its artwork and everything extracted or recompiled from it belong to Square Enix and are not covered.
+
+`ff13-recomp` builds on the work of others: [DXVK](https://github.com/doitsujin/dxvk) and [DXVK-Native](https://github.com/Joshua-Ashton/dxvk-native), [SDL2](https://github.com/libsdl-org/SDL), [libadrenotools](https://github.com/bylaws/libadrenotools), [lsfg-vk-android](https://github.com/FrankBarretta/lsfg-vk-android), AMD [FidelityFX FSR](https://github.com/GPUOpen-Effects/FidelityFX-FSR), [XRC](https://github.com/ps4star/XRC) and [Capstone](https://www.capstone-engine.org/). `Skyrim_Android` by Toby Tomkinson and `pcrecomp` by sp00nz served as references. Authors, licenses and details are in [LICENSES/THIRD-PARTY-NOTICES.md](LICENSES/THIRD-PARTY-NOTICES.md).

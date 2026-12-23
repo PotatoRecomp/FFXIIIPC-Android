@@ -9,6 +9,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 ## [Unreleased]
 
 ### Fixed
+- **Double Free Could Corrupt the Guest Heap ([mem.c](runtime/loader/mem.c)):** a freed block that merged into the free block below it still looked used, so freeing it again was not noticed. Found by the heap test, never seen in the game.
+- **D3D9 Bridge Generator Was Out of Date ([gen_d3d9_bridge.py](tools/build/gen_d3d9_bridge.py)):** `15` device methods written by hand and one sub-object registration existed only in the generated file. Running the generator would have lost them.
 - **SKIP Opened PAUSE in Lite Edition ([platform_sdl.c](runtime/platform/platform_sdl.c), [TouchOverlayView.java](android/app/src/main/java/com/shiinobu/ff13/TouchOverlayView.java)):**
   - Root cause: one tap sent PAUSE and `250 ms` later SKIP. The game ignores SKIP until its PAUSED menu has finished opening, and that time depends on the frame rate.
   - The runtime now runs the sequence once per input poll: PAUSE for at least `70 ms` and 3 presents, then SKIP again and again until the dummy movie closes. It presses PAUSE again after `4 s` and gives up after `11 s`.
@@ -20,6 +22,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 - **PowerVR Characters Waited Behind Old Shaders ([dxvk_graphics_async.cpp](android/jni/dxvk_patches/dxvk_graphics_async.cpp), [ff13_gpu_profile.h](android/jni/dxvk_patches/ff13_gpu_profile.h)):** the async pipeline queue takes jobs that a draw asked for within the last `250 ms` first. `asyncVisibleFirst` is on for `Stock-PowerVR` only (policy test `5/5`). Not verified on a PowerVR phone.
 
 ### Changed
+- **Own Code Instead of `Skyrim_Android` Code ([lift_core.py](tools/recomp/lift_core.py), [x86.h](runtime/cpu/x86.h), [fpu.c](runtime/cpu/fpu.c), [lift_prelude.h](runtime/cpu/lift_prelude.h), [mem.c](runtime/loader/mem.c), [xaudio2.c](runtime/com/xaudio2.c), [discover.py](tools/recomp/discover.py), [gen_d3d9_bridge.py](tools/build/gen_d3d9_bridge.py)):** the lifter came from `refs/Skyrim_Android/`, and these files contained code derived from that project, whose license does not allow the GPL. All of it is rewritten. Each part was compared with the old one:
+  - Lifter: all `73` generated files for `ffxiiiimg.exe` (`61,928` functions) and `bink2w32.dll` were byte for byte the same. Afterwards the MMX helpers got new names (`x86_*`), the only change in the generated code.
+  - CPU helpers: `62/62` groups of results equal on x64 and on ARM64 (Redmi), 8-bit operations with all inputs. `difftest.py` `62/62` against x86-32 hardware.
+  - Function discovery: `functions.json` is identical, in `93 s` instead of `126 s`.
+  - D3D9 bridge: all `255` generated functions compile to the same ARM64 code.
+  - Heap: the same address for each of `9,000,000` random requests.
+  - Audio mixer: `40,727` callbacks in the same order with the same arguments; `157` of `1,920,000` samples differ, by 1 of 32,767.
+  - Live on Redmi `2209116AG`, field scene without FPS limit: `45.9` FPS before (5 runs), `45.6` after (5 runs, alternating), `45.9` with DXVK and SDL2 from their official sources (2 runs). Million cycles per frame: `23.1`, `23.0`, `23.0`. Picture and sound are fine. Windows x64: the opening movie (Bink 2) plays at `60 FPS`.
+  - Not tested: Mali, PowerVR, an ARMv8.0 phone, and battle.
+- **DXVK and SDL2 from Their Official Sources ([dxvk/CMakeLists.txt](android/jni/dxvk/CMakeLists.txt), [android.patch](android/jni/dxvk_patches/android.patch), [gen_dxvk_shaders.py](tools/build/gen_dxvk_shaders.py)):** both came from `refs/Skyrim_Android/`, with about `270` changed lines in DXVK. The build now unpacks DXVK-Native `1.9.2b` from a clone in `refs/dxvk-native`, applies our own patch (`13` files), and compiles the shaders with the NDK.
+  - `3,314` of `3,497` functions in `libdxvk_d3d9.so` are the same machine code. The others changed on purpose, or only lost a debug message of `DxvkError`. The SPIR-V of game shaders is the same, so pipeline caches on phones stay valid.
+  - Dropped, never used here: a status line in the DXVK HUD and a second native window.
 - **Cheaper D3D9 Device Lock ([sync_recursive_tp.cpp](android/jni/dxvk_patches/sync_recursive_tp.cpp), [android/jni/CMakeLists.txt](android/jni/CMakeLists.txt)):** DXVK takes this lock about `5,600` times per frame and looked up the thread id through emulated TLS each time. It now uses the thread pointer register, and calls inside `libdxvk_d3d9.so` skip the PLT (`-Bsymbolic-functions`).
   - Lock test on the phone with 2, 4 and 8 threads: `0` errors, `20.1 -> 14.0 ns` per lock and unlock. The exported symbols are unchanged.
   - Redmi `2209116AG`, 5 against 3 alternating runs: main thread `16.33 -> 16.18 ms` per frame (`-0.9%`), cycles `-1.3%`, instructions `-2.8%`, FPS `46.14 -> 46.28` (within noise). Kept for all GPU paths, other phones still have to be compared.
@@ -55,7 +69,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 
 ### Added
 - **Project License: GPLv3 ([LICENSE](LICENSE), [README.md](README.md), [LICENSES/README.md](LICENSES/README.md)):** `ff13-recomp` is now licensed under the GNU General Public License v3.0 (`GPL-3.0-only`). Third-party components keep their own licenses.
-  - Open: the files derived from `Skyrim_Android` are not covered yet, because upstream does not name a standard open-source license for its source. The list is in `LICENSES/README.md`.
+  - `LICENSES/` now names every component with its author and license, including DXVK, AMD FSR and XRC, whose texts were missing. The APK carries the texts in `assets/licenses/`.
 - **APK Signing Rule ([RULES.md](RULES.md), [.gitignore](.gitignore)):** Release APKs must be signed with our own release key, never with the debug key, and the build may not fall back to it. Beta keeps its current key so testers can update. The release key does not exist yet and `build_android.ps1` does not support it yet, so no Release APK may be published until then. `*.keystore` and `*.jks` are git-ignored.
 - **APK for ARMv8.0 Phones ([build_android.ps1](tools/build/build_android.ps1), [CpuCheck.java](android/app/src/main/java/com/shiinobu/ff13/CpuCheck.java)):** `-ArmV80` builds `ff13-beta28-armv80-android-arm64.apk`. The normal APK needs ARMv8.2 and stopped with `SIGILL` (`CASALB`) on Snapdragon 680 and 685.
   - All libraries scanned: newer instructions remain only in the runtime-checked `__aarch64_*` helpers. The normal APK uses them in more than `1,000` functions.

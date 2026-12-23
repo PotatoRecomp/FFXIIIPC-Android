@@ -29,7 +29,7 @@ Every file must live in its designated folder. Do not dump scripts, configs, log
 
 ### 2.2 `tools/` (Git-Tracked)
 - **`tools/paths.py`** is the **single source of truth** for all repository paths and target binary constants (`DEFAULT_EXE`, `EXPECTED_SHA256`). Every tool must import paths from `tools/paths.py` rather than hardcoding relative paths.
-- `tools/recomp/` — Static recompilation pipeline scripts (`pe_analyze.py`, `discover.py`, `audit_opcodes.py`, `lift.py`, `lift_bink2.py`).
+- `tools/recomp/` — Static recompilation pipeline scripts (`pe_analyze.py`, `discover.py`, `audit_opcodes.py`, `lift.py`, `lift_core.py`, `lift_opt.py`, `abi_plan.py`, `lift_bink2.py`).
 - `tools/verify/` — Automated verification & differential testing (`difftest.py`).
 - `tools/build/` — Host Windows and Android NDK build/staging drivers (M2+).
 - **Rules for `tools/`:**
@@ -58,9 +58,9 @@ Every file must live in its designated folder. Do not dump scripts, configs, log
 
 ### 2.5 `runtime/`, `LICENSES/`, `docs/`, `refs/`
 - `runtime/` (tracked): Portable C11/C++20 code (`cpu/`, `loader/`, `win32/`, `com/`, `graphics/`, `input/`, `middleware/`).
-- `LICENSES/` (tracked): Third-party notices (`THIRD-PARTY-NOTICES.md`) and upstream license texts. Add license files here before vendoring or linking any new third-party dependency.
+- `LICENSES/` (tracked): Third-party notices (`THIRD-PARTY-NOTICES.md`) and upstream license texts. Add license files here before vendoring or linking any new third-party dependency, which must be compatible with the GPLv3.
 - `docs/` (temporarily git-ignored): Local research and census notes. Keep public architectural standards in root `ARCHITECTURE.md`.
-- `refs/` (git-ignored): External reference repos (`pcrecomp`, `Skyrim_Android`, `mafia2-re`, `nfsmwpc-recompiled`). **Strictly read-only — never modify files inside `refs/`.**
+- `refs/` (git-ignored): official sources for the Android build (`dxvk-native`, `SDL2`) and external reference repos (`pcrecomp`, `Skyrim_Android`, `mafia2-re`, `nfsmwpc-recompiled`). **Strictly read-only — never modify files inside `refs/`.**
 
 ---
 
@@ -120,7 +120,7 @@ Every file must live in its designated folder. Do not dump scripts, configs, log
 
 - **Final Fantasy XIII** executable code and assets (`ffxiiiimg.exe`, `white_*.win32.bin`, `.wmp`, `.sdat`) belong to Square Enix. Users must supply their own legal PC copy.
 - Never commit, upload, or distribute original game files, recompiled C output (`generated/lifted/`), or compiled binaries containing lifted game code.
-- External reference projects under `refs/` are read-only; respect their upstream licenses and never copy proprietary game code.
+- External reference projects under `refs/` are read-only; respect their upstream licenses and never copy proprietary game code. Do not copy code from a project without a GPLv3-compatible license (`Skyrim_Android` has none): read how it works, then write our own.
 
 ---
 
