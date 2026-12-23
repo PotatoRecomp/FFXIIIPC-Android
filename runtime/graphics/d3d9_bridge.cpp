@@ -1089,6 +1089,16 @@ extern "C" uint64_t rt_d3d9_get_present_count(void) {
     return g_present_count.load(std::memory_order_relaxed);
 }
 
+static std::atomic<int> g_present_tid{0};
+
+extern "C" int rt_d3d9_get_present_tid(void) {
+    return g_present_tid.load(std::memory_order_relaxed);
+}
+
+extern "C" int rt_d3d9_is_game_paused(void) {
+    return g_game_paused.load(std::memory_order_acquire);
+}
+
 extern "C" float rt_d3d9_get_fps(void) {
     if (telemetry_is_stalled(nullptr)) return 0.0f;
     return g_current_fps.load(std::memory_order_relaxed);
@@ -1651,6 +1661,9 @@ static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uin
         }
     }
     if (n == 1u) {
+#ifdef __ANDROID__
+        g_present_tid.store((int)gettid(), std::memory_order_relaxed);
+#endif
         rt_log("================================================================");
         rt_log("[d3d9] FIRST Present() SUCCEEDED! (frame #1, present=%u ms)", present_ms);
         rt_log("================================================================");
@@ -2550,6 +2563,9 @@ void B_IDirect3DSwapChain9_Present(CPU *c) {
         s->GetDevice(&dev);
         on_present_completed(dev, dt, dt_us);
         if (dev) dev->Release();
+    } else {
+        static uint32_t s_failed = 0;
+        if (s_failed++ < 20u) LOG("[d3d9] IDirect3DSwapChain9::Present failed hr=0x%08X", (uint32_t)hr);
     }
     RET((uint32_t)hr, 6);
 }

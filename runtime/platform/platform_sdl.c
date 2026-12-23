@@ -281,9 +281,16 @@ Java_com_shiinobu_ff13_FF13Activity_nativeSetThermalLevel(
     rt_k32_set_thermal_level((int)level, control_enabled ? 1 : 0, (int)temp_tenths, (int)os_status);
 }
 
+static volatile int g_app_paused = 0;
+
+int rt_platform_app_paused(void) {
+    return __atomic_load_n(&g_app_paused, __ATOMIC_ACQUIRE);
+}
+
 JNIEXPORT void JNICALL
 Java_com_shiinobu_ff13_FF13Activity_nativeSetAppPaused(JNIEnv *env, jclass cls, jboolean paused) {
     (void)env; (void)cls;
+    __atomic_store_n(&g_app_paused, paused ? 1 : 0, __ATOMIC_RELEASE);
     rt_xaudio2_set_paused(paused ? 1 : 0);
     if (paused) {
         rt_d3d9_flush_pipeline_cache(0);

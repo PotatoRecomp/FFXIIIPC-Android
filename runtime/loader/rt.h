@@ -231,6 +231,10 @@ void rt_diag_init(void);
 void rt_diag_install_crash_handler(void);
 void rt_diag_dump_state(GuestThread *gt, const char *reason, uint32_t fault_va, int has_fault_va);
 void rt_diag_flush(void);
+#ifdef __ANDROID__
+void rt_freeze_watch_start(void);   /* logs where the threads are when no frame is presented for seconds */
+int  rt_platform_app_paused(void);  /* activity is in the background */
+#endif
 
 /* ---- SDL2 / Android platform layer hooks (platform_sdl.c when FF13_USE_SDL2) ---- */
 void rt_platform_init(void);
@@ -337,6 +341,8 @@ void     rt_pgo_flush(void);
 
 /* ---- D3D9 frame telemetry & pacing ---- */
 uint64_t rt_d3d9_get_present_count(void);
+int      rt_d3d9_get_present_tid(void);  /* Android: thread that presented the first frame, else 0 */
+int      rt_d3d9_is_game_paused(void);
 /* 1 when the D3D9 device already has exactly this state, so sending it again would change nothing. */
 int      rt_d3d9_is_set_rs(uint32_t dev_g, uint32_t state, uint32_t value);
 int      rt_d3d9_is_set_ss(uint32_t dev_g, uint32_t sampler, uint32_t type, uint32_t value);

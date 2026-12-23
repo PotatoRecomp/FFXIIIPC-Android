@@ -192,6 +192,9 @@ int rt_main(int argc, char **argv) {
 
     rt_diag_init();
     rt_diag_install_crash_handler();
+#ifdef __ANDROID__
+    rt_freeze_watch_start();
+#endif
 #ifdef _WIN32
     /* Ensure save directory exists and set working directory to bin_dir (matches Steam launch). */
     _mkdir(g_rt_cfg.save_dir);

@@ -30,6 +30,7 @@
 
 #ifdef __ANDROID__
 #include <android/log.h>
+#include <dirent.h>
 #endif
 
 static volatile int g_in_crash = 0;
@@ -388,6 +389,142 @@ void rt_diag_install_crash_handler(void) {
     install_one_signal(SIGABRT, &sa);
     install_one_signal(SIGFPE,  &sa);
 }
+
+#ifdef __ANDROID__
+/* ---- Freeze recorder ----
+ * A frozen game writes nothing to the log, because every thread sleeps. When no frame has been presented for a few
+ * seconds although the game should be running, log where the present thread, the DXVK threads and the engine threads
+ * are. It only observes: the signal handler unwinds its own stack and returns. */
+#define FREEZE_SIGNAL       (SIGRTMIN + 2)
+#define FREEZE_FIRST_SEC    5  /* seconds without a new frame until the first record */
+#define FREEZE_SECOND_SEC   15 /* second record of the same freeze: stuck, or only slow? */
+#define FREEZE_MAX_RECORDS  6  /* per session */
+#define FREEZE_MAX_THREADS  64
+
+typedef struct {
+    volatile int tid;
+    volatile int done;
+    UnwindState  uw;
+} FreezeSlot;
+
+static FreezeSlot g_freeze_slots[FREEZE_MAX_THREADS];
+
+static void freeze_signal_handler(int sig, siginfo_t *si, void *ucontext) {
+    (void)sig; (void)si; (void)ucontext;
+    int saved_errno = errno;
+    int tid = (int)syscall(SYS_gettid);
+    for (int i = 0; i < FREEZE_MAX_THREADS; ++i) {
+        FreezeSlot *s = &g_freeze_slots[i];
+        if (__atomic_load_n(&s->tid, __ATOMIC_ACQUIRE) != tid) continue;
+        s->uw.count = 0;
+        s->uw.max_frames = 24;
+        _Unwind_Backtrace(unwind_cb, &s->uw);
+        __atomic_store_n(&s->done, 1, __ATOMIC_RELEASE);
+        break;
+    }
+    errno = saved_errno;
+}
+
+static void freeze_read_comm(int tid, char out[17]) {
+    char path[64];
+    snprintf(path, sizeof(path), "/proc/self/task/%d/comm", tid);
+    out[0] = 0;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    ssize_t n = read(fd, out, 16);
+    close(fd);
+    out[n > 0 ? n : 0] = 0;
+    out[strcspn(out, "\n")] = 0;
+}
+
+static void freeze_log_slot(const FreezeSlot *s, const char *comm, const char *role) {
+    char line[1600];
+    int  len = 0;
+    if (!s->done) {
+        rt_log("[freeze] %d %s%s: no answer (blocked in the kernel or signal blocked)", s->tid, comm, role);
+        return;
+    }
+    /* Frames 0 and 1 are the handler and the signal trampoline. */
+    for (int i = 2; i < s->uw.count && len < (int)sizeof(line) - 120; ++i) {
+        Dl_info d;
+        memset(&d, 0, sizeof(d));
+        const char *sep = len ? " < " : "";
+        if (dladdr((void *)s->uw.frames[i], &d) && d.dli_fname)
+            len += snprintf(line + len, sizeof(line) - (size_t)len, "%s%s+0x%" PRIxPTR "%s%.56s", sep,
+                            path_basename(d.dli_fname), s->uw.frames[i] - (uintptr_t)d.dli_fbase,
+                            d.dli_sname ? " " : "", d.dli_sname ? d.dli_sname : "");
+        else
+            len += snprintf(line + len, sizeof(line) - (size_t)len, "%s0x%" PRIxPTR, sep, s->uw.frames[i]);
+    }
+    line[sizeof(line) - 1] = 0;
+    rt_log("[freeze] %d %s%s: %s", s->tid, comm, role, len ? line : "(empty)");
+}
+
+static void freeze_record(int present_tid, int seconds) {
+    static char comms[FREEZE_MAX_THREADS][17];
+    char present_comm[17];
+    int  n = 0, self = (int)syscall(SYS_gettid), pid = (int)getpid();
+    freeze_read_comm(present_tid, present_comm);
+    rt_log("[freeze] no new frame for %d s (last: #%llu, present thread %d); threads, innermost call first:",
+           seconds, (unsigned long long)rt_d3d9_get_present_count(), present_tid);
+
+    DIR *dir = opendir("/proc/self/task");
+    if (!dir) return;
+    for (struct dirent *e; n < FREEZE_MAX_THREADS && (e = readdir(dir)) != NULL;) {
+        int tid = atoi(e->d_name);
+        if (tid <= 0 || tid == self) continue;
+        freeze_read_comm(tid, comms[n]);
+        /* Engine threads inherit the name of the thread that started the game. */
+        if (tid != present_tid && strncmp(comms[n], "dxvk", 4) != 0 && strcmp(comms[n], present_comm) != 0) continue;
+        g_freeze_slots[n].done = 0;
+        __atomic_store_n(&g_freeze_slots[n].tid, tid, __ATOMIC_RELEASE);
+        if (syscall(SYS_tgkill, pid, tid, FREEZE_SIGNAL) == 0) n++;
+    }
+    closedir(dir);
+
+    usleep(300000);
+    for (int i = 0; i < n; ++i)
+        freeze_log_slot(&g_freeze_slots[i], comms[i], g_freeze_slots[i].tid == present_tid ? " (present)" : "");
+    /* A thread that answers later must not find a slot of the next record. */
+    for (int i = 0; i < n; ++i) __atomic_store_n(&g_freeze_slots[i].tid, 0, __ATOMIC_RELEASE);
+    rt_diag_flush();
+    rt_log_sync_to_master(0);
+}
+
+static void *freeze_watch_proc(void *arg) {
+    (void)arg;
+    pthread_setname_np(pthread_self(), "ff13-freeze");
+    uint64_t last = 0;
+    int idle = 0, records = 0;
+    while (records < FREEZE_MAX_RECORDS) {
+        sleep(1);
+        uint64_t n = rt_d3d9_get_present_count();
+        if (n == 0 || n != last || rt_d3d9_is_game_paused() || rt_platform_app_paused()) {
+            if (idle >= FREEZE_FIRST_SEC) rt_log("[freeze] over after %d s", idle);
+            last = n;
+            idle = 0;
+            continue;
+        }
+        idle++;
+        if (idle == FREEZE_FIRST_SEC || idle == FREEZE_SECOND_SEC) {
+            freeze_record(rt_d3d9_get_present_tid(), idle);
+            records++;
+        }
+    }
+    return NULL;
+}
+
+void rt_freeze_watch_start(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = freeze_signal_handler;
+    sa.sa_flags = SA_SIGINFO | SA_RESTART;
+    sigemptyset(&sa.sa_mask);
+    pthread_t th;
+    if (sigaction(FREEZE_SIGNAL, &sa, NULL) == 0 && pthread_create(&th, NULL, freeze_watch_proc, NULL) == 0)
+        pthread_detach(th);
+}
+#endif /* __ANDROID__ */
 
 typedef struct {
     GuestThread *gt;
