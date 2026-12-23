@@ -13,7 +13,11 @@ option(FF13_PGO_GENERATE "Instrument all lifted chunks and runtime with -fprofil
 set(FF13_PGO_PROFILE "" CACHE FILEPATH "Merged .profdata file for -fprofile-instr-use across all functions")
 option(FF13_THINLTO "Enable ThinLTO (-flto=thin) with LTO cache across all functions" OFF)
 
-set(FF13_GENERATED_LIFTED_DIR "${CMAKE_SOURCE_DIR}/generated/lifted")
+set(FF13_GENERATED_LIFTED_DIR "${CMAKE_SOURCE_DIR}/generated/lifted" CACHE PATH "Directory containing lifted C chunks")
+option(FF13_ABI_CHECK "Log where the running game contradicts tools/recomp/abi_plan.py (chunks from lift.py --abi-check)" OFF)
+if(FF13_ABI_CHECK)
+    add_compile_definitions(FF13_ABI_CHECK=1)
+endif()
 
 if(NOT EXISTS "${FF13_GENERATED_LIFTED_DIR}/ff13_00.c")
     message(FATAL_ERROR

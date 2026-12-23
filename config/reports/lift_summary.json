@@ -1,7 +1,7 @@
 {
   "binary_sha256": "0E48F3F374A28958493BE97A77A76764E33854F92714FE7CFBB01E12D606EB75",
   "lifter_base": "refs/Skyrim_Android/tools/lift.py",
-  "elapsed_seconds": 138.74,
+  "elapsed_seconds": 211.68,
   "input_functions": 62329,
   "lifted_functions": 61928,
   "rejected_functions": 401,
@@ -29,7 +29,7 @@
   },
   "chunk_files": 64,
   "total_c_lines": 6049912,
-  "total_c_megabytes": 295.46,
+  "total_c_megabytes": 298.23,
   "iat_entries_emitted": 271,
   "rt_unimpl_trap_total": 30,
   "rt_unimpl_by_mnemonic": {
@@ -38,6 +38,13 @@
     "str": 1,
     "sysret": 1,
     "lldt": 1
+  },
+  "register_plan": {
+    "esp_known_after_call": 50271,
+    "ebp_kept": 50023,
+    "ebx_ebp_esi_edi_kept": 34308,
+    "xmm_inputs": 1120,
+    "xmm_results": 228
   },
   "entry_va": "0x01013B3C",
   "entry_lifted": true

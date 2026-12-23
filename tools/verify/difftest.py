@@ -38,7 +38,9 @@ from paths import (  # noqa: E402
     RUNTIME_CPU_DIR,
     SKYRIM_TOOLS_DIR,
 )
+from recomp import abi_plan, lift_opt  # noqa: E402
 from recomp.discover import load_image  # noqa: E402
+from recomp.lift import make_lifter  # noqa: E402
 from recomp.pe_analyze import PE32  # noqa: E402
 
 VCVARS32 = r"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars32.bat"
@@ -114,6 +116,30 @@ SYNTHETIC_TESTS: list[tuple[str, bytes, int]] = [
     # stack arguments through ebp, one overwritten; push/pop esi inside the frame; leave
     ("frame_args_leave", bytes.fromhex("55 8B EC 83 EC 08 56 8B 45 08 8B 4D 0C 89 4D 08 8B 55 08 5E C9 C3"), FLAG_NONE),
     ("x87_fcomi", bytes.fromhex("D9 06 D9 46 04 DF F1 DD D8 C3"), FLAG_ALL),                                # fld [esi]; fld [esi+4]; fcomip; fstp st0; ret
+]
+
+# Several functions calling each other: (name, bytes, offsets of the functions after the first). They test what
+# abi_plan.py proves about registers across calls. ecx and xmm are dead when the first function returns, so the
+# tests leave what they want compared in memory, eax, edx, ebx, esi or edi.
+CALL_TESTS: list[tuple[str, bytes, list[int]]] = [
+    # stdcall callee with a frame (ret 8); the caller keeps esp-relative locals and ebx/edi across two calls
+    ("call_stdcall_esp_locals", bytes.fromhex("53 57 83 EC 10 89 44 24 04 89 54 24 08 BB 34 12 00 00 51 50 E8 1A 00 00 00 03 44 24 04 33 44 24 08 01 D8 50 53 E8 09 00 00 00 89 46 40 83 C4 10 5F 5B C3 55 89 E5 53 8B 5D 08 8D 44 9B 07 2B 45 0C 89 DA 5B 5D C2 08 00"), [51]),
+    # ecx set by the caller survives a callee that never touches it, and is an input of the next one
+    ("call_ecx_through", bytes.fromhex("B9 AA 55 00 00 50 E8 16 00 00 00 83 C4 04 01 C8 89 4E 44 89 C1 52 E8 0D 00 00 00 83 C4 04 01 C8 C3 8B 44 24 04 F7 D0 C3 53 89 CB 8B 4C 24 08 8D 04 0B 5B C3"), [33, 40]),
+    # callee returns results in ebx and ebp
+    ("call_clobbers_saved", bytes.fromhex("53 55 BB 05 00 00 00 BD 09 00 00 00 E8 10 00 00 00 01 EB 89 D8 E8 07 00 00 00 01 D8 29 E8 5D 5B C3 8D 1C 5D 03 00 00 00 89 D5 C3"), [33]),
+    # vector arguments in xmm1/xmm2, result in xmm0, xmm5 live across; then a scalar in and out of xmm3
+    ("call_xmm_args_result", bytes.fromhex("0F 28 0E 0F 28 56 10 0F 28 6E 20 E8 1B 00 00 00 0F 58 C5 0F 29 46 40 0F 29 56 50 F3 0F 10 5E 04 E8 0D 00 00 00 F3 0F 11 5E 60 C3 0F 28 C1 0F 59 C2 C3 F3 0F 58 DB 0F 28 E3 C3"), [43, 50]),
+    # callee addresses memory through the caller's ebp, which the loop changes between calls
+    ("call_loop_shared_frame", bytes.fromhex("55 53 57 89 E5 31 FF BB 04 00 00 00 8D 6E 40 89 D8 E8 14 00 00 00 01 C7 83 C5 04 4B 75 F1 89 6E 60 29 76 60 89 F8 5F 5B 5D C3 89 C1 0F AF CB 89 4D 00 8B 45 FC C3"), [42]),
+    # callee that returns early without saving anything, or saves ebx/edi and calls on
+    ("call_early_out", bytes.fromhex("52 B8 00 00 00 00 E8 15 00 00 00 89 46 40 B8 03 00 00 00 E8 08 00 00 00 89 46 44 89 5E 48 5A C3 85 C0 74 11 53 57 89 C3 89 D7 E8 07 00 00 00 01 D8 01 F8 5F 5B C3 55 89 E5 57 8D 3C 00 89 DB 89 F8 5F 5D C3"), [32, 54]),
+    # callee that leaves through a tail jump into a stdcall function
+    ("call_tail_jump", bytes.fromhex("53 89 D3 6A 03 50 E8 0E 00 00 00 01 D8 6A 07 51 E8 04 00 00 00 29 D8 5B C3 83 44 24 04 11 EB 00 8B 44 24 04 0F AF 44 24 08 31 C9 C2 08 00"), [25, 32]),
+    # factorial, ebx live across the recursion
+    ("call_recursive", bytes.fromhex("6A 06 E8 07 00 00 00 83 C4 04 89 46 40 C3 55 89 E5 53 8B 5D 08 B8 01 00 00 00 83 FB 01 7E 0F 8D 4B FF 51 E8 E6 FF FF FF 83 C4 04 0F AF C3 5B 5D C3"), [14]),
+    # callee that allocates on the caller's stack, as _alloca_probe does
+    ("call_moves_esp", bytes.fromhex("55 89 E5 53 89 D3 B8 20 00 00 00 E8 14 00 00 00 89 1C 24 89 4C 24 1C 8B 04 24 03 44 24 1C 8D 65 FC 5B 5D C3 59 29 C4 51 89 C1 C3"), [36]),
 ]
 
 
@@ -372,12 +398,17 @@ def build_and_run_dut64(work: Path, cases: list[tuple[str, bytes, int]], inp: di
             blocks.append([lo, hi])
         return blocks
 
-    block_map = {a: split_blocks(a, raw_bytes) for (_n, raw_bytes, _fm), (a, _b) in zip(cases, addrs)}
+    inner = {name: offsets for name, _raw, offsets in CALL_TESTS}
+    block_map = {}
+    for (name, raw_bytes, _fm), (a, _b) in zip(cases, addrs):
+        bounds = [0, *inner.get(name, []), len(raw_bytes)]
+        for lo, hi in zip(bounds, bounds[1:]):
+            block_map[a + lo] = split_blocks(a + lo, raw_bytes[lo:hi])
     fake_funcs = {
         "image_base": BASE,
         "entry": 0x00401000,
         "exports": {},
-        "functions": {hex(a): block_map[a] for a, _b in addrs},
+        "functions": {hex(a): blocks for a, blocks in block_map.items()},
         "jump_tables": {},
         "indirect_jumps": [],
         "iat": {},
@@ -396,85 +427,33 @@ def build_and_run_dut64(work: Path, cases: list[tuple[str, bytes, int]], inp: di
     if "lift" in sys.modules:
         del sys.modules["lift"]
     import lift as sky_lift  # noqa: E402
-    from capstone import x86 as cs_x86  # noqa: E402
 
     sky_lift.HOST_OVERRIDES = {}
 
-    class FF13DiffLifter(sky_lift.Lifter):
-        def lift_string(self, i):
-            ops = i.operands
-            if i.mnemonic == "movsd" and len(ops) == 2 and any(
-                op.type == cs_x86.X86_OP_REG and cs_x86.X86_REG_XMM0 <= op.reg <= cs_x86.X86_REG_XMM7
-                for op in ops
-            ):
-                return self.lift_sse(i)
-            if i.mnemonic == "cmpsd" and len(ops) == 3 and ops[0].type == cs_x86.X86_OP_REG:
-                return self.lift_sse(i)
-            return super().lift_string(i)
-
-        def lift_sse(self, i):
-            mn = i.mnemonic
-            ops = i.operands
-            isx = lambda op: op.type == cs_x86.X86_OP_REG and cs_x86.X86_REG_XMM0 <= op.reg <= cs_x86.X86_REG_XMM7
-            if mn == "cvtss2sd":
-                x = self.xmm(i, ops[0])
-                src = f"{self.xmm(i, ops[1])}.f[0]" if isx(ops[1]) else f"MF32({self.addr(i, ops[1])})"
-                return [f"{x}.d[0] = (double)({src});"]
-            if mn == "cvtsd2ss":
-                x = self.xmm(i, ops[0])
-                src = f"{self.xmm(i, ops[1])}.d[0]" if isx(ops[1]) else f"MF64({self.addr(i, ops[1])})"
-                return [f"{x}.f[0] = (float)({src});"]
-            if mn == "cvtps2pd":
-                x = self.xmm(i, ops[0])
-                if isx(ops[1]):
-                    s = self.xmm(i, ops[1])
-                    return [f"{{ float a_ = {s}.f[0], b_ = {s}.f[1]; {x}.d[0] = (double)a_; {x}.d[1] = (double)b_; }}"]
-                a = self.addr(i, ops[1])
-                return [f"{{ uint32_t a_ = {a}; float f0_ = MF32(a_), f1_ = MF32(a_ + 4u); {x}.d[0] = (double)f0_; {x}.d[1] = (double)f1_; }}"]
-            if mn == "cvtpd2ps":
-                x = self.xmm(i, ops[0])
-                if isx(ops[1]):
-                    s = self.xmm(i, ops[1])
-                    return [f"{{ double a_ = {s}.d[0], b_ = {s}.d[1]; {x}.f[0] = (float)a_; {x}.f[1] = (float)b_; {x}.q[1] = 0; }}"]
-                a = self.addr(i, ops[1])
-                return [f"{{ uint32_t a_ = {a}; double d0_ = MF64(a_), d1_ = MF64(a_ + 8u); {x}.f[0] = (float)d0_; {x}.f[1] = (float)d1_; {x}.q[1] = 0; }}"]
-            if mn in ("minsd", "maxsd"):
-                x = self.xmm(i, ops[0])
-                src = f"{self.xmm(i, ops[1])}.d[0]" if isx(ops[1]) else f"MF64({self.addr(i, ops[1])})"
-                cmp_op = "<" if mn == "minsd" else ">"
-                return [f"{{ double a_ = {x}.d[0], b_ = {src}; {x}.d[0] = (a_ {cmp_op} b_) ? a_ : b_; }}"]
-            if mn == "psubusw" and isx(ops[0]):
-                x = self.xmm(i, ops[0])
-                if isx(ops[1]):
-                    s_init = f"Xmm s_ = {self.xmm(i, ops[1])};"
-                else:
-                    s_init = f"Xmm s_; memcpy(&s_, MEM + (uint32_t)({self.addr(i, ops[1])}), 16);"
-                return [
-                    f"{{ {s_init} for (int k_ = 0; k_ < 8; k_++) "
-                    f"{x}.w[k_] = {x}.w[k_] > s_.w[k_] ? (uint16_t)({x}.w[k_] - s_.w[k_]) : 0; }}"
-                ]
-            if mn == "movmskpd":
-                s = self.xmm(i, ops[1])
-                expr = f"(uint32_t)((({s}.q[0] >> 63) & 1u) | (({s}.q[1] >> 62) & 2u))"
-                return [self.set(i, ops[0], expr)]
-            return super().lift_sse(i)
+    FF13Lifter = make_lifter(sky_lift)
 
     # Emit lifted functions + expose final flags via a wrapper hook on `return;`
     lifted_code = []
-    all_funcs = {a for a, _ in addrs}
-    for (a, _b) in addrs:
-        L = FF13DiffLifter(a, [tuple(bl) for bl in block_map[a]], all_funcs)
-        lines = L.emit()
-        # Inject flag export right before final return so we can diff flags too!
+    funcs = {a: [tuple(bl) for bl in blocks] for a, blocks in block_map.items()}
+    prog = abi_plan.Program(funcs, sky_lift.decode_block, lambda i: sky_lift.Lifter.is_term(None, i),
+                            sky_lift.import_via, sky_lift.jump_tables, lambda va: img[va - BASE])
+    plan = abi_plan.build(prog, set(funcs), set())
+    tests = {a: name for (name, _raw, _fm), (a, _b) in zip(cases, addrs)}
+    optimized = os.environ.get("LIFT_OPT", "1") == "1"
+    for a, blocks in funcs.items():
+        lines = FF13Lifter(a, blocks, set(funcs)).emit()
+        if a in tests and tests[a] not in inner:
+            plan.live_out[a] = abi_plan.TRACKED  # the comparison reads every register
         patched = []
         for ln in lines:
-            if "SPILL(); return;" in ln:
-                ln = ln.replace(
-                    "SPILL(); return;",
-                    "SPILL(); c->eflags_hi = (f.cf) | (f.pf << 2) | (f.zf << 6) | (f.sf << 7) | (f.of << 11); return;",
-                )
+            if a in tests and "SPILL(); return;" in ln:
+                # Export the flags before the final return so they can be compared too.
+                patched.append("    c->eflags_hi = (f.cf) | (f.pf << 2) | (f.zf << 6) | (f.sf << 7) | (f.of << 11);")
             patched.append(ln)
+        if optimized:
+            patched = lift_opt.optimize(a, patched, plan, lift_opt.ReadOnly(0, b""))
         lifted_code.append("\n".join(patched))
+    lifted_code = [f"void f_{a:X}(CPU *c);" for a in funcs] + lifted_code
 
     c_lines = [
         "#include <stdint.h>",
@@ -566,8 +545,10 @@ def main() -> int:
     cases: list[tuple[str, bytes, int]] = list(SYNTHETIC_TESTS)
     for name, _va, raw_bytes in ff13_leaves:
         cases.append((name, raw_bytes, FLAG_NONE))
+    cases += [(name, raw_bytes, FLAG_NONE) for name, raw_bytes, _offsets in CALL_TESTS]
+    call_names = {name for name, _raw, _offsets in CALL_TESTS}
 
-    print(f"Running hardware x86-32 vs lifted 64-bit C difftest ({len(SYNTHETIC_TESTS)} ISA cases + {len(ff13_leaves)} real FF13 leaf funcs = {len(cases)} total)...", flush=True)
+    print(f"Running hardware x86-32 vs lifted 64-bit C difftest ({len(SYNTHETIC_TESTS)} ISA cases + {len(ff13_leaves)} real FF13 leaf funcs + {len(CALL_TESTS)} call graphs = {len(cases)} total)...", flush=True)
     inp = make_test_inputs()
     ref_results = build_and_run_oracle32(work, cases, inp)
     dut_results = build_and_run_dut64(work, cases, inp)
@@ -578,14 +559,14 @@ def main() -> int:
     for (name, _raw, fmask), ref, dut in zip(cases, ref_results, dut_results):
         diffs = []
         for idx, rn in enumerate(reg_names):
-            if ref["regs"][idx] != dut["regs"][idx]:
+            if ref["regs"][idx] != dut["regs"][idx] and not (rn == "ecx" and name in call_names):
                 diffs.append(f"{rn}: ref=0x{ref['regs'][idx]:08X} dut=0x{dut['regs'][idx]:08X}")
         if fmask:
             rf = ref["eflags"] & fmask
             df = dut["eflags"] & fmask
             if rf != df:
                 diffs.append(f"eflags(mask=0x{fmask:X}): ref=0x{rf:03X} dut=0x{df:03X}")
-        if ref["xmm"] != dut["xmm"]:
+        if ref["xmm"] != dut["xmm"] and name not in call_names:
             for xi in range(8):
                 rx = ref["xmm"][xi * 32 : (xi + 1) * 32]
                 dx = dut["xmm"][xi * 32 : (xi + 1) * 32]

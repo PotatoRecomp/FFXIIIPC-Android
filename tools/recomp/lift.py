@@ -23,6 +23,7 @@ import sys
 import time
 import types
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 _TOOLS_DIR = Path(__file__).resolve().parent.parent
@@ -38,6 +39,7 @@ from paths import (  # noqa: E402
     ROOT,
     SKYRIM_TOOLS_DIR,
 )
+from recomp import abi_plan, lift_opt  # noqa: E402
 from recomp.discover import load_image  # noqa: E402
 from recomp.pe_analyze import PE32  # noqa: E402
 
@@ -78,64 +80,67 @@ def emit_iat_table(cfg: dict, out_dir: Path) -> int:
     return len(iat_items)
 
 
-def main() -> int:
-    t0 = time.perf_counter()
-    ap = argparse.ArgumentParser(description="Lift all discovered ffxiiiimg.exe functions to C")
-    ap.add_argument("--config", default=str(FF13_CONFIG_FILE))
-    ap.add_argument("--funcs", default=str(FUNCTIONS_JSON_FILE))
-    ap.add_argument("--out", default=str(LIFTED_DIR))
-    ap.add_argument("--files", type=int, default=64)
-    ap.add_argument("--summary", default=str(LIFT_SUMMARY_FILE))
-    args = ap.parse_args()
-
-    cfg = json.loads(Path(args.config).read_text(encoding="utf-8"))
-    exe_path = Path(cfg["binary"]["path"] or DEFAULT_EXE)
-    if not exe_path.is_file():
-        print(f"ERROR: target binary not found: {exe_path}", file=sys.stderr)
-        return 1
-
-    raw = exe_path.read_bytes()
-    sha256 = hashlib.sha256(raw).hexdigest().upper()
-    if sha256 != EXPECTED_SHA256:
-        print(f"ERROR: SHA-256 mismatch: {sha256}", file=sys.stderr)
-        return 2
-
-    funcs_path = Path(args.funcs)
-    if not funcs_path.is_file():
-        print(f"ERROR: functions.json not found: {funcs_path}", file=sys.stderr)
-        return 1
-
-    out_dir = Path(args.out)
-    out_dir.mkdir(parents=True, exist_ok=True)
-
+def load_sky_lift(exe_path: Path, funcs_path: Path, out_dir: Path, files: int):
+    """Skyrim_Android's lifter module, reading our image. Returns (module, image base, image bytes)."""
     pe = PE32(exe_path)
-    BASE = pe.image_base
     img = bytearray(load_image(pe))
 
     # Inject stdlib peimg shim so Skyrim_Android/tools/lift.py runs without external pefile.
     sys.modules["pefile"] = types.ModuleType("pefile")
     fake_peimg = types.ModuleType("peimg")
-    fake_peimg.load = lambda exe, nb=None: (None, BASE, img)
+    fake_peimg.load = lambda exe, nb=None: (None, pe.image_base, img)
     sys.modules["peimg"] = fake_peimg
 
-    os.environ["LIFT_FILES"] = str(args.files)
+    os.environ["LIFT_FILES"] = str(files)
     os.environ["LIFT_GAME"] = "skyrim"
     sys.path.insert(0, str(SKYRIM_TOOLS_DIR))
     sys.argv = ["lift.py", str(exe_path), str(funcs_path), str(out_dir), "ff13"]
-
     import lift as sky_lift  # noqa: E402
-    from capstone import x86 as cs_x86  # noqa: E402
 
-    overrides_path = Path(args.config).parent / "overrides.json"
-    host_override_vas: set[int] = set()
-    wrap_override_vas: set[int] = set()
-    if overrides_path.is_file():
-        ov = json.loads(overrides_path.read_text(encoding="utf-8"))
-        for va_hex in ov.get("host_overrides", {}).keys():
-            host_override_vas.add(int(va_hex, 16))
-        for va_hex in ov.get("wrap_overrides", {}).keys():
-            wrap_override_vas.add(int(va_hex, 16))
-    sky_lift.HOST_OVERRIDES = {"ff13": host_override_vas}
+    return sky_lift, pe.image_base, img
+
+
+# ---- Worker processes for the register plan (abi_plan.py) and the text passes (lift_opt.py) ----
+_worker: dict = {}
+
+
+def _init_analysis(exe_path, funcs_path, out_dir, files) -> None:
+    sky_lift, base, img = load_sky_lift(exe_path, funcs_path, out_dir, files)
+    funcs = {int(k, 16): [tuple(b) for b in v] for k, v in sky_lift.data["functions"].items()}
+    _worker["prog"] = abi_plan.Program(
+        funcs, sky_lift.decode_block, lambda i: sky_lift.Lifter.is_term(None, i), sky_lift.import_via,
+        sky_lift.jump_tables, lambda va: img[va - base] if 0 <= va - base < len(img) else 0)
+
+
+def _analyse(fas: list[int]) -> dict:
+    prog = _worker["prog"]
+    prog.body = {}
+    for fa in fas:
+        prog.load(fa)
+    return prog.body
+
+
+def _init_optimize(plan, ro, check) -> None:
+    _worker.update(plan=plan, ro=ro, check=check)
+
+
+def _optimize(items: list[tuple[int, list[str]]]) -> list[list[str]]:
+    return [lift_opt.optimize(fa, lines, _worker["plan"], _worker["ro"], _worker["check"]) for fa, lines in items]
+
+
+def read_only_data(pe: PE32, iat_end: int) -> lift_opt.ReadOnly:
+    """The section holding the import table, from the end of that table on."""
+    img = load_image(pe)
+    for sec in pe.sections:
+        lo = pe.image_base + sec["va_rva"]
+        if lo < iat_end <= lo + sec["virtual_size"]:
+            return lift_opt.ReadOnly(iat_end, bytes(img[iat_end - pe.image_base:lo + sec["virtual_size"] - pe.image_base]))
+    raise ValueError(f"no section holds the import table end {iat_end:#x}")
+
+
+def make_lifter(sky_lift):
+    """The game's lifter class. tools/verify/difftest.py tests the same class."""
+    from capstone import x86 as cs_x86
 
     class FF13Lifter(sky_lift.Lifter):
         """Extends Skyrim_Android's Lifter with SSE2 ops, local XMM/MEM register promotion,
@@ -249,6 +254,57 @@ def main() -> int:
 
             return super().lift_sse(i)
 
+    return FF13Lifter
+
+
+def main() -> int:
+    t0 = time.perf_counter()
+    ap = argparse.ArgumentParser(description="Lift all discovered ffxiiiimg.exe functions to C")
+    ap.add_argument("--config", default=str(FF13_CONFIG_FILE))
+    ap.add_argument("--funcs", default=str(FUNCTIONS_JSON_FILE))
+    ap.add_argument("--out", default=str(LIFTED_DIR))
+    ap.add_argument("--files", type=int, default=64)
+    ap.add_argument("--summary", default=str(LIFT_SUMMARY_FILE))
+    ap.add_argument("--plain", action="store_true", help="skip abi_plan.py and lift_opt.py: the lifter's own output")
+    ap.add_argument("--abi-check", action="store_true",
+                    help="emit code that checks the register plan while the game runs (build with FF13_ABI_CHECK=ON)")
+    ap.add_argument("--jobs", type=int, default=5, help="processes for the register plan and the text passes")
+    args = ap.parse_args()
+
+    cfg = json.loads(Path(args.config).read_text(encoding="utf-8"))
+    exe_path = Path(cfg["binary"]["path"] or DEFAULT_EXE)
+    if not exe_path.is_file():
+        print(f"ERROR: target binary not found: {exe_path}", file=sys.stderr)
+        return 1
+
+    raw = exe_path.read_bytes()
+    sha256 = hashlib.sha256(raw).hexdigest().upper()
+    if sha256 != EXPECTED_SHA256:
+        print(f"ERROR: SHA-256 mismatch: {sha256}", file=sys.stderr)
+        return 2
+
+    funcs_path = Path(args.funcs)
+    if not funcs_path.is_file():
+        print(f"ERROR: functions.json not found: {funcs_path}", file=sys.stderr)
+        return 1
+
+    out_dir = Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    sky_lift, _base, _img = load_sky_lift(exe_path, funcs_path, out_dir, args.files)
+
+    overrides_path = Path(args.config).parent / "overrides.json"
+    host_override_vas: set[int] = set()
+    wrap_override_vas: set[int] = set()
+    if overrides_path.is_file():
+        ov = json.loads(overrides_path.read_text(encoding="utf-8"))
+        for va_hex in ov.get("host_overrides", {}).keys():
+            host_override_vas.add(int(va_hex, 16))
+        for va_hex in ov.get("wrap_overrides", {}).keys():
+            wrap_override_vas.add(int(va_hex, 16))
+    sky_lift.HOST_OVERRIDES = {"ff13": host_override_vas}
+
+    FF13Lifter = make_lifter(sky_lift)
     funcs = {int(k, 16): [tuple(b) for b in v] for k, v in sky_lift.data["functions"].items()}
     total_in = len(funcs)
     print(f"Lifting {total_in} functions into {args.files} C chunks -> {out_dir}", flush=True)
@@ -292,8 +348,34 @@ def main() -> int:
         newly_rejected = next_rejected
         rnd += 1
 
-    # Emit header, chunk C files, dispatch table, rejected JSON, and IAT table.
     names = sorted(good)
+    abi_stats = None
+    if not args.plain:
+        parts = [names[k:k + 1500] for k in range(0, len(names), 1500)]
+        body: dict = {}
+        with ProcessPoolExecutor(args.jobs, initializer=_init_analysis,
+                                 initargs=(exe_path, funcs_path, out_dir, args.files)) as pool:
+            for part in pool.map(_analyse, parts):
+                body.update(part)
+        prog = types.SimpleNamespace(body=body, load=lambda fa: None)
+        plan = abi_plan.build(prog, set(names), host_override_vas | wrap_override_vas,
+                              lambda msg: print(f"  {msg} ({time.perf_counter() - t0:.1f}s)", flush=True))
+        iat_end = max(int(va, 16) for va in cfg["iat"]) + 4
+        ro = read_only_data(PE32(exe_path), iat_end)
+        with ProcessPoolExecutor(args.jobs, initializer=_init_optimize, initargs=(plan, ro, args.abi_check)) as pool:
+            for part, texts in zip(parts, pool.map(_optimize, [[(fa, good[fa][0]) for fa in part] for part in parts])):
+                for fa, text in zip(part, texts):
+                    good[fa] = (text, good[fa][1])
+        abi_stats = {
+            "esp_known_after_call": sum(v is not None for v in plan.ret_n.values()),
+            "ebp_kept": sum(v >> abi_plan.EBP & 1 for v in plan.keep.values()),
+            "ebx_ebp_esi_edi_kept": sum(v == abi_plan.SAVED_MASK for v in plan.keep.values()),
+            "xmm_inputs": sum(bool(v & abi_plan.XMM_MASK) for v in plan.gen.values()),
+            "xmm_results": sum(bool(v & abi_plan.XMM_MASK) for v in plan.live_out.values()),
+        }
+        print(f"  register plan applied ({time.perf_counter() - t0:.1f}s)", flush=True)
+
+    # Emit header, chunk C files, dispatch table, rejected JSON, and IAT table.
     sky_lift.write_if_changed(
         str(out_dir / "funcs_ff13.h"),
         '#pragma once\n#include "x86.h"\n' + "".join(f"void f_{fa:X}(CPU *c);\n" for fa in names),
@@ -364,6 +446,7 @@ def main() -> int:
         "iat_entries_emitted": iat_count,
         "rt_unimpl_trap_total": sum(unimpl_counts.values()),
         "rt_unimpl_by_mnemonic": dict(unimpl_counts.most_common()),
+        "register_plan": abi_stats,
         "entry_va": cfg["binary"]["entry_va"],
         "entry_lifted": entry_va in good,
     }

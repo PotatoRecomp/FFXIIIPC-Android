@@ -105,6 +105,9 @@ void rt_load_ff13_pe(const char *exe_path) {
 
     /* Map all PE sections. */
     const uint8_t *sec = opt + optsz;
+#ifdef FF13_ABI_CHECK
+    uint32_t ro_lo = 0u, ro_hi = 0u;
+#endif
     for (uint16_t i = 0; i < nsec; ++i, sec += 40u) {
         char name[9];
         memcpy(name, sec, 8);
@@ -128,6 +131,13 @@ void rt_load_ff13_pe(const char *exe_path) {
         }
         LOG("[loader] section %-8s VA=0x%08X vsize=0x%08X raw=0x%08X",
             name, image_base + rva, vsz, rawsz);
+#ifdef FF13_ABI_CHECK
+        uint32_t iat_end = g_ff13_imports[g_ff13_import_count - 1u].iat_va + 4u;
+        if (iat_end > image_base + rva && iat_end <= image_base + rva + vsz) {
+            ro_lo = (iat_end + 0xFFFu) & ~0xFFFu;
+            ro_hi = (image_base + rva + vsz) & ~0xFFFu;
+        }
+#endif
     }
 
     /* Parse static TLS directory (DataDirectory[9]) for __declspec(thread) support. */
@@ -159,6 +169,10 @@ void rt_load_ff13_pe(const char *exe_path) {
     }
     LOG("[loader] bound %u IAT entries; EntryVA=0x%08X (expected 0x%08X)",
         g_ff13_import_count, g_entry_va, FF13_ENTRY_VA);
+#ifdef FF13_ABI_CHECK
+    /* lift_opt.py turns reads of .rdata after the import table into constants: make any write there fault. */
+    LOG("[abi] read-only data 0x%08X..0x%08X write-protected: %d", ro_lo, ro_hi, rt_mem_protect_read(ro_lo, ro_hi - ro_lo));
+#endif
 }
 
 static int g_bink2_loaded = 0;

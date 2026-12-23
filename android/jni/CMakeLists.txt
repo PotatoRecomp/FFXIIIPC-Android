@@ -16,6 +16,10 @@ option(FF13_THINLTO "Enable ThinLTO (-flto=thin) with LTO cache across all lifte
 
 get_filename_component(FF13_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
 set(FF13_LIFTED_DIR "${FF13_ROOT}/generated/lifted" CACHE PATH "Directory containing lifted C chunks")
+option(FF13_ABI_CHECK "Log where the running game contradicts tools/recomp/abi_plan.py (chunks from lift.py --abi-check)" OFF)
+if(FF13_ABI_CHECK)
+    add_compile_definitions(FF13_ABI_CHECK=1)
+endif()
 set(FF13_REFS_SKYRIM "${FF13_ROOT}/refs/Skyrim_Android" CACHE PATH "Read-only Skyrim_Android reference directory")
 
 if(NOT EXISTS "${FF13_LIFTED_DIR}/ff13_table.c")

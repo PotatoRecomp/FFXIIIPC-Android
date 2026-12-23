@@ -715,6 +715,23 @@ void rt_call_ic(CPU *c, uint32_t target, const FnEntry **cache) {
 
 /* Removed from the history: rt_invoke(). Taken over from another project, rewritten later. */
 
+#ifdef FF13_ABI_CHECK
+/* A register claim of tools/recomp/abi_plan.py that this run disproved; each (function, register) is logged once. */
+void rt_abi_violation(CPU *c, uint32_t fn, uint32_t site, int reg, uint32_t want, uint32_t got) {
+    static uint64_t seen[4096];
+    static uint32_t total;
+    (void)c;
+    uint64_t key = ((uint64_t)fn << 8) | (uint32_t)reg | 0x80u;
+    uint32_t n = __atomic_add_fetch(&total, 1u, __ATOMIC_RELAXED);
+    for (uint32_t k = 0, h = (fn >> 4) * 2654435761u >> 20; k < 4096u; k++) {
+        uint64_t old = 0;
+        if (__atomic_compare_exchange_n(&seen[(h + k) & 4095u], &old, key, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) break;
+        if (old == key) return;
+    }
+    rt_log("[abi] VIOLATION #%u fn=0x%08X site=0x%08X reg=%d want=0x%08X got=0x%08X", n, fn, site, reg, want, got);
+}
+#endif
+
 /* ---- CPU traps & special instructions ---- */
 void rt_unimpl(CPU *c, uint32_t addr, const char *what) {
     (void)c;

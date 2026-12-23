@@ -158,6 +158,9 @@ void rt_longjmp(CPU *c, uint32_t jb, uint32_t val);
 /* ---- Guest memory & allocators (mem.c) ---- */
 void rt_mem_init(void);
 int  rt_mem_commit(uint32_t guest_va, uint32_t size);
+#ifdef FF13_ABI_CHECK
+int  rt_mem_protect_read(uint32_t guest_va, uint32_t size); /* whole pages; writes fault afterwards */
+#endif
 void rt_mem_decommit(uint32_t guest_va, uint32_t size);
 int  rt_mem_is_valid_ptr(uint32_t guest_va, uint32_t size);
 

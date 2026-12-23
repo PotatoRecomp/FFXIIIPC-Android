@@ -85,6 +85,18 @@ int rt_mem_commit(uint32_t guest_va, uint32_t size) {
     return 1;
 }
 
+#ifdef FF13_ABI_CHECK
+int rt_mem_protect_read(uint32_t guest_va, uint32_t size) {
+    if (!MEM || !size) return 0;
+#ifdef _WIN32
+    DWORD old;
+    return VirtualProtect(MEM + guest_va, (SIZE_T)size, PAGE_READONLY, &old) != 0;
+#else
+    return mprotect(MEM + guest_va, (size_t)size, PROT_READ) == 0;
+#endif
+}
+#endif
+
 void rt_mem_decommit(uint32_t guest_va, uint32_t size) {
     if (!MEM || !size) return;
     uint64_t end = (uint64_t)guest_va + (uint64_t)size;
