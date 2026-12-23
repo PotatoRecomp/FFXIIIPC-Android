@@ -36,6 +36,7 @@ public final class SettingsPanel {
     public static final int SEC_CHEATS      = 6;
     public static final int SEC_SYSTEM      = 7;
     public static final int SECTION_COUNT   = 8;
+    private static final float LSFG_MIN_BASE_FPS = 20f;
 
     public static final String[] SECTION_TITLES = new String[] {
         "Display", "Graphics", "Performance", "LSFG", "Audio", "Controls", "Cheats", "System"
@@ -893,6 +894,17 @@ public final class SettingsPanel {
             TextView pick = pillBtn(act, hasDll ? "Change Lossless.dll" : "Pick Lossless.dll", false, 0);
             pick.setOnClickListener(v -> cb.onRequestPickLsfgDll());
             card.addView(pick, wrap());
+        }
+
+        if (inGame && hasDll) {
+            float fps = 0f; // the game's own frames, kept while the menu pauses it
+            try { fps = FF13Activity.nativeGetFps(); } catch (UnsatisfiedLinkError ignored) {}
+            if (fps >= 1f && fps < LSFG_MIN_BASE_FPS) {
+                TextView low = text(act, Lang.f("The game runs at %s FPS here. Below 20 FPS, LSFG usually lowers it further.",
+                    String.valueOf(Math.round(fps))), 13f, WARN, false);
+                low.setPadding(0, 0, 0, dp(act, 8));
+                card.addView(low, matchWrap());
+            }
         }
 
         LinearLayout multWrap = new LinearLayout(act);
