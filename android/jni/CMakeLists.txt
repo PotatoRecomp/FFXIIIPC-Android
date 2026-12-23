@@ -23,21 +23,23 @@ option(FF13_ABI_CHECK "Log where the running game contradicts tools/recomp/abi_p
 if(FF13_ABI_CHECK)
     add_compile_definitions(FF13_ABI_CHECK=1)
 endif()
-set(FF13_REFS_SKYRIM "${FF13_ROOT}/refs/Skyrim_Android" CACHE PATH "Read-only Skyrim_Android reference directory")
+set(FF13_SDL2_SOURCE "${FF13_ROOT}/refs/SDL2" CACHE PATH "Clone of https://github.com/libsdl-org/SDL, tag release-2.30.9")
 
 if(NOT EXISTS "${FF13_LIFTED_DIR}/ff13_table.c")
     message(FATAL_ERROR "Missing ${FF13_LIFTED_DIR}/ff13_table.c. Run python tools/recomp/lift.py first.")
 endif()
-if(NOT EXISTS "${FF13_REFS_SKYRIM}/android/app/jni/dxvk/CMakeLists.txt")
-    message(FATAL_ERROR "Missing DXVK-Native CMakeLists under ${FF13_REFS_SKYRIM}/android/app/jni/dxvk.")
+if(NOT EXISTS "${FF13_SDL2_SOURCE}/CMakeLists.txt")
+    message(FATAL_ERROR "Missing SDL2 under ${FF13_SDL2_SOURCE}. README.md lists the clone command.")
 endif()
 
 # ---- Third-party Android native dependencies (out-of-tree build; refs/ stays read-only) ----
 set(SDL_SHARED ON CACHE BOOL "" FORCE)
 set(SDL_STATIC OFF CACHE BOOL "" FORCE)
 set(SDL_TEST OFF CACHE BOOL "" FORCE)
-add_subdirectory("${FF13_REFS_SKYRIM}/android/app/jni/SDL2" "${CMAKE_BINARY_DIR}/deps/SDL2")
-add_subdirectory("${FF13_REFS_SKYRIM}/android/app/jni/dxvk" "${CMAKE_BINARY_DIR}/deps/dxvk")
+add_subdirectory("${FF13_SDL2_SOURCE}" "${CMAKE_BINARY_DIR}/deps/SDL2")
+# SDL keeps its headers in include/, its users include <SDL2/SDL.h>.
+set(FF13_SDL2_HEADERS "${CMAKE_BINARY_DIR}/deps/sdl2-headers")
+file(COPY "${FF13_SDL2_SOURCE}/include/" DESTINATION "${FF13_SDL2_HEADERS}/SDL2" FILES_MATCHING PATTERN "*.h")
 
 # Custom Vulkan GPU driver loader (libadrenotools + hook shared libraries)
 set(BUILD_SHARED_LIBS OFF)
@@ -74,81 +76,8 @@ target_link_options(ff13_gpu_lsfg PRIVATE
 )
 target_link_libraries(ff13_gpu_lsfg PRIVATE adrenotools lsfg-vk-framegen aurora_lsfg_extract volk log android)
 
-# Apply out-of-tree DXVK patches (refs/ stays read-only):
-#   - dxvk_instance_custom.cpp: dynamic Vulkan 1.1..1.3 API negotiation via unified loader
-#   - dxvk_sdl2_exts_custom.cpp: Android WSI instance extensions without duplicate SDL2 libvulkan
-#   - dxvk_log_android.cpp: route DXVK logs to Android logcat + DXVK_LOG_PATH
-#   - dxvk_device_cached.cpp: 128-entry LRU VkFramebuffer cache
-#   - dxvk_adapter_ahb.cpp: AHB + TBDR load_store_op_none + ETC2 + Mali Stock Vulkan quirks
-#   - dxvk_format_etc2.cpp + d3d9_format_etc2.cpp: hardware ETC2/EAC block format tables
-#   - dxvk_renderpass_tbdr.cpp: TBDR read-only depth STORE_OP_NONE & stencil DONT_CARE
-#   - dxso_util_fixed_slots.cpp: fixed VS -> PS locations so pre-compile and game SPIR-V match
-#   - dxvk_graphics_async.cpp: asynchronous background VkPipeline compilation
-#   - vulkan_loader_custom.cpp: unified custom/system Vulkan loader
-#   - vulkan_presenter_lsfg.cpp: hook swapchain present for Vulkan LSFG + FSR 1.0
-#   - wsi_presenter_sdl2_custom.cpp: create VkSurfaceKHR directly via DXVK's active vki
-#   - sync_recursive_tp.cpp: D3D9 device lock without an emulated TLS lookup
-get_target_property(DXVK_D3D9_SRCS dxvk_d3d9 SOURCES)
-list(REMOVE_ITEM DXVK_D3D9_SRCS
-    "src/d3d9/d3d9_fixed_function.cpp"
-    "src/d3d9/d3d9_format.cpp"
-    "src/d3d9/d3d9_options.cpp"
-    "src/dxso/dxso_compiler.cpp"
-    "src/dxso/dxso_util.cpp"
-    "src/dxvk/dxvk_device.cpp"
-    "src/dxvk/dxvk_adapter.cpp"
-    "src/dxvk/dxvk_format.cpp"
-    "src/dxvk/dxvk_instance.cpp"
-    "src/dxvk/dxvk_renderpass.cpp"
-    "src/dxvk/dxvk_graphics.cpp"
-    "src/dxvk/dxvk_memory.cpp"
-    "src/dxvk/dxvk_pipecache.cpp"
-    "src/dxvk/dxvk_state_cache.cpp"
-    "src/dxvk/platform/dxvk_sdl2_exts.cpp"
-    "src/util/log/log.cpp"
-    "src/util/sync/sync_recursive.cpp"
-    "src/vulkan/vulkan_loader.cpp"
-    "src/vulkan/vulkan_presenter.cpp"
-    "src/wsi/sdl2/wsi_presenter_sdl2.cpp"
-)
-list(APPEND DXVK_D3D9_SRCS
-    "${FF13_ROOT}/android/jni/dxvk_patches/d3d9_fixed_function_mali.cpp"
-    "${FF13_ROOT}/android/jni/dxvk_patches/d3d9_format_etc2.cpp"
-    "${FF13_ROOT}/android/jni/dxvk_patches/d3d9_options_custom.cpp"
-    "${FF13_ROOT}/android/jni/dxvk_patches/dxso_compiler_mali.cpp"
-    "${FF13_ROOT}/android/jni/dxvk_patches/dxso_util_fixed_slots.cpp"
-    "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_device_cached.cpp"
-    "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_adapter_ahb.cpp"
-    "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_format_etc2.cpp"
-    "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_instance_custom.cpp"
-    "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_renderpass_tbdr.cpp"
-    "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_gpl_cache.cpp"
-    "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_graphics_async.cpp"
-    "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_memory_reclaim.cpp"
-    "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_pipecache_custom.cpp"
-    "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_precompile.cpp"
-    "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_state_cache_custom.cpp"
-    "${FF13_ROOT}/runtime/graphics/ff13_shader_scanner.cpp"
-    "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_sdl2_exts_custom.cpp"
-    "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_log_android.cpp"
-    "${FF13_ROOT}/android/jni/dxvk_patches/sync_recursive_tp.cpp"
-    "${FF13_ROOT}/android/jni/dxvk_patches/vulkan_loader_custom.cpp"
-    "${FF13_ROOT}/android/jni/dxvk_patches/vulkan_presenter_lsfg.cpp"
-    "${FF13_ROOT}/android/jni/dxvk_patches/wsi_presenter_sdl2_custom.cpp"
-)
-set_target_properties(dxvk_d3d9 PROPERTIES SOURCES "${DXVK_D3D9_SRCS}")
-target_include_directories(dxvk_d3d9 PRIVATE
-    "${FF13_REFS_SKYRIM}/android/app/jni/dxvk/src"
-    "${FF13_REFS_SKYRIM}/android/app/jni/dxvk/src/dxvk"
-    "${FF13_REFS_SKYRIM}/android/app/jni/dxvk/src/vulkan"
-    "${FF13_ROOT}/android/jni"
-    "${FF13_ROOT}/runtime/graphics"
-    "${FF13_ROOT}/runtime/platform"
-)
-target_compile_options(dxvk_d3d9 PRIVATE -march=${FF13_MARCH} -fno-stack-protector)
-# Calls inside the library go straight to the function instead of through the PLT.
-target_link_options(dxvk_d3d9 PRIVATE -Wl,-Bsymbolic-functions)
-target_link_libraries(dxvk_d3d9 PRIVATE ff13_gpu_lsfg z log android)
+# Direct3D 9 on Vulkan: libdxvk_d3d9.so
+add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/dxvk" "${CMAKE_BINARY_DIR}/deps/dxvk")
 
 # ---- Lifted x86-32 -> ARM64 C chunks ----
 file(GLOB FF13_LIFTED_CHUNKS CONFIGURE_DEPENDS "${FF13_LIFTED_DIR}/ff13_[0-9][0-9].c")
@@ -225,10 +154,7 @@ target_include_directories(main PRIVATE
     "${FF13_ROOT}/runtime/graphics"
     "${FF13_ROOT}/runtime/platform"
     "${FF13_LIFTED_DIR}"
-    "${FF13_REFS_SKYRIM}/android/app/jni/sdlinc"
-    "${FF13_REFS_SKYRIM}/android/app/jni/dxvk/include/native/directx"
-    "${FF13_REFS_SKYRIM}/android/app/jni/dxvk/include/native/windows"
-    "${FF13_REFS_SKYRIM}/android/app/jni/dxvk/include/native"
+    "${FF13_SDL2_HEADERS}"
 )
 
 target_compile_definitions(main PRIVATE

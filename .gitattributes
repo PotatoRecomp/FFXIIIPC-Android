@@ -1,0 +1,2 @@
+# git apply needs the exact line endings of the files it changes.
+*.patch text eol=lf

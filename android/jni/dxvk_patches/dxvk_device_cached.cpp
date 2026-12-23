@@ -5,9 +5,6 @@
  * vkCreateFramebuffer() (measured ~90% of DxvkCsThread on Adreno 618 stock)
  * reuse existing VkFramebuffer objects across FF13's 50+ SetRenderTarget
  * transitions per frame instead of recreating/destroying them every draw.
- *
- * refs/Skyrim_Android stays strictly read-only; android/jni/CMakeLists.txt
- * swaps this translation unit in place of refs/.../dxvk_device.cpp.
  */
 #include "dxvk_device.h"
 #include "dxvk_gpl_cache.h"

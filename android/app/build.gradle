@@ -45,7 +45,7 @@ android {
 
     sourceSets {
         main {
-            java.srcDirs += ['../../refs/Skyrim_Android/android/app/src/main/java/org/libsdl/app']
+            java.srcDirs += ['../../refs/SDL2/android-project/app/src/main/java/org/libsdl/app']
         }
     }
 

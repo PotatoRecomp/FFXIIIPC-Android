@@ -1,7 +1,7 @@
 /* Out-of-tree patched DxvkRenderPass for ff13-recomp Android ARM64 TBDR GPUs (M7.1 + M7.11).
  *
  * Optimizes Vulkan render pass attachment load/store operations and subpass barriers
- * for tile-based GPUs (Adreno GMEM / Mali TBDR) without modifying read-only refs/Skyrim_Android:
+ * for tile-based GPUs (Adreno GMEM / Mali TBDR):
  *   1. Uses VK_ATTACHMENT_STORE_OP_NONE on read-only depth/stencil passes when
  *      VK_EXT_load_store_op_none / VK_KHR_load_store_op_none is supported (Turnip).
  *   2. Uses DONT_CARE for stencil load/store when the depth format has no stencil aspect,

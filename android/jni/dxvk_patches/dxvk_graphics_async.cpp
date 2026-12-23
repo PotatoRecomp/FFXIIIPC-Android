@@ -1,7 +1,7 @@
 // Out-of-tree DXVK 1.9.2b Async Graphics Pipeline Compiler for ff13-recomp.
 //
 // Eliminates 300-2500 ms synchronous vkCreateGraphicsPipelines stalls when new 3D / blended
-// shaders first appear during gameplay while keeping refs/Skyrim_Android strictly read-only.
+// shaders first appear during gameplay.
 // Controlled via environment variable FF13_DXVK_ASYNC (default "1" = enabled, "0" = disabled).
 
 #include <algorithm>

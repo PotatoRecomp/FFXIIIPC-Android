@@ -207,6 +207,14 @@ $AaptArgs = @(
 if (Test-Path $AssetsDir) {
     $AaptArgs += @("-A", $AssetsDir)
 }
+# The licenses ask for their text in every binary distribution: assets/licenses/ in the APK.
+$LicenseAssets = Join-Path $StageRoot "license-assets"
+$LicenseDir = Join-Path $LicenseAssets "licenses"
+if (Test-Path $LicenseAssets) { Remove-Item -Recurse -Force $LicenseAssets }
+New-Item -ItemType Directory -Force -Path $LicenseDir | Out-Null
+Copy-Item -Force (Join-Path $Root "LICENSE") (Join-Path $LicenseDir "GPL-3.0.txt")
+Copy-Item -Force (Join-Path $Root "LICENSES\*") $LicenseDir
+$AaptArgs += @("-A", $LicenseAssets)
 $AaptArgs += (Join-Path $ResFlat "res.zip")
 & $Aapt2 @AaptArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -214,7 +222,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Write-Host "[build_android] Compiling Java sources (FF13Activity, LauncherActivity, SDL2)..."
 $JavaFiles = @()
 $JavaFiles += (Get-ChildItem (Join-Path $Root "android\app\src\main\java") -Recurse -Filter "*.java").FullName
-$JavaFiles += (Get-ChildItem (Join-Path $Root "refs\Skyrim_Android\android\app\src\main\java\org\libsdl\app") -Recurse -Filter "*.java").FullName
+$JavaFiles += (Get-ChildItem (Join-Path $Root "refs\SDL2\android-project\app\src\main\java\org\libsdl\app") -Recurse -Filter "*.java").FullName
 $JavaFiles += (Get-ChildItem $GenJava -Recurse -Filter "*.java").FullName
 
 $ArgFile = Join-Path $StageRoot "javac_sources.txt"

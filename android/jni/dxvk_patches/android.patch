@@ -1,0 +1,270 @@
+diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
+index 7af7f51..bf8c974 100644
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -3891,6 +3891,14 @@ namespace dxvk {
+       enabled.extCustomBorderColor.customBorderColorWithoutFormat = VK_TRUE;
+     }
+ 
++    // Mobile GPUs lack some of the core features requested above. Ask only for what is there.
++    constexpr size_t featureCount = sizeof(VkPhysicalDeviceFeatures) / sizeof(VkBool32);
++    auto request = reinterpret_cast<VkBool32*>(&enabled.core.features);
++    auto present = reinterpret_cast<const VkBool32*>(&supported.core.features);
++
++    for (size_t i = 0; i < featureCount; i++)
++      request[i] = request[i] && present[i];
++
+     return enabled;
+   }
+ 
+@@ -6159,6 +6167,7 @@ namespace dxvk {
+ 
+         uint32_t attrMask = 0;
+         uint32_t bindMask = 0;
++        uint32_t inputScale = 0;
+ 
+         const auto& isgn = cVertexShader != nullptr
+           ? GetCommonShader(cVertexShader)->GetIsgn()
+@@ -6183,6 +6192,8 @@ namespace dxvk {
+               attrib.format  = DecodeDecltype(D3DDECLTYPE(element.Type));
+               attrib.offset  = element.Offset;
+ 
++              inputScale |= getVertexInputScale(D3DDECLTYPE(element.Type)) << (2 * i);
++
+               cIaState.streamsUsed |= 1u << attrib.binding;
+               break;
+             }
+@@ -6226,6 +6237,8 @@ namespace dxvk {
+         uint32_t attrCount = CompactSparseList(attrList.data(), attrMask);
+         uint32_t bindCount = CompactSparseList(bindList.data(), bindMask);
+ 
++        ctx->setSpecConstant(VK_PIPELINE_BIND_POINT_GRAPHICS, D3D9SpecConstantId::VertexInputScale, inputScale);
++
+         ctx->setInputLayout(
+           attrCount, attrList.data(),
+           bindCount, bindList.data());
+diff --git a/src/d3d9/d3d9_spec_constants.h b/src/d3d9/d3d9_spec_constants.h
+index 7a8a33d..1156fe6 100644
+--- a/src/d3d9/d3d9_spec_constants.h
++++ b/src/d3d9/d3d9_spec_constants.h
+@@ -19,6 +19,9 @@ namespace dxvk {
+     Fetch4            = 9,
+ 
+     SamplerDepthMode  = 10,
++
++    // What the vertex shader multiplies its inputs with, two bits each. See getVertexInputScale().
++    VertexInputScale  = 11,
+   };
+ 
+ }
+\ No newline at end of file
+diff --git a/src/d3d9/d3d9_swapchain.cpp b/src/d3d9/d3d9_swapchain.cpp
+index 673ac04..ebdd72e 100644
+--- a/src/d3d9/d3d9_swapchain.cpp
++++ b/src/d3d9/d3d9_swapchain.cpp
+@@ -628,10 +628,7 @@ namespace dxvk {
+       if (changeFullscreen)
+         this->LeaveFullscreenMode();
+ 
+-      wsi::resizeWindow(
+-        m_window, &m_windowState,
+-        pPresentParams->BackBufferWidth,
+-        pPresentParams->BackBufferHeight);
++      // The Android window always fills the screen. Presenting scales a smaller back buffer up to it.
+     }
+     else {
+       if (changeFullscreen) {
+@@ -894,7 +891,9 @@ namespace dxvk {
+     // Recreate swap chain if the previous present call failed
+     VkResult status = m_device->waitForSubmission(&m_presentStatus);
+ 
+-    if (status != VK_SUCCESS)
++    // A rotated Android display answers "suboptimal" to every present. The swap chain works all the same.
++    const bool usable = status == VK_SUCCESS || status == VK_SUBOPTIMAL_KHR;
++    if (!usable)
+       RecreateSwapChain(m_vsync);
+   }
+ 
+diff --git a/src/d3d9/d3d9_util.cpp b/src/d3d9/d3d9_util.cpp
+index 91cf263..db8e892 100644
+--- a/src/d3d9/d3d9_util.cpp
++++ b/src/d3d9/d3d9_util.cpp
+@@ -268,9 +268,10 @@ namespace dxvk {
+       case D3DDECLTYPE_FLOAT3:    return VK_FORMAT_R32G32B32_SFLOAT;
+       case D3DDECLTYPE_FLOAT4:    return VK_FORMAT_R32G32B32A32_SFLOAT;
+       case D3DDECLTYPE_D3DCOLOR:  return VK_FORMAT_B8G8R8A8_UNORM;
+-      case D3DDECLTYPE_UBYTE4:    return VK_FORMAT_R8G8B8A8_USCALED;
+-      case D3DDECLTYPE_SHORT2:    return VK_FORMAT_R16G16_SSCALED;
+-      case D3DDECLTYPE_SHORT4:    return VK_FORMAT_R16G16B16A16_SSCALED;
++      // Many mobile drivers cannot read the SCALED formats that belong here. getVertexInputScale() makes up for it.
++      case D3DDECLTYPE_UBYTE4:    return VK_FORMAT_R8G8B8A8_UNORM;
++      case D3DDECLTYPE_SHORT2:    return VK_FORMAT_R16G16_SNORM;
++      case D3DDECLTYPE_SHORT4:    return VK_FORMAT_R16G16B16A16_SNORM;
+       case D3DDECLTYPE_UBYTE4N:   return VK_FORMAT_R8G8B8A8_UNORM;
+       case D3DDECLTYPE_SHORT2N:   return VK_FORMAT_R16G16_SNORM;
+       case D3DDECLTYPE_SHORT4N:   return VK_FORMAT_R16G16B16A16_SNORM;
+diff --git a/src/d3d9/d3d9_util.h b/src/d3d9/d3d9_util.h
+index ced4f87..4832c1a 100644
+--- a/src/d3d9/d3d9_util.h
++++ b/src/d3d9/d3d9_util.h
+@@ -163,6 +163,17 @@ namespace dxvk {
+ 
+   VkFormat DecodeDecltype(D3DDECLTYPE Type);
+ 
++  /// How the vertex shader restores a type that DecodeDecltype() reads as a normalized format.
++  /// 0: unchanged, 1: all components * 255, 2: x and y * 32767, 3: all components * 32767.
++  inline uint32_t getVertexInputScale(D3DDECLTYPE Type) {
++    switch (Type) {
++      case D3DDECLTYPE_UBYTE4: return 1;
++      case D3DDECLTYPE_SHORT2: return 2;
++      case D3DDECLTYPE_SHORT4: return 3;
++      default:                 return 0;
++    }
++  }
++
+   uint32_t GetDecltypeSize(D3DDECLTYPE Type);
+ 
+   uint32_t GetDecltypeCount(D3DDECLTYPE Type);
+diff --git a/src/dxso/dxso_compiler.h b/src/dxso/dxso_compiler.h
+index a825710..9b124d8 100644
+--- a/src/dxso/dxso_compiler.h
++++ b/src/dxso/dxso_compiler.h
+@@ -270,6 +270,7 @@ namespace dxvk {
+ 
+     uint32_t                   m_boolSpecConstant;
+     uint32_t                   m_depthSpecConstant;
++    uint32_t                   m_inputScaleSpecConstant = 0;
+ 
+     ///////////////////////////////////////////////////////
+     // Resource slot description for the shader. This will
+diff --git a/src/dxvk/dxvk_device.h b/src/dxvk/dxvk_device.h
+index 246cef1..77fceb0 100644
+--- a/src/dxvk/dxvk_device.h
++++ b/src/dxvk/dxvk_device.h
+@@ -26,6 +26,9 @@
+ #include "../vulkan/vulkan_presenter.h"
+ 
+ namespace dxvk {
++
++  /// Whether pipelines may clamp depth. Set when the device is created, because some mobile GPUs cannot.
++  inline VkBool32 g_depthClampSupported = VK_TRUE;
+   
+   class DxvkInstance;
+ 
+diff --git a/src/dxvk/dxvk_meta_blit.cpp b/src/dxvk/dxvk_meta_blit.cpp
+index 7956b2e..ce7980d 100644
+--- a/src/dxvk/dxvk_meta_blit.cpp
++++ b/src/dxvk/dxvk_meta_blit.cpp
+@@ -522,7 +522,7 @@ namespace dxvk {
+     rsState.sType               = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+     rsState.pNext               = nullptr;
+     rsState.flags               = 0;
+-    rsState.depthClampEnable    = VK_TRUE;
++    rsState.depthClampEnable    = g_depthClampSupported;
+     rsState.rasterizerDiscardEnable = VK_FALSE;
+     rsState.polygonMode         = VK_POLYGON_MODE_FILL;
+     rsState.cullMode            = VK_CULL_MODE_NONE;
+diff --git a/src/dxvk/dxvk_meta_copy.cpp b/src/dxvk/dxvk_meta_copy.cpp
+index ed79bb4..356dec6 100644
+--- a/src/dxvk/dxvk_meta_copy.cpp
++++ b/src/dxvk/dxvk_meta_copy.cpp
+@@ -595,7 +595,7 @@ namespace dxvk {
+     rsState.sType               = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+     rsState.pNext               = nullptr;
+     rsState.flags               = 0;
+-    rsState.depthClampEnable    = VK_TRUE;
++    rsState.depthClampEnable    = g_depthClampSupported;
+     rsState.rasterizerDiscardEnable = VK_FALSE;
+     rsState.polygonMode         = VK_POLYGON_MODE_FILL;
+     rsState.cullMode            = VK_CULL_MODE_NONE;
+diff --git a/src/dxvk/dxvk_meta_resolve.cpp b/src/dxvk/dxvk_meta_resolve.cpp
+index 55dde83..9bb34e7 100644
+--- a/src/dxvk/dxvk_meta_resolve.cpp
++++ b/src/dxvk/dxvk_meta_resolve.cpp
+@@ -614,7 +614,7 @@ namespace dxvk {
+     rsState.sType               = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+     rsState.pNext               = nullptr;
+     rsState.flags               = 0;
+-    rsState.depthClampEnable    = VK_TRUE;
++    rsState.depthClampEnable    = g_depthClampSupported;
+     rsState.rasterizerDiscardEnable = VK_FALSE;
+     rsState.polygonMode         = VK_POLYGON_MODE_FILL;
+     rsState.cullMode            = VK_CULL_MODE_NONE;
+diff --git a/src/util/sync/sync_spinlock.h b/src/util/sync/sync_spinlock.h
+index 2715792..e22740a 100644
+--- a/src/util/sync/sync_spinlock.h
++++ b/src/util/sync/sync_spinlock.h
+@@ -21,7 +21,11 @@ namespace dxvk::sync {
+   void spin(uint32_t spinCount, const Fn& fn) {
+     while (unlikely(!fn())) {
+       for (uint32_t i = 1; i < spinCount; i++) {
++        #ifdef DXVK_ARCH_X86
+         _mm_pause();
++        #else
++        __asm__ __volatile__ ("yield");
++        #endif
+         if (fn())
+           return;
+       }
+diff --git a/src/util/util_bit.h b/src/util/util_bit.h
+index 3c65c70..1945754 100644
+--- a/src/util/util_bit.h
++++ b/src/util/util_bit.h
+@@ -1,5 +1,11 @@
+ #pragma once
+ 
++#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
++#define DXVK_ARCH_X86
++#endif
++
++// Other CPUs use the portable code below.
++#ifdef DXVK_ARCH_X86
+ #ifndef _MSC_VER
+ #if defined(__WINE__) && defined(__clang__)
+ #pragma push_macro("_WIN32")
+@@ -12,6 +18,7 @@
+ #else
+ #include <intrin.h>
+ #endif
++#endif
+ 
+ #include "util_likely.h"
+ #include "util_math.h"
+@@ -55,7 +62,7 @@ namespace dxvk::bit {
+     return _tzcnt_u32(n);
+     #elif defined(__BMI__)
+     return __tzcnt_u32(n);
+-    #elif defined(__GNUC__) || defined(__clang__)
++    #elif defined(DXVK_ARCH_X86) && (defined(__GNUC__) || defined(__clang__))
+     uint32_t res;
+     uint32_t tmp;
+     asm (
+@@ -144,7 +151,7 @@ namespace dxvk::bit {
+   template<typename T>
+   bool bcmpeq(const T* a, const T* b) {
+     static_assert(alignof(T) >= 16);
+-    #if defined(__GNUC__) || defined(__clang__) || defined(_MSC_VER)
++    #ifdef DXVK_ARCH_X86
+     auto ai = reinterpret_cast<const __m128i*>(a);
+     auto bi = reinterpret_cast<const __m128i*>(b);
+ 
+diff --git a/src/util/util_vector.h b/src/util/util_vector.h
+index 77cdf29..4f1ef98 100644
+--- a/src/util/util_vector.h
++++ b/src/util/util_vector.h
+@@ -151,10 +151,15 @@ namespace dxvk {
+ 
+   inline Vector4 replaceNaN(Vector4 a) {
+     Vector4 result;
++    #ifdef DXVK_ARCH_X86
+     __m128 value = _mm_load_ps(a.data);
+     __m128 mask  = _mm_cmpeq_ps(value, value);
+            value = _mm_and_ps(value, mask);
+     _mm_store_ps(result.data, value);
++    #else
++    for (size_t i = 0; i < 4; i++)
++      result.data[i] = std::isnan(a.data[i]) ? 0.0f : a.data[i];
++    #endif
+     return result;
+   }
+ 

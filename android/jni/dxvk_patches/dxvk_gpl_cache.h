@@ -1,5 +1,5 @@
 /* Out-of-tree VK_EXT_graphics_pipeline_library (GPL) 4-part fast-linking cache
- * for DXVK 1.9.2b on Android ARM64 (refs/Skyrim_Android stays strictly read-only).
+ * for DXVK 1.9.2b on Android ARM64.
  */
 #pragma once
 

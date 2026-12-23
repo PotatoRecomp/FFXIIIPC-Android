@@ -878,6 +878,7 @@ namespace dxvk {
     m_module.setDebugName(m_depthSpecConstant, "depthSamplers");
 
     if (m_programInfo.type() == DxsoProgramType::VertexShader) {
+      // The name is part of the SPIR-V: another one would make every pipeline cached on a phone useless.
       m_inputScaleSpecConstant = m_module.specConst32(m_module.defIntType(32, 0), 0);
       m_module.decorateSpecId(m_inputScaleSpecConstant, getSpecId(D3D9SpecConstantId::VertexInputScale));
       m_module.setDebugName(m_inputScaleSpecConstant, "vertexScaleMask");
