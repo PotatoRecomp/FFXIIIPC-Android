@@ -62,10 +62,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 - **Register Plan Check Build (`FF13_ABI_CHECK`, `lift.py --abi-check`):** dead registers are filled with junk, `.rdata` after the import table is write-protected, and each claim of the plan that the running game contradicts is logged as `[abi] VIOLATION`. Windows host, field and one battle: `0` violations. Normal builds contain none of this code.
 
 ### Known Issues
-- **Freeze at Start-Up Is a GPU Crash:** caught `4` times in `80` launches on Redmi `2209116AG` (Adreno 618 stock, LSFG 2x), each with `Command submission failed: VK_ERROR_DEVICE_LOST` after frame 4. DXVK then drops the work and the main thread waits forever. All four were in the build before the LSFG and lock changes, `0` of `40` after them, which can still be chance. Why the GPU crashes is unknown.
+- **Freeze at Start-Up Is a GPU Crash Plus a DXVK Deadlock:** the driver reports `Command submission failed: VK_ERROR_DEVICE_LOST` in the first frames. `DxvkSubmissionQueue::submitCmdLists()` then calls `waitForIdle()` while it holds the queue mutex, and `synchronize()` takes the same mutex again, so `dxvk-submit` and the main thread wait forever. Confirmed by the freeze recorder and the DXVK source.
+  - Redmi `2209116AG` (Adreno 618 stock): `4` of `80` launches with LSFG 2x, all in the build before the LSFG and lock changes, and `1` of `80` with the Beta 28 code plus test switches and LSFG off. Why the GPU fails is unknown.
 - **Black Title Background:** in about `1` of `8` launches on the same phone the title shows only its menu text. Older than this version (`6/40` before, `4/40` after these changes), also without LSFG, and never on the Windows host (`0/69`).
   - Draws 2 to 37 leave no pixel although their state equals a normal launch. They use small index buffers that DXVK copies to the GPU once; the menu text uses directly mapped ones. Texture data (`728` uploads) is identical in both cases.
-  - Ruled out: LSFG, the background shader worker, and CPU cache lines that were not written back. Restarting the game helps.
+  - Ruled out: LSFG, the background shader worker, CPU cache lines that were not written back, and the one-time index buffer copy (directly mapped: black in `7` of `40` launches, control `3` of `40`). The cause is unknown. Restarting the game helps.
 
 ---
 
