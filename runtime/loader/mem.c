@@ -155,7 +155,11 @@ uint32_t gmisc_alloc(uint32_t size, uint32_t align) {
     return p;
 }
 
-/* Removed from the history: gmisc_strdup(). Taken over from another project, rewritten later. */
+uint32_t gmisc_strdup(const char *s) {
+    const uint32_t copy = s ? gmisc_alloc((uint32_t)strlen(s) + 1u, 4u) : 0u;
+    if (copy) strcpy((char *)MEM + copy, s);
+    return copy;
+}
 
 uint32_t gmisc_strdup_w(const char *s) {
     if (!s) return 0;
@@ -168,7 +172,171 @@ uint32_t gmisc_strdup_w(const char *s) {
     return p;
 }
 
-/* Removed from the history: the guest heap. Taken over from another project, rewritten later. */
+/* ---- Guest heap [GUEST_HEAP_BASE, GUEST_HEAP_END) ----
+ *
+ * The heap is a row of chunks without holes. A chunk starts with its own size and the size of the chunk below it, so
+ * a freed chunk finds both neighbours and merges with them. Free chunks are kept in lists by size class, newest first.
+ * Pointers handed to the game are chunk + 8 and therefore 16-byte aligned. */
+typedef struct {
+    uint32_t below;  /* size of the chunk below, 0 for the lowest one */
+    uint32_t size;   /* multiple of 16; bit 0 = in use */
+    uint32_t next, prev;  /* list links, guest addresses. Only free chunks have them: they overlap the user data */
+} HeapChunk;
+
+enum { CHUNK_HEADER = 8, CHUNK_MIN = 32, CHUNK_USED = 1, SIZE_CLASSES = 48 };
+#define HEAP_COMMIT_STEP (16u * 1024u * 1024u)
+#define HEAP_MAX_REQUEST 0x3FFF0000u
+
+static uint32_t g_heap_top = GUEST_HEAP_BASE + 8u;  /* end of the highest chunk */
+static uint32_t g_heap_committed_end = GUEST_HEAP_BASE;
+static uint32_t g_heap_highest = 0;                 /* the highest chunk */
+static uint32_t g_free_lists[SIZE_CLASSES];
+
+static HeapChunk *chunk_at(uint32_t va) { return (HeapChunk *)(MEM + va); }
+static uint32_t chunk_size(uint32_t va) { return chunk_at(va)->size & ~15u; }
+static int chunk_is_free(uint32_t va) { return !(chunk_at(va)->size & CHUNK_USED); }
+
+/* Up to 512 bytes every size has its own class, above that every power of two. */
+static uint32_t size_class(uint32_t size) {
+    if (size <= 512u) return size / 16u;
+    uint32_t k = 24u + (31u - (uint32_t)__builtin_clz(size));
+    return k < SIZE_CLASSES ? k : SIZE_CLASSES - 1u;
+}
+
+/* Sets the size of a chunk in its header and in the chunk above it. */
+static void chunk_resize(uint32_t va, uint32_t size, uint32_t used) {
+    chunk_at(va)->size = size | used;
+    if (va + size < g_heap_top) chunk_at(va + size)->below = size;
+    else g_heap_highest = va;
+}
+
+static void free_list_add(uint32_t va) {
+    uint32_t *head = &g_free_lists[size_class(chunk_size(va))];
+    chunk_at(va)->prev = 0;
+    chunk_at(va)->next = *head;
+    if (*head) chunk_at(*head)->prev = va;
+    *head = va;
+}
+
+static void free_list_remove(uint32_t va) {
+    const HeapChunk *ch = chunk_at(va);
+    if (ch->next) chunk_at(ch->next)->prev = ch->prev;
+    if (ch->prev) chunk_at(ch->prev)->next = ch->next;
+    else g_free_lists[size_class(chunk_size(va))] = ch->next;
+}
+
+/* The newest free chunk of the smallest class that holds one large enough, or 0. */
+static uint32_t free_list_find(uint32_t size) {
+    for (uint32_t k = size_class(size); k < SIZE_CLASSES; ++k) {
+        uint32_t va = g_free_lists[k];
+        while (va && chunk_size(va) < size) va = chunk_at(va)->next;
+        if (va) return va;
+    }
+    return 0;
+}
+
+/* A new chunk on top of the heap, or 0 when the address range or the memory is used up. */
+static uint32_t heap_grow(uint32_t size) {
+    if (size > GUEST_HEAP_END - g_heap_top) return 0;
+    const uint32_t va = g_heap_top, end = va + size;
+    if (end > g_heap_committed_end) {
+        uint32_t commit_end = GUEST_HEAP_END;
+        if (GUEST_HEAP_END - end >= HEAP_COMMIT_STEP) commit_end = (end + HEAP_COMMIT_STEP - 1u) & ~(HEAP_COMMIT_STEP - 1u);
+        if (!rt_mem_commit(g_heap_committed_end, commit_end - g_heap_committed_end)) return 0;
+        g_heap_committed_end = commit_end;
+    }
+    chunk_at(va)->below = g_heap_highest ? chunk_size(g_heap_highest) : 0u;
+    g_heap_top = end;
+    chunk_resize(va, size, CHUNK_USED);
+    return va;
+}
+
+uint32_t gmalloc(uint32_t n) {
+    ensure_locks();
+    if (n > HEAP_MAX_REQUEST) return 0;
+    uint32_t size = (n + CHUNK_HEADER + 15u) & ~15u;
+    if (size < CHUNK_MIN) size = CHUNK_MIN;
+
+    rt_mutex_lock(&g_heap_lock);
+    uint32_t va = free_list_find(size);
+    if (va) {
+        const uint32_t have = chunk_size(va);
+        free_list_remove(va);
+        if (have - size < CHUNK_MIN) {
+            chunk_resize(va, have, CHUNK_USED);  /* the rest is too small to stand alone */
+        } else {
+            chunk_resize(va, size, CHUNK_USED);
+            chunk_resize(va + size, have - size, 0);
+            free_list_add(va + size);
+        }
+    } else {
+        va = heap_grow(size);
+    }
+    rt_mutex_unlock(&g_heap_lock);
+
+    if (!va) {
+        LOG("[mem] guest heap exhausted (requested %u bytes)", n);
+        return 0;
+    }
+    return va + CHUNK_HEADER;
+}
+
+void gfree(uint32_t p) {
+    if (!p) return;
+    if (p < GUEST_HEAP_BASE + CHUNK_HEADER || p >= g_heap_top) {
+        LOG("[mem] gfree ignored non-heap pointer 0x%08X", p);
+        return;
+    }
+    ensure_locks();
+    rt_mutex_lock(&g_heap_lock);
+    uint32_t va = p - CHUNK_HEADER;
+    if (chunk_is_free(va)) {
+        rt_mutex_unlock(&g_heap_lock);
+        LOG("[mem] double free ignored at 0x%08X", p);
+        return;
+    }
+    uint32_t size = chunk_size(va);
+    const uint32_t above = va + size, below = chunk_at(va)->below;
+    chunk_at(va)->size = size;  /* also when the chunk disappears into the one below: a second gfree() sees it */
+    if (above < g_heap_top && chunk_is_free(above)) {
+        free_list_remove(above);
+        size += chunk_size(above);
+    }
+    if (below && chunk_is_free(va - below)) {
+        va -= below;
+        free_list_remove(va);
+        size += below;
+    }
+    chunk_resize(va, size, 0);
+    free_list_add(va);
+    rt_mutex_unlock(&g_heap_lock);
+}
+
+uint32_t gsize(uint32_t p) {
+    if (p < GUEST_HEAP_BASE + CHUNK_HEADER || p >= g_heap_top) return 0;
+    return chunk_size(p - CHUNK_HEADER) - CHUNK_HEADER;
+}
+
+uint32_t grealloc(uint32_t p, uint32_t size) {
+    if (!p) return gmalloc(size);
+    if (!size) {
+        gfree(p);
+        return 0;
+    }
+    uint32_t old_sz = gsize(p);
+    if (old_sz >= size) return p;
+    uint32_t np = gmalloc(size);
+    if (!np) return 0;
+    memcpy(MEM + np, MEM + p, old_sz);
+    gfree(p);
+    return np;
+}
+
+uint32_t gstrdup(const char *s) {
+    const uint32_t copy = s ? gmalloc((uint32_t)strlen(s) + 1u) : 0u;
+    if (copy) strcpy((char *)MEM + copy, s);
+    return copy;
+}
 
 /* ---- Guest VirtualAlloc / FileMapping region table [GUEST_VA_BASE, GUEST_VA_END) ---- */
 #define MAX_VA_REGIONS 4096
