@@ -87,6 +87,7 @@ target_link_libraries(ff13_gpu_lsfg PRIVATE adrenotools lsfg-vk-framegen aurora_
 #   - vulkan_loader_custom.cpp: unified custom/system Vulkan loader
 #   - vulkan_presenter_lsfg.cpp: hook swapchain present for Vulkan LSFG + FSR 1.0
 #   - wsi_presenter_sdl2_custom.cpp: create VkSurfaceKHR directly via DXVK's active vki
+#   - sync_recursive_tp.cpp: D3D9 device lock without an emulated TLS lookup
 get_target_property(DXVK_D3D9_SRCS dxvk_d3d9 SOURCES)
 list(REMOVE_ITEM DXVK_D3D9_SRCS
     "src/d3d9/d3d9_fixed_function.cpp"
@@ -105,6 +106,7 @@ list(REMOVE_ITEM DXVK_D3D9_SRCS
     "src/dxvk/dxvk_state_cache.cpp"
     "src/dxvk/platform/dxvk_sdl2_exts.cpp"
     "src/util/log/log.cpp"
+    "src/util/sync/sync_recursive.cpp"
     "src/vulkan/vulkan_loader.cpp"
     "src/vulkan/vulkan_presenter.cpp"
     "src/wsi/sdl2/wsi_presenter_sdl2.cpp"
@@ -129,6 +131,7 @@ list(APPEND DXVK_D3D9_SRCS
     "${FF13_ROOT}/runtime/graphics/ff13_shader_scanner.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_sdl2_exts_custom.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/dxvk_log_android.cpp"
+    "${FF13_ROOT}/android/jni/dxvk_patches/sync_recursive_tp.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/vulkan_loader_custom.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/vulkan_presenter_lsfg.cpp"
     "${FF13_ROOT}/android/jni/dxvk_patches/wsi_presenter_sdl2_custom.cpp"
@@ -142,7 +145,9 @@ target_include_directories(dxvk_d3d9 PRIVATE
     "${FF13_ROOT}/runtime/graphics"
     "${FF13_ROOT}/runtime/platform"
 )
-target_compile_options(dxvk_d3d9 PRIVATE -march=${FF13_MARCH})
+target_compile_options(dxvk_d3d9 PRIVATE -march=${FF13_MARCH} -fno-stack-protector)
+# Calls inside the library go straight to the function instead of through the PLT.
+target_link_options(dxvk_d3d9 PRIVATE -Wl,-Bsymbolic-functions)
 target_link_libraries(dxvk_d3d9 PRIVATE ff13_gpu_lsfg z log android)
 
 # ---- Lifted x86-32 -> ARM64 C chunks ----
