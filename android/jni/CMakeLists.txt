@@ -14,6 +14,9 @@ option(FF13_PGO_GENERATE "Instrument all lifted ARM64 chunks and runtime with -f
 set(FF13_PGO_PROFILE "" CACHE FILEPATH "Merged .profdata file for -fprofile-instr-use across all functions")
 option(FF13_THINLTO "Enable ThinLTO (-flto=thin) with LTO cache across all lifted chunks and runtime" OFF)
 
+# armv8.2-a is about 2.4% faster on the CPU, armv8-a also runs on Cortex-A53/A57/A72/A73-only phones.
+set(FF13_MARCH "armv8.2-a" CACHE STRING "ARM architecture baseline (armv8.2-a or armv8-a)")
+
 get_filename_component(FF13_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
 set(FF13_LIFTED_DIR "${FF13_ROOT}/generated/lifted" CACHE PATH "Directory containing lifted C chunks")
 option(FF13_ABI_CHECK "Log where the running game contradicts tools/recomp/abi_plan.py (chunks from lift.py --abi-check)" OFF)
@@ -60,7 +63,7 @@ target_include_directories(ff13_gpu_lsfg PRIVATE
 )
 target_compile_options(ff13_gpu_lsfg PRIVATE
     -O2
-    -march=armv8.2-a
+    -march=${FF13_MARCH}
     -fPIC
     -fexceptions
     -Wno-deprecated-declarations
@@ -139,7 +142,7 @@ target_include_directories(dxvk_d3d9 PRIVATE
     "${FF13_ROOT}/runtime/graphics"
     "${FF13_ROOT}/runtime/platform"
 )
-target_compile_options(dxvk_d3d9 PRIVATE -march=armv8.2-a)
+target_compile_options(dxvk_d3d9 PRIVATE -march=${FF13_MARCH})
 target_link_libraries(dxvk_d3d9 PRIVATE ff13_gpu_lsfg z log android)
 
 # ---- Lifted x86-32 -> ARM64 C chunks ----
@@ -166,7 +169,7 @@ target_include_directories(ff13_lifted PRIVATE
 )
 target_compile_options(ff13_lifted PRIVATE
     ${FF13_LIFTED_OPT}
-    -march=armv8.2-a
+    -march=${FF13_MARCH}
     -g0
     -fno-strict-aliasing
     -fwrapv
@@ -231,7 +234,7 @@ target_compile_definitions(main PRIVATE
 
 target_compile_options(main PRIVATE
     -O3
-    -march=armv8.2-a
+    -march=${FF13_MARCH}
     -fno-strict-aliasing
     -fwrapv
     -fsigned-char

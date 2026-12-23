@@ -165,6 +165,20 @@ public class LauncherActivity extends Activity {
         buildPage();
         checkBetaGate();
         refreshVerify();
+        blockedByCpu();
+    }
+
+    /** True, with a message, when this APK cannot run on the phone's CPU. */
+    private boolean blockedByCpu() {
+        if (CpuCheck.isSupported()) return false;
+        FF13Log.logEvent(this, settings, "CPU CHECK", "ARMv8.0 CPU, this APK needs " + BuildConfig.CPU_BASELINE);
+        new AlertDialog.Builder(this)
+            .setTitle(Lang.t("This phone needs the ARMv8.0 APK"))
+            .setMessage(Lang.t("This APK is built for newer CPUs and would close itself on this phone. Install the APK "
+                + "with \"armv80\" in its name. Your saves and settings stay."))
+            .setPositiveButton("OK", null)
+            .show();
+        return true;
     }
 
     @Override
@@ -952,6 +966,7 @@ public class LauncherActivity extends Activity {
     }
 
     private void launchPrecompile(boolean launchAfter) {
+        if (blockedByCpu()) return;
         if (!lastVerifyCanLaunch) {
             Toast.makeText(this, Lang.t("Place CLEAN Steam White_Data/ in your workspace folder first."), Toast.LENGTH_LONG).show();
             return;
@@ -974,6 +989,7 @@ public class LauncherActivity extends Activity {
     }
 
     private void launchGame() {
+        if (blockedByCpu()) return;
         String dir = AppSettings.normalizeGameDir(pathInput != null ? pathInput.getText().toString().trim() : settings.gameDir());
         if (pathInput != null) pathInput.setText(dir);
         settings.setGameDir(dir);

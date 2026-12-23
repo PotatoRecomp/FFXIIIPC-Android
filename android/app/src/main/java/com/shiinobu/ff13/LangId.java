@@ -501,5 +501,8 @@ final class LangId {
         "%,d shaders compiled", "%,d shader selesai",
         "Done!", "Selesai!",
         "Launching game...", "Membuka game...",
+        "This phone needs the ARMv8.0 APK", "HP ini butuh APK ARMv8.0",
+        "This APK is built for newer CPUs and would close itself on this phone. Install the APK with \"armv80\" in its name. Your saves and settings stay.",
+            "APK ini dibuat untuk CPU yang lebih baru dan akan tertutup sendiri di HP ini. Pasang APK yang namanya memuat \"armv80\". Save dan setelan tetap aman.",
     };
 }

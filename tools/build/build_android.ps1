@@ -8,6 +8,7 @@ param(
     [switch]$PgoGenerate,
     [string]$PgoProfile = "",
     [switch]$ThinLto,
+    [switch]$ArmV80,
     [switch]$Beta,
     [int]$BetaNumber = 1,
     [string]$BetaLabel = "",
@@ -47,12 +48,16 @@ $EffVerName = if ($Beta) {
 } else {
     $VersionName
 }
+# ARMv8.0 phones get their own APK: same app id and data, slower code (android/jni/CMakeLists.txt, FF13_MARCH).
+$March = if ($ArmV80) { "armv8-a" } else { "armv8.2-a" }
+$ArmSuffix = if ($ArmV80) { "-armv80" } else { "" }
+if ($ArmV80) { $EffVerName = "$EffVerName ARMv8.0" }
 $IsPgoBuild = ($PgoProfile -ne "" -and $ThinLto)
 $PgoSuffix = if ($PgoGenerate) { "-pgorec" } else { "" }
 $ApkFileName = if ($Beta) {
-    if ($TrackLower -ne "") { "ff13-$TrackLower-beta$BetaNumber$PgoSuffix-android-arm64.apk" } else { "ff13-beta$BetaNumber$PgoSuffix-android-arm64.apk" }
+    if ($TrackLower -ne "") { "ff13-$TrackLower-beta$BetaNumber$PgoSuffix$ArmSuffix-android-arm64.apk" } else { "ff13-beta$BetaNumber$PgoSuffix$ArmSuffix-android-arm64.apk" }
 } else {
-    "ff13-recomp$PgoSuffix-android-arm64.apk"
+    "ff13-recomp$PgoSuffix$ArmSuffix-android-arm64.apk"
 }
 
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
@@ -65,7 +70,7 @@ if (-not (Test-Path $NdkDir)) {
 $Toolchain = Join-Path $NdkDir "build\cmake\android.toolchain.cmake"
 if (-not (Test-Path $Toolchain)) { throw "Missing NDK CMake toolchain: $Toolchain" }
 
-$NativeBuildDir = Join-Path $Root "build\android-native\arm64-v8a"
+$NativeBuildDir = Join-Path $Root "build\android-native\arm64-v8a$ArmSuffix"
 $ApkOutDir      = Join-Path $Root "build\android"
 if ($Clean -and (Test-Path $NativeBuildDir)) {
     Remove-Item -Recurse -Force $NativeBuildDir
@@ -89,6 +94,7 @@ cmake -S (Join-Path $Root "android\jni") -B $NativeBuildDir -G Ninja `
     "-DANDROID_STL=c++_shared" `
     "-DCMAKE_BUILD_TYPE=Release" `
     "-DFF13_LIFTED_OPT=$LiftedOpt" `
+    "-DFF13_MARCH=$March" `
     "-DFF13_LIFTED_JOBS=$LiftedJobs" `
     "-DFF13_PGO_GENERATE=$PgoGenVal" `
     "-DFF13_PGO_PROFILE=$PgoProfPath" `
@@ -178,6 +184,7 @@ public final class BuildConfig {
     public static final String BETA_TRACK     = "$TrackCap";
     public static final String BETA_LABEL     = "$CleanBetaLabel";
     public static final boolean ONLINE_UPDATES = $OnlineBool;
+    public static final String CPU_BASELINE   = "$March";
     public static final boolean PGO_BUILD     = $PgoBool;
     public static final boolean PGO_RECORDER  = $PgoGenBool;
 }
