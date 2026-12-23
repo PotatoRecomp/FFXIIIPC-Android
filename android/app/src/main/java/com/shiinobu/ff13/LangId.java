@@ -506,5 +506,8 @@ final class LangId {
         "This phone needs the ARMv8.0 APK", "HP ini butuh APK ARMv8.0",
         "This APK is built for newer CPUs and would close itself on this phone. Install the APK with \"armv80\" in its name. Your saves and settings stay.",
             "APK ini dibuat untuk CPU yang lebih baru dan akan tertutup sendiri di HP ini. Pasang APK yang namanya memuat \"armv80\". Save dan setelan tetap aman.",
+        "This phone can use the faster APK", "HP ini bisa pakai APK yang lebih cepat",
+        "This APK is made for older CPUs. It works here, but the normal APK (without \"armv80\" in its name) is a little faster. Your saves and settings stay.",
+            "APK ini dibuat untuk CPU lama. Di HP ini tetap jalan, tapi APK biasa (namanya tanpa \"armv80\") sedikit lebih cepat. Save dan setelan tetap aman.",
     };
 }

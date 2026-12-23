@@ -487,6 +487,12 @@ public final class AppSettings {
     public File textureDir()   { return new File(gameDir(), "Texture"); }
     public File pgoDir()       { return new File(gameDir(), "PGO"); }
 
+    /** App version whose "use the normal APK" advice was already closed (ARMv8.0 APK on a newer CPU). */
+    public String normalApkHintVersion() { return prefs.getString("normal_apk_hint_version", ""); }
+    public void setNormalApkHintVersion(String version) {
+        prefs.edit().putString("normal_apk_hint_version", version).commit();
+    }
+
     // ---- Beta Lifecycle Lock (BetaGate persistence) ----
     public String betaEnded() {
         String s = prefs.getString("beta_ended_msg", "");

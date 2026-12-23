@@ -165,7 +165,7 @@ public class LauncherActivity extends Activity {
         buildPage();
         checkBetaGate();
         refreshVerify();
-        blockedByCpu();
+        if (!blockedByCpu()) suggestNormalApk();
     }
 
     /** True, with a message, when this APK cannot run on the phone's CPU. */
@@ -179,6 +179,19 @@ public class LauncherActivity extends Activity {
             .setPositiveButton("OK", null)
             .show();
         return true;
+    }
+
+    /** Advice only, once per app version: the ARMv8.0 APK also runs on newer CPUs, just slower. */
+    private void suggestNormalApk() {
+        if (BuildConfig.VERSION_NAME.equals(settings.normalApkHintVersion()) || !CpuCheck.canUseNormalApk()) return;
+        FF13Log.logEvent(this, settings, "CPU CHECK", "ARMv8.0 APK on a newer CPU, the normal APK is faster");
+        new AlertDialog.Builder(this)
+            .setTitle(Lang.t("This phone can use the faster APK"))
+            .setMessage(Lang.t("This APK is made for older CPUs. It works here, but the normal APK (without \"armv80\" "
+                + "in its name) is a little faster. Your saves and settings stay."))
+            .setPositiveButton("OK", null)
+            .setOnDismissListener(d -> settings.setNormalApkHintVersion(BuildConfig.VERSION_NAME))
+            .show();
     }
 
     @Override
