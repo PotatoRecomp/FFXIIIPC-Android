@@ -21,6 +21,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <string>
 #include <set>
 #include <thread>
 #include <unordered_map>
@@ -474,7 +475,17 @@ void com_get_stats(uint32_t *live_out, uint32_t *hwm_out) {
 }
 } // namespace
 
-/* Removed from the history: com_register_iface(). Taken over from another project, rewritten later. */
+/* Builds the guest vtable of an interface: one thunk per method. */
+void com_register_iface(int iface, const char *name, const ShimFn *fns, int n) {
+    const uint32_t vtable = gmisc_alloc(4u * (uint32_t)n, 16u);
+    for (int slot = 0; slot < n; ++slot) {
+        const std::string label = std::string(name) + "#" + std::to_string(slot);
+        M32(vtable + 4u * (uint32_t)slot) = rt_thunk(fns[slot], strdup(label.c_str()));  /* the thunk keeps the label */
+    }
+    IfaceInfo &info = g_ifaces[iface];
+    info.vtbl = vtable;
+    info.name = name;
+}
 
 static inline void *com_host_fast(uint32_t g) {
     if (!g) return nullptr;
@@ -495,9 +506,69 @@ static inline void *com_host_fast(uint32_t g) {
     return com_host(g);
 }
 
-/* Removed from the history: com_host(). Taken over from another project, rewritten later. */
+void *com_host(uint32_t g) {
+    if (!g) return nullptr;
+    if (!rt_mem_is_valid_ptr(g, 16u)) {
+        rt_log("[d3d9] warning: invalid guest COM ptr 0x%08X", g);
+        return nullptr;
+    }
+    // Crystal Tools wraps D3D9 COM objects in its own C++ proxy classes whose inner
+    // real COM pointer lives at [proxy + 8] (verified at 0x00EC3330/0x00EC3C50/0x00EC34D0).
+    if (M32(g + 12u) != k_com_magic) {
+        uint32_t inner = M32(g + 8u);
+        if (inner && rt_mem_is_valid_ptr(inner, 16u) && M32(inner + 12u) == k_com_magic) {
+            g = inner;
+        } else {
+            rt_log("[d3d9] warning: unrecognized guest COM object 0x%08X (vtbl=0x%08X +8=0x%08X +12=0x%08X)",
+                   g, M32(g), inner, M32(g + 12u));
+            return nullptr;
+        }
+    }
+    uint32_t id = M32(g + 4u);
+    if (id == 0u || id >= k_max_com_objs) {
+        rt_log("[d3d9] warning: stale/bad guest COM object 0x%08X (id=%u)", g, id);
+        return nullptr;
+    }
+    return g_obj_slots[id].load(std::memory_order_acquire);
+}
 
-/* Removed from the history: com_wrap(). Taken over from another project, rewritten later. */
+static uint32_t take_object_slot(void *host) {
+    uint32_t id;
+    if (g_free_ids.empty()) {
+        id = g_obj_next_id++;
+        if (id >= k_max_com_objs) rt_fatal("[d3d9] exceeded max COM objects (%u)", k_max_com_objs);
+    } else {
+        id = g_free_ids.back();
+        g_free_ids.pop_back();
+    }
+    g_obj_slots[id].store(host, std::memory_order_release);
+    return id;
+}
+
+/* The guest's view of a host object: { vtable, slot in g_obj_slots, interface, magic }. An object keeps its wrapper
+ * until com_forget(), so the guest can compare pointers. */
+uint32_t com_wrap(void *host, int iface) {
+    if (!host) return 0u;
+    std::lock_guard<std::recursive_mutex> lock(g_com_lock);
+    uint32_t &wrapper = g_host_to_guest[host];
+    if (wrapper) {
+        if (M32(wrapper + 8u) == (uint32_t)iface) return wrapper;
+        /* The host reused the address of a dead object for another type (e.g. a texture level surface). The old
+         * wrapper is not freed: the guest may still hold it. */
+        com_detach_hierarchy_locked(host);
+        const uint32_t stale = M32(wrapper + 4u);
+        if (stale - 1u < k_max_com_objs - 1u) {
+            g_obj_slots[stale].store(nullptr, std::memory_order_release);
+            g_free_ids.push_back(stale);
+        }
+        M32(wrapper) = 0xDEAD0000u;
+    }
+    const uint32_t fields[] = {g_ifaces[iface].vtbl, take_object_slot(host), (uint32_t)iface, k_com_magic};
+    wrapper = gmalloc(sizeof(fields));
+    if (!wrapper) rt_fatal("[d3d9] out of guest memory wrapping COM object");
+    memcpy(MEM + wrapper, fields, sizeof(fields));
+    return wrapper;
+}
 
 void com_register_subobject(void *parent, void *child) {
     if (!parent || !child || parent == child) return;
@@ -519,22 +590,157 @@ void com_register_subobject(void *parent, void *child) {
     }
 }
 
-/* Removed from the history: com_forget(). Taken over from another project, rewritten later. */
+static void com_forget(uint32_t g) {
+    std::lock_guard<std::recursive_mutex> lock(g_com_lock);
+    if (g && rt_mem_is_valid_ptr(g, 16u) && M32(g + 12u) != k_com_magic) {
+        uint32_t inner = M32(g + 8u);
+        if (inner && rt_mem_is_valid_ptr(inner, 16u) && M32(inner + 12u) == k_com_magic) {
+            g = inner;
+        }
+    }
+    uint32_t id = (g && rt_mem_is_valid_ptr(g, 16u)) ? M32(g + 4u) : 0u;
+    void *h = (id > 0u && id < k_max_com_objs) ? g_obj_slots[id].load(std::memory_order_relaxed) : nullptr;
+    if (!h) {
+        com_forget_single_locked(nullptr, g);
+        return;
+    }
 
-/* Removed from the history: com_AddRef(). Taken over from another project, rewritten later. */
+    void *root = h;
+    auto pit = g_com_parent.find(h);
+    if (pit != g_com_parent.end()) {
+        root = pit->second;
+    }
 
-/* Removed from the history: com_Release(). Taken over from another project, rewritten later. */
+    std::vector<void *> children;
+    auto cit = g_com_children.find(root);
+    if (cit != g_com_children.end()) {
+        children = std::move(cit->second);
+        g_com_children.erase(cit);
+        for (void *ch : children) {
+            auto cpit = g_com_parent.find(ch);
+            if (cpit != g_com_parent.end() && cpit->second == root)
+                g_com_parent.erase(cpit);
+        }
+    }
+    g_com_parent.erase(h);
+    g_com_parent.erase(root);
 
-/* Removed from the history: com_QueryInterface(). Taken over from another project, rewritten later. */
+    for (void *ch : children) {
+        if (ch == h) continue;
+        com_forget_single_locked(ch, 0u);
+    }
+    if (root != h) {
+        com_forget_single_locked(root, 0u);
+    }
+    com_forget_single_locked(h, g);
+}
 
-/* Removed from the history: d3d9_iface_from_iid(). Taken over from another project, rewritten later. */
+void com_AddRef(CPU *c) {
+    IUnknown *host = (IUnknown *)com_host(ARG(0));
+    RET(host ? (uint32_t)host->AddRef() : 0u, 1);
+}
 
-/* Removed from the history: d3d9_wrap(). Taken over from another project, rewritten later. */
+void com_Release(CPU *c) {
+    const uint32_t wrapper = ARG(0);
+    IUnknown *host = (IUnknown *)com_host(wrapper);
+    if (!host) { RET(0u, 1); }
+    /* Drop the bookkeeping before the host object dies, in one g_com_lock section: a loader thread can get
+     * the same host address for a new texture as soon as Release() frees it, and forgetting afterwards
+     * would erase the new object's wrapper and BC format. */
+    std::lock_guard<std::recursive_mutex> lock(g_com_lock);
+    host->AddRef();
+    const bool last_ref = host->Release() == 1u;
+    if (last_ref) com_forget(wrapper);
+    const ULONG refs = host->Release();
+    if (!refs && !last_ref) com_forget(wrapper);
+    RET((uint32_t)refs, 1);
+}
+
+void com_QueryInterface(CPU *c) {
+    const uint32_t wrapper = ARG(0), iid_va = ARG(1), result_va = ARG(2);
+    IUnknown *host = (IUnknown *)com_host(wrapper);
+    HRESULT hr = E_INVALIDARG;
+    uint32_t result = 0u;
+    if (host && iid_va) {
+        void *object = nullptr;
+        const GUID iid = *(const GUID *)GHOST_PTR(iid_va);
+        hr = host->QueryInterface(iid, &object);
+        if (SUCCEEDED(hr) && object && result_va) {
+            const int known = d3d9_iface_from_iid(iid);
+            result = d3d9_wrap(object, known >= 0 ? known : (int)M32(wrapper + 8u));  /* else: the same interface */
+        }
+    }
+    if (result_va) M32(result_va) = result;
+    RET((uint32_t)hr, 3);
+}
+
+int d3d9_iface_from_iid(const GUID &iid) {
+#define MATCH_IID(T) if (iid == __uuidof(T)) return IFACE_##T;
+    MATCH_IID(IDirect3D9)
+    MATCH_IID(IDirect3DDevice9)
+    MATCH_IID(IDirect3DSwapChain9)
+    MATCH_IID(IDirect3DTexture9)
+    MATCH_IID(IDirect3DCubeTexture9)
+    MATCH_IID(IDirect3DVolumeTexture9)
+    MATCH_IID(IDirect3DVolume9)
+    MATCH_IID(IDirect3DSurface9)
+    MATCH_IID(IDirect3DVertexBuffer9)
+    MATCH_IID(IDirect3DIndexBuffer9)
+    MATCH_IID(IDirect3DVertexDeclaration9)
+    MATCH_IID(IDirect3DVertexShader9)
+    MATCH_IID(IDirect3DPixelShader9)
+    MATCH_IID(IDirect3DStateBlock9)
+    MATCH_IID(IDirect3DQuery9)
+#undef MATCH_IID
+    if (iid == __uuidof(IDirect3DBaseTexture9)) return IFACE_IDirect3DBaseTexture9;
+    return -1;
+}
+
+// Guest wrapper of a host object. GetTexture() and GetContainer() only know "some texture": the guest needs the vtable of
+// the real type.
+uint32_t d3d9_wrap(void *host, int iface) {
+    if (!host) return 0u;
+    if (iface != IFACE_IDirect3DBaseTexture9) return com_wrap(host, iface);
+    const D3DRESOURCETYPE type = static_cast<IDirect3DBaseTexture9 *>(host)->GetType();
+    return com_wrap(host, type == D3DRTYPE_VOLUMETEXTURE ? IFACE_IDirect3DVolumeTexture9
+                        : type == D3DRTYPE_CUBETEXTURE ? IFACE_IDirect3DCubeTexture9 : IFACE_IDirect3DTexture9);
+}
 
 // ----------------------------------------------------------------- Struct marshalling
-/* Removed from the history: pp_from_guest(). Taken over from another project, rewritten later. */
+/* D3DPRESENT_PARAMETERS of a 32-bit program. */
+struct GuestPresentParams {
+    uint32_t width, height, format, count;
+    uint32_t multisample, multisample_quality;
+    uint32_t swap_effect, window, windowed;
+    uint32_t auto_depth, auto_depth_format;
+    uint32_t flags, refresh_rate, interval;
+};
 
-/* Removed from the history: pp_to_guest(). Taken over from another project, rewritten later. */
+static void pp_from_guest(uint32_t g, D3DPRESENT_PARAMETERS *pp, uint32_t fallback_guest_hwnd) {
+    GuestPresentParams in;
+    memcpy(&in, GHOST_PTR(g), sizeof(in));
+    const uint32_t window = in.window ? in.window : fallback_guest_hwnd;
+    *pp = D3DPRESENT_PARAMETERS{};
+    pp->hDeviceWindow = (HWND)rt_user32_get_host_hwnd(window);
+    pp->Windowed = TRUE;  /* always, whatever the game asks for: the platform layer owns the window */
+    pp->SwapEffect = (D3DSWAPEFFECT)in.swap_effect;
+    pp->BackBufferCount = in.count;
+    pp->BackBufferWidth = in.width;
+    pp->BackBufferHeight = in.height;
+    pp->BackBufferFormat = in.format ? (D3DFORMAT)in.format : D3DFMT_X8R8G8B8;
+    pp->MultiSampleType = (D3DMULTISAMPLE_TYPE)in.multisample;
+    pp->MultiSampleQuality = in.multisample_quality;
+    pp->EnableAutoDepthStencil = in.auto_depth != 0u;
+    pp->AutoDepthStencilFormat = (D3DFORMAT)in.auto_depth_format;
+    pp->PresentationInterval = in.interval;
+    pp->Flags = in.flags;
+}
+
+/* Reports the back buffer that was created. */
+static void pp_to_guest(const D3DPRESENT_PARAMETERS *pp, uint32_t g) {
+    const uint32_t made[] = {pp->BackBufferWidth, pp->BackBufferHeight, (uint32_t)pp->BackBufferFormat, pp->BackBufferCount};
+    memcpy(GHOST_PTR(g), made, sizeof(made));
+}
 
 namespace {
 struct BcEmulInfo {
@@ -1823,9 +2029,29 @@ void B_IDirect3DDevice9_GetNPatchMode(CPU *c) {
     RET(0u, 1);
 }
 
-/* Removed from the history: B_IDirect3DDevice9_UpdateTexture(). Taken over from another project, rewritten later. */
+/* Both methods copy out of system memory, and the game may have written there since its last Unlock(). */
+template <class T> static bool update_ends(CPU *c, int from_arg, int to_arg, T *&from, T *&to) {
+    from = (T *)com_host(ARG(from_arg));
+    to = (T *)com_host(ARG(to_arg));
+    if (from && to) shadow_flush(from);
+    return from && to;
+}
 
-/* Removed from the history: B_IDirect3DDevice9_UpdateSurface(). Taken over from another project, rewritten later. */
+void B_IDirect3DDevice9_UpdateTexture(CPU *c) {
+    DEVICE_SHIM(31u, UpdateTexture, 2);
+    IDirect3DBaseTexture9 *from, *to;
+    const bool ok = update_ends(c, 1, 2, from, to);
+    RET(ok ? self->UpdateTexture(from, to) : D3DERR_INVALIDCALL, 3);
+}
+
+void B_IDirect3DDevice9_UpdateSurface(CPU *c) {
+    DEVICE_SHIM(30u, UpdateSurface, 4);
+    IDirect3DSurface9 *from, *to;
+    const bool ok = update_ends(c, 1, 3, from, to);
+    const auto *area = (const RECT *)GHOST_PTR(ARG(2));
+    const auto *corner = (const POINT *)GHOST_PTR(ARG(4));
+    RET(ok ? self->UpdateSurface(from, area, to, corner) : D3DERR_INVALIDCALL, 5);
+}
 
 void B_IDirect3DDevice9_StretchRect(CPU *c) {
     auto *dev = (IDirect3DDevice9 *)com_host(ARG(0));
@@ -3334,7 +3560,63 @@ static void bc_transcode_to_etc2(D3DFORMAT src_fmt, D3DFORMAT dst_fmt,
     }
 }
 
-/* Removed from the history: shadow_begin(). Taken over from another project, rewritten later. */
+/* A locked resource lives in host memory, which the guest cannot address. It writes to a copy in guest memory, and
+ * Unlock() carries the copy over. The functions below need g_shadow_lock unless they take it themselves. */
+static uint32_t alloc_guest_copy(size_t size) {
+    const uint32_t copy = gmalloc((uint32_t)(size ? size : 16u) + 16u);
+    if (!copy) rt_fatal("[d3d9] out of guest memory for a %zu-byte lock", size);
+    return copy;
+}
+
+/* Subresources with an upload callback keep one copy for all their locks: the game writes to it after Unlock() too. */
+static uint32_t lasting_guest_copy(void *obj, uint32_t sub, const void *hostbits, size_t size,
+                                   std::function<void(const uint8_t *)> upload) {
+    Persist &entry = g_persist[{obj, sub}];
+    if (entry.guest && entry.size == size) return entry.guest;
+    if (entry.guest) gfree(entry.guest);
+    entry = Persist{alloc_guest_copy(size), size, std::move(upload)};
+    if (size && hostbits) memcpy(MEM + entry.guest, hostbits, size);
+    return entry.guest;
+}
+
+uint32_t shadow_begin(void *obj, uint32_t sub, void *hostbits, size_t size, DWORD flags,
+                      std::function<void(const uint8_t *)> upload = nullptr,
+                      D3DFORMAT bc_fmt = D3DFMT_UNKNOWN, D3DFORMAT host_fmt = D3DFMT_UNKNOWN,
+                      uint32_t bc_w = 0, uint32_t bc_h = 0, INT bc_dst_pitch = 0) {
+    const bool transcoded = bc_fmt != D3DFMT_UNKNOWN;  /* the host texture has another format */
+    const bool lasting = upload != nullptr && !transcoded;
+    std::lock_guard<std::mutex> lock(g_shadow_lock);
+    uint32_t copy;
+    if (lasting) {
+        copy = lasting_guest_copy(obj, sub, hostbits, size, std::move(upload));
+    } else {
+        copy = alloc_guest_copy(size);
+        if (transcoded) {
+            memset(MEM + copy, 0, size);
+        } else if (size && hostbits && !(flags & D3DLOCK_DISCARD)) {
+            memcpy(MEM + copy, hostbits, size);
+        }
+    }
+    g_shadows[{obj, sub}].push_back(Shadow{copy, hostbits, size, flags, lasting, current_tid_u64(),
+                                           bc_fmt, host_fmt, bc_w, bc_h, bc_dst_pitch});
+    return copy;
+}
+
+/* Ends the lock this thread began last or, if it has none, the last one of any thread. */
+static bool take_shadow(void *obj, uint32_t sub, Shadow &taken) {
+    std::lock_guard<std::mutex> lock(g_shadow_lock);
+    const auto entry = g_shadows.find({obj, sub});
+    if (entry == g_shadows.end()) return false;
+    std::vector<Shadow> &open = entry->second;
+    if (open.empty()) return false;
+    const uint64_t self = current_tid_u64();
+    const auto mine = std::find_if(open.rbegin(), open.rend(), [self](const Shadow &s) { return s.tid == self; });
+    const auto which = mine == open.rend() ? open.end() - 1 : mine.base() - 1;
+    taken = *which;
+    open.erase(which);
+    if (open.empty()) g_shadows.erase(entry);
+    return true;
+}
 
 /* Pending 2D batch [start, end) at Unlock; the default means unknown. */
 struct UiBatch {
@@ -3344,19 +3626,162 @@ struct UiBatch {
 
 /* Sets *ui_full (guest mirror) instead of copying when a 2D batcher lock cannot be uploaded as a range;
  * the caller then uploads the whole buffer. */
-/* Removed from the history: shadow_end(). Taken over from another project, rewritten later. */
+bool shadow_end(void *obj, uint32_t sub, size_t *copied = nullptr, UiBatch ui = {},
+                uint32_t *ui_full = nullptr) {
+    Shadow s{};
+    if (!take_shadow(obj, sub, s)) return false;
+    if (s.ui_from != UINT32_MAX && s.size && s.host) {
+        /* A start below ui_from means the batcher rewound while the buffer was locked. */
+        if (ui.start >= s.ui_from && ui.end >= ui.start && ui.end <= s.size) {
+            const size_t n = ui.end - s.ui_from;
+            if (n) memcpy((uint8_t *)s.host + s.ui_from, MEM + s.guest + s.ui_from, n);
+            if (copied) *copied = n;
+        } else if (ui_full) {
+            *ui_full = s.guest;
+        }
+        return true;
+    }
+    if (s.size && s.host && !(s.flags & D3DLOCK_READONLY)) {
+        if (s.bc_fmt != D3DFMT_UNKNOWN) {
+            if (d3d9_is_etc2_format(s.host_fmt)) {
+                bc_transcode_to_etc2(s.bc_fmt, s.host_fmt, MEM + s.guest, (uint8_t *)s.host,
+                                     s.bc_w, s.bc_h, s.bc_dst_pitch);
+            } else {
+                bc_decode_to_argb8888(s.bc_fmt, MEM + s.guest, (uint8_t *)s.host,
+                                      s.bc_w, s.bc_h, s.bc_dst_pitch);
+            }
+        } else {
+            memcpy(s.host, MEM + s.guest, s.size);
+            if (copied) *copied = s.size;
+        }
+    }
+    if (!s.persist) gfree(s.guest);
+    return true;
+}
 
-/* Removed from the history: buffer_shadow(). Taken over from another project, rewritten later. */
+uint32_t buffer_shadow(void *obj, uint32_t total, uint32_t off, void *hostbits, uint32_t copy_off,
+                       uint32_t copy_size, DWORD flags, bool is_dynamic, uint32_t ui_from) {
+    std::lock_guard<std::mutex> lock(g_shadow_lock);
+    /* One copy of the whole buffer, so that a lock always returns the same guest address. */
+    BufMirror &mirror = g_bufmirror[obj];
+    if (!mirror.guest || mirror.total != total) {
+        if (mirror.guest) gfree(mirror.guest);
+        mirror = BufMirror{alloc_guest_copy(total), total, is_dynamic};
+        memset(MEM + mirror.guest, 0, total);
+        const bool keep_contents = !is_dynamic && !(flags & D3DLOCK_DISCARD);
+        if (keep_contents && copy_size && hostbits) memcpy(MEM + mirror.guest + copy_off, hostbits, copy_size);
+    }
+    Shadow locked{mirror.guest + copy_off, hostbits, copy_size, flags, true, current_tid_u64()};
+    locked.ui_from = ui_from;
+    g_shadows[{obj, 0u}].push_back(locked);
+    mirror.ui_live = ui_from != UINT32_MAX;
+    return mirror.guest + off;
+}
 
-/* Removed from the history: is_block_format(). Taken over from another project, rewritten later. */
+/* Bytes per 4x4 block of a compressed format, ETC2 and EAC of the host included. 0 for all other formats. */
+static uint32_t block_bytes(D3DFORMAT f) {
+    if (f == FF13_FMT_ETC2_RGB8A1 || f == FF13_FMT_EAC_R11) return 8u;
+    if (d3d9_is_etc2_format(f)) return 16u;
+    switch ((uint32_t)f) {
+    case D3DFMT_DXT1:
+    case MAKEFOURCC('A', 'T', 'I', '1'):
+        return 8u;
+    case D3DFMT_DXT2: case D3DFMT_DXT3: case D3DFMT_DXT4: case D3DFMT_DXT5:
+    case MAKEFOURCC('A', 'T', 'I', '2'):
+        return 16u;
+    }
+    return 0u;
+}
 
-/* Removed from the history: format_bits(). Taken over from another project, rewritten later. */
+/* DXT and ATI formats, which the game may ask for on a GPU without them. */
+bool is_block_format(D3DFORMAT f) {
+    return block_bytes(f) && !d3d9_is_etc2_format(f);
+}
 
-/* Removed from the history: rect_bytes(). Taken over from another project, rewritten later. */
+/* Bytes per pixel of an uncompressed format. Those not listed have 4. */
+static uint32_t pixel_bytes(D3DFORMAT f) {
+    static const struct { uint32_t bytes; D3DFORMAT formats[14]; } k_sizes[] = {
+        {1u,  {D3DFMT_A8, D3DFMT_L8, D3DFMT_P8, D3DFMT_A4L4, D3DFMT_R3G3B2}},
+        {2u,  {D3DFMT_R5G6B5, D3DFMT_X1R5G5B5, D3DFMT_A1R5G5B5, D3DFMT_A4R4G4B4, D3DFMT_X4R4G4B4, D3DFMT_A8R3G3B2,
+               D3DFMT_A8L8, D3DFMT_L16, D3DFMT_R16F, D3DFMT_V8U8, D3DFMT_L6V5U5, D3DFMT_D16, D3DFMT_D16_LOCKABLE}},
+        {3u,  {D3DFMT_R8G8B8}},
+        {8u,  {D3DFMT_A16B16G16R16, D3DFMT_A16B16G16R16F, D3DFMT_Q16W16V16U16, D3DFMT_G32R32F}},
+        {16u, {D3DFMT_A32B32G32R32F}},
+    };
+    if (f != D3DFMT_UNKNOWN) {
+        for (const auto &size : k_sizes)
+            if (std::find(std::begin(size.formats), std::end(size.formats), f) != std::end(size.formats)) return size.bytes;
+    }
+    return 4u;
+}
 
-/* Removed from the history: lock_rect_common(). Taken over from another project, rewritten later. */
+/* How many bytes a locked rectangle spans: full pitches, except for the last row. */
+size_t rect_bytes(const D3DSURFACE_DESC &desc, const RECT *rect, INT pitch) {
+    size_t columns = rect ? (uint32_t)(rect->right - rect->left) : desc.Width;
+    size_t rows = rect ? (uint32_t)(rect->bottom - rect->top) : desc.Height;
+    size_t unit = block_bytes(desc.Format);
+    if (unit) {
+        columns = (columns + 3u) / 4u;
+        rows = (rows + 3u) / 4u;
+    } else {
+        unit = pixel_bytes(desc.Format);
+    }
+    if (!rows || pitch <= 0) return 0u;
+    return (rows - 1u) * (size_t)pitch + std::min(columns * unit, (size_t)pitch);
+}
 
-/* Removed from the history: lock_box_common(). Taken over from another project, rewritten later. */
+void lock_rect_common(void *obj, uint32_t sub, const D3DSURFACE_DESC &desc, HRESULT hr,
+                      const D3DLOCKED_RECT &lr, const RECT *r, DWORD flags, uint32_t out_va,
+                      std::function<void(const uint8_t *)> upload = nullptr) {
+    if (FAILED(hr) || !lr.pBits) {
+        if (out_va) { M32(out_va + 0u) = 0u; M32(out_va + 4u) = 0u; }
+        return;
+    }
+    if (desc.Pool == D3DPOOL_MANAGED) {
+        std::lock_guard<std::mutex> lock(g_shadow_lock);
+        g_managed_tex_locks++;
+        if (!g_managed_locked_subs.insert({obj, sub}).second) {
+            g_managed_tex_relocks++;
+        }
+    }
+    BcEmulInfo bc = bc_emul_get(obj);
+    if (bc.bc_fmt != D3DFMT_UNKNOWN) {
+        uint32_t w = r ? (uint32_t)(r->right - r->left) : desc.Width;
+        uint32_t h = r ? (uint32_t)(r->bottom - r->top) : desc.Height;
+        uint32_t bw = (w + 3u) / 4u;
+        uint32_t bh = (h + 3u) / 4u;
+        bool b8 = (bc.bc_fmt == D3DFMT_DXT1 || bc.bc_fmt == (D3DFORMAT)MAKEFOURCC('A', 'T', 'I', '1'));
+        uint32_t gpitch = bw * (b8 ? 8u : 16u);
+        size_t bytes = (size_t)gpitch * (size_t)bh;
+        uint32_t g = shadow_begin(obj, sub, lr.pBits, bytes, flags, nullptr,
+                                  bc.bc_fmt, bc.host_fmt, w, h, lr.Pitch);
+        if (out_va) {
+            M32(out_va + 0u) = gpitch;
+            M32(out_va + 4u) = g;
+        }
+        return;
+    }
+    if (desc.Pool != D3DPOOL_SYSTEMMEM || r) upload = nullptr;
+    size_t bytes = rect_bytes(desc, r, lr.Pitch);
+    uint32_t g = shadow_begin(obj, sub, lr.pBits, bytes, flags, std::move(upload));
+    if (out_va) {
+        M32(out_va + 0u) = (uint32_t)lr.Pitch;
+        M32(out_va + 4u) = g;
+    }
+}
+
+/* The same for volumes, whose slices are always copied whole. */
+void lock_box_common(void *obj, uint32_t sub, const D3DVOLUME_DESC &desc, HRESULT hr,
+                     const D3DLOCKED_BOX &lb, const D3DBOX *box, DWORD flags, uint32_t out_va) {
+    uint32_t result[3] = {};  /* D3DLOCKED_BOX: row pitch, slice pitch, address */
+    if (SUCCEEDED(hr) && lb.pBits) {
+        const size_t slices = box ? box->Back - box->Front : desc.Depth;
+        result[0] = (uint32_t)lb.RowPitch;
+        result[1] = (uint32_t)lb.SlicePitch;
+        result[2] = shadow_begin(obj, sub, lb.pBits, slices * (size_t)lb.SlicePitch, flags);
+    }
+    if (out_va) memcpy(MEM + out_va, result, sizeof(result));
+}
 } // namespace
 
 bool d3d9_is_etc2_format(D3DFORMAT fmt) {
@@ -3393,9 +3818,34 @@ void d3d9_bc_decode_to_argb8888(D3DFORMAT fmt, const uint8_t *src, uint8_t *dst,
     bc_decode_to_argb8888(fmt, src, dst, w, h, dst_pitch, src_pitch);
 }
 
-/* Removed from the history: shadow_flush(). Taken over from another project, rewritten later. */
+/* Uploads what the game wrote to the lasting copies of `obj` outside of a lock. */
+static void shadow_flush(void *obj) {
+    struct Upload {
+        uint32_t copy;
+        std::function<void(const uint8_t *)> send;
+    };
+    std::vector<Upload> uploads;
+    std::unique_lock<std::mutex> lock(g_shadow_lock);
+    for (auto entry = g_persist.lower_bound({obj, 0u}); entry != g_persist.end(); ++entry) {
+        const auto &[part, copy] = *entry;
+        if (part.first != obj) break;
+        if (!g_shadows.contains(part)) uploads.push_back({copy.guest, copy.upload});
+    }
+    lock.unlock();  /* an upload locks the host resource */
+    for (const Upload &upload : uploads) upload.send(MEM + upload.copy);
+}
 
-/* Removed from the history: shadow_forget(). Taken over from another project, rewritten later. */
+/* Frees everything kept for a resource that is about to be destroyed. */
+static void shadow_forget(void *obj) {
+    const std::pair<void *, uint32_t> first{obj, 0u}, last{obj, UINT32_MAX};
+    std::lock_guard<std::mutex> lock(g_shadow_lock);
+    if (const auto mirror = g_bufmirror.extract(obj); mirror && mirror.mapped().guest) gfree(mirror.mapped().guest);
+    const auto begin = g_persist.lower_bound(first), end = g_persist.upper_bound(last);
+    for (auto entry = begin; entry != end; ++entry) gfree(entry->second.guest);
+    g_persist.erase(begin, end);
+    g_managed_locked_subs.erase(g_managed_locked_subs.lower_bound(first), g_managed_locked_subs.upper_bound(last));
+    g_bc_emul.erase(obj);
+}
 
 static void shadow_get_stats(uint32_t *persist_cnt, uint32_t *bufm_cnt, uint32_t *bc_cnt,
                              uint64_t *managed_locks, uint64_t *managed_relocks,
@@ -3410,25 +3860,123 @@ static void shadow_get_stats(uint32_t *persist_cnt, uint32_t *bufm_cnt, uint32_t
     if (relock_max_us)   *relock_max_us   = g_managed_relock_max_us;
 }
 
-/* Removed from the history: B_IDirect3DSurface9_LockRect(). Taken over from another project, rewritten later. */
+/* LockRect() and LockBox() differ between the interfaces only in how one part of the resource is named. A Part says
+ * that: how many guest arguments name it, its key among the shadows, and the host calls. */
+template <class T> struct Part;
 
-/* Removed from the history: B_IDirect3DSurface9_UnlockRect(). Taken over from another project, rewritten later. */
+struct RectPart { using Desc = D3DSURFACE_DESC; using Locked = D3DLOCKED_RECT; using Area = RECT; };
+struct BoxPart  { using Desc = D3DVOLUME_DESC;  using Locked = D3DLOCKED_BOX;  using Area = D3DBOX; };
 
-/* Removed from the history: B_IDirect3DTexture9_LockRect(). Taken over from another project, rewritten later. */
+template <> struct Part<IDirect3DSurface9> : RectPart {
+    static constexpr int names = 0;
+    IDirect3DSurface9 *host;
+    Part(IDirect3DSurface9 *h, CPU *) : host(h) {}
+    uint32_t key() const { return 0u; }
+    void describe(Desc *d) const { host->GetDesc(d); }
+    HRESULT lock(Locked *l, const Area *a, DWORD flags) const { return host->LockRect(l, a, flags); }
+    HRESULT unlock() const { return host->UnlockRect(); }
+};
+template <> struct Part<IDirect3DTexture9> : RectPart {
+    static constexpr int names = 1;
+    IDirect3DTexture9 *host;
+    UINT level;
+    Part(IDirect3DTexture9 *h, CPU *c) : host(h), level(ARG(1)) {}
+    uint32_t key() const { return level; }
+    void describe(Desc *d) const { host->GetLevelDesc(level, d); }
+    HRESULT lock(Locked *l, const Area *a, DWORD flags) const { return host->LockRect(level, l, a, flags); }
+    HRESULT unlock() const { return host->UnlockRect(level); }
+};
+template <> struct Part<IDirect3DCubeTexture9> : RectPart {
+    static constexpr int names = 2;
+    IDirect3DCubeTexture9 *host;
+    D3DCUBEMAP_FACES face;
+    UINT level;
+    Part(IDirect3DCubeTexture9 *h, CPU *c) : host(h), face((D3DCUBEMAP_FACES)ARG(1)), level(ARG(2)) {}
+    uint32_t key() const { return (uint32_t)face << 16 | level; }
+    void describe(Desc *d) const { host->GetLevelDesc(level, d); }
+    HRESULT lock(Locked *l, const Area *a, DWORD flags) const { return host->LockRect(face, level, l, a, flags); }
+    HRESULT unlock() const { return host->UnlockRect(face, level); }
+};
+template <> struct Part<IDirect3DVolume9> : BoxPart {
+    static constexpr int names = 0;
+    IDirect3DVolume9 *host;
+    Part(IDirect3DVolume9 *h, CPU *) : host(h) {}
+    uint32_t key() const { return 0u; }
+    void describe(Desc *d) const { host->GetDesc(d); }
+    HRESULT lock(Locked *l, const Area *a, DWORD flags) const { return host->LockBox(l, a, flags); }
+    HRESULT unlock() const { return host->UnlockBox(); }
+};
+template <> struct Part<IDirect3DVolumeTexture9> : BoxPart {
+    static constexpr int names = 1;
+    IDirect3DVolumeTexture9 *host;
+    UINT level;
+    Part(IDirect3DVolumeTexture9 *h, CPU *c) : host(h), level(ARG(1)) {}
+    uint32_t key() const { return level; }
+    void describe(Desc *d) const { host->GetLevelDesc(level, d); }
+    HRESULT lock(Locked *l, const Area *a, DWORD flags) const { return host->LockBox(level, l, a, flags); }
+    HRESULT unlock() const { return host->UnlockBox(level); }
+};
 
-/* Removed from the history: B_IDirect3DTexture9_UnlockRect(). Taken over from another project, rewritten later. */
+/* Guest arguments: this, the names, then where the result goes, the area, and the flags. */
+template <class T> static void lock_part(CPU *c) {
+    using P = Part<T>;
+    constexpr int args = P::names + 4;
+    T *host = (T *)com_host_fast(ARG(0));
+    if (!host) RET(D3DERR_INVALIDCALL, args);
+    const P part(host, c);
+    const uint32_t out_va = ARG(P::names + 1);
+    const auto *area = (const typename P::Area *)GHOST_PTR(ARG(P::names + 2));
+    DWORD flags = ARG(P::names + 3);
 
-/* Removed from the history: B_IDirect3DCubeTexture9_LockRect(). Taken over from another project, rewritten later. */
+    typename P::Desc desc{};
+    typename P::Locked locked{};
+    part.describe(&desc);
+    HRESULT hr;
+    if constexpr (std::is_same_v<T, IDirect3DSurface9> || std::is_same_v<T, IDirect3DTexture9>) {
+#ifdef DXVK_NATIVE
+        /* A plain lock of a whole dynamic texture would wait for the GPU. */
+        constexpr DWORD k_no_discard = D3DLOCK_READONLY | D3DLOCK_DISCARD | D3DLOCK_NOOVERWRITE;
+        const bool dynamic = desc.Pool == D3DPOOL_DEFAULT && (desc.Usage & D3DUSAGE_DYNAMIC);
+        if (dynamic && !area && !(flags & k_no_discard)) flags |= D3DLOCK_DISCARD;
+#endif
+        hr = part.lock(&locked, area, flags);
+        const size_t whole = rect_bytes(desc, nullptr, locked.Pitch);
+        lock_rect_common(host, part.key(), desc, hr, locked, area, flags, out_va, [part, whole](const uint8_t *copy) {
+            D3DLOCKED_RECT target{};
+            if (FAILED(part.lock(&target, nullptr, 0)) || !target.pBits || !whole) return;
+            memcpy(target.pBits, copy, whole);
+            part.unlock();
+        });
+    } else {
+        hr = part.lock(&locked, area, flags);
+        if constexpr (std::is_base_of_v<RectPart, P>) {
+            lock_rect_common(host, part.key(), desc, hr, locked, area, flags, out_va);
+        } else {
+            lock_box_common(host, part.key(), desc, hr, locked, area, flags, out_va);
+        }
+    }
+    RET((uint32_t)hr, args);
+}
 
-/* Removed from the history: B_IDirect3DCubeTexture9_UnlockRect(). Taken over from another project, rewritten later. */
+template <class T> static void unlock_part(CPU *c) {
+    constexpr int args = Part<T>::names + 1;
+    T *host = (T *)com_host_fast(ARG(0));
+    if (!host) RET(D3DERR_INVALIDCALL, args);
+    const Part<T> part(host, c);
+    shadow_end(host, part.key());
+    RET((uint32_t)part.unlock(), args);
+}
 
-/* Removed from the history: B_IDirect3DVolumeTexture9_LockBox(). Taken over from another project, rewritten later. */
-
-/* Removed from the history: B_IDirect3DVolumeTexture9_UnlockBox(). Taken over from another project, rewritten later. */
-
-/* Removed from the history: B_IDirect3DVolume9_LockBox(). Taken over from another project, rewritten later. */
-
-/* Removed from the history: B_IDirect3DVolume9_UnlockBox(). Taken over from another project, rewritten later. */
+void B_IDirect3DSurface9_LockRect(CPU *c)         { lock_part<IDirect3DSurface9>(c); }
+void B_IDirect3DSurface9_UnlockRect(CPU *c)       { unlock_part<IDirect3DSurface9>(c); }
+void B_IDirect3DTexture9_LockRect(CPU *c)         { lock_part<IDirect3DTexture9>(c); }
+void B_IDirect3DTexture9_UnlockRect(CPU *c)       { unlock_part<IDirect3DTexture9>(c); }
+void B_IDirect3DCubeTexture9_LockRect(CPU *c)     { lock_part<IDirect3DCubeTexture9>(c); }
+void B_IDirect3DCubeTexture9_UnlockRect(CPU *c)   { unlock_part<IDirect3DCubeTexture9>(c); }
+void B_IDirect3DVolumeTexture9_LockBox(CPU *c)    { lock_part<IDirect3DVolumeTexture9>(c); }
+void B_IDirect3DVolumeTexture9_UnlockBox(CPU *c)  { unlock_part<IDirect3DVolumeTexture9>(c); }
+void B_IDirect3DVolume9_LockBox(CPU *c)           { lock_part<IDirect3DVolume9>(c); }
+void B_IDirect3DVolume9_UnlockBox(CPU *c)         { unlock_part<IDirect3DVolume9>(c); }
 
 #ifdef DXVK_NATIVE
 /* Partial write locks on buffers up to this size may be upgraded to a full-buffer DISCARD. */
@@ -3571,7 +4119,88 @@ static bool ui_batch_at_unlock(CPU *c, UiBatch *out) {
 }
 
 template <class B, class D>
-/* Removed from the history: buffer_lock_impl(). Taken over from another project, rewritten later. */
+static void buffer_lock_impl(CPU *c) {
+    auto *b = (B *)com_host(ARG(0));
+    if (!b) { RET((uint32_t)D3DERR_INVALIDCALL, 5); }
+    uint32_t off = ARG(1), raw_size = ARG(2), out_va = ARG(3), flags = ARG(4);
+    uint32_t size = raw_size;
+    uint32_t total = 0;
+    bool is_dynamic = false;
+    bool ui_live = false;
+    {
+        std::lock_guard<std::mutex> lock(g_shadow_lock);
+        auto it = g_bufmirror.find(b);
+        if (it != g_bufmirror.end()) {
+            total = it->second.total;
+            is_dynamic = it->second.is_dynamic;
+            ui_live = it->second.ui_live;
+        }
+    }
+    if (total == 0u) {
+        D desc{};
+        b->GetDesc(&desc);
+        total = desc.Size;
+        is_dynamic = (desc.Usage & D3DUSAGE_DYNAMIC) != 0u;
+    }
+    if (off > total) off = total;
+    if (size == 0u || (uint64_t)off + size > total) size = total - off;
+    uint32_t lock_off = off;
+    uint32_t lock_size = size;
+    const bool perf = perf_stats_enabled() != 0;
+    uint32_t ui_from = UINT32_MAX;
+    if (flags == 0u && off == 0u && size == total && ui_range_upload_enabled() &&
+        ui_batch_at_lock(c, total, &ui_from)) {
+        if (is_dynamic) {
+            /* A rewound (or not yet range-filled) buffer gets a fresh slice; appends go to the current one. */
+            if (ui_from == 0u || !ui_live) {
+                flags = D3DLOCK_DISCARD;
+                ui_from = 0u;
+                if (perf) g_perf_ui_discards++;
+            } else {
+                flags = D3DLOCK_NOOVERWRITE;
+            }
+        }
+        if (perf) g_perf_ui_locks++;
+    }
+#ifdef DXVK_NATIVE
+    /* On DIRECT-mapped buffers, DXVK's LockBuffer(flags==0) cannot enable staging uploads and
+     * unconditionally calls WaitForResource() -> Flush() + waitIdle(), draining the GPU mid-frame.
+     * Upgrade both full writes and small/medium (<= 256 KiB) partial writes to a race-free
+     * full-buffer D3DLOCK_DISCARD backed by g_bufmirror (guest still writes at base_g + off;
+     * Unlock copies the complete mirrored buffer into the fresh GPU ring slice).
+     * The partial upgrade is part of the split/hybrid policies only; the direct (Beta 14) policy
+     * discards whole-buffer writes alone. */
+    if (is_dynamic && !(flags & D3DLOCK_READONLY) &&
+        !(flags & (D3DLOCK_DISCARD | D3DLOCK_NOOVERWRITE))) {
+        if (off == 0u && (raw_size == 0u || size == total)) {
+            flags |= D3DLOCK_DISCARD;
+        } else if (buffer_lock_policy() != 0 && total > 0u && total <= kSmallDynLimit) {
+            flags |= D3DLOCK_DISCARD;
+            lock_off = 0u;
+            lock_size = total;
+            if (perf) {
+                g_perf_lock_upg++;
+                g_perf_lock_upg_extra += (uint64_t)(total - size);
+            }
+        }
+    }
+#endif
+    void *p = nullptr;
+    const uint64_t lock_t0 = perf ? d3d_now_us() : 0ull;
+    HRESULT hr = b->Lock(lock_off, lock_size, &p, flags);
+    if (perf) {
+        const uint64_t lock_t1 = d3d_now_us();
+        g_perf_locks++;
+        g_perf_lock_us += (lock_t1 > lock_t0) ? (lock_t1 - lock_t0) : 0ull;
+        if (!(flags & (D3DLOCK_READONLY | D3DLOCK_DISCARD | D3DLOCK_NOOVERWRITE))) g_perf_lock_sync++;
+    }
+    if (FAILED(hr) || !p) {
+        if (out_va) M32(out_va) = 0u;
+        RET((uint32_t)hr, 5);
+    }
+    if (out_va) M32(out_va) = buffer_shadow(b, total, off, p, lock_off, lock_size, flags, is_dynamic, ui_from);
+    RET((uint32_t)hr, 5);
+}
 
 /* The batch written since Lock is unknown (rewound while locked, or unlocked from somewhere else):
  * move the buffer to a fresh slice and upload the complete mirror, as a normal lock does. Leaves the
@@ -3603,16 +4232,45 @@ static void ui_batch_upload_all(B *b, uint32_t mirror_g, uint32_t caller, size_t
 }
 
 template <class B>
-/* Removed from the history: buffer_unlock_impl(). Taken over from another project, rewritten later. */
+static void buffer_unlock_impl(CPU *c) {
+    auto *b = (B *)com_host(ARG(0));
+    if (!b) { RET((uint32_t)D3DERR_INVALIDCALL, 1); }
+    UiBatch ui;
+    uint32_t ui_full = 0u;
+    if (ui_range_upload_enabled()) (void)ui_batch_at_unlock(c, &ui);
+    size_t copied = 0u;
+    const bool perf = perf_stats_enabled() != 0;
+    const uint64_t t0 = perf ? d3d_now_us() : 0ull;
+    shadow_end(b, 0u, &copied, ui, &ui_full);
+    if (ui_full != 0u) ui_batch_upload_all(b, ui_full, M32(c->r[4]), &copied);
+    if (perf) {
+        g_perf_copy_us += d3d_now_us() - t0;
+        g_perf_copy_bytes += copied;
+    }
+    RET((uint32_t)b->Unlock(), 1);
+}
 
 void B_IDirect3DVertexBuffer9_Lock(CPU *c)   { buffer_lock_impl<IDirect3DVertexBuffer9, D3DVERTEXBUFFER_DESC>(c); }
 void B_IDirect3DVertexBuffer9_Unlock(CPU *c) { buffer_unlock_impl<IDirect3DVertexBuffer9>(c); }
 void B_IDirect3DIndexBuffer9_Lock(CPU *c)    { buffer_lock_impl<IDirect3DIndexBuffer9, D3DINDEXBUFFER_DESC>(c); }
 void B_IDirect3DIndexBuffer9_Unlock(CPU *c)  { buffer_unlock_impl<IDirect3DIndexBuffer9>(c); }
 
-/* Removed from the history: B_IDirect3DSurface9_GetContainer(). Taken over from another project, rewritten later. */
-
-/* Removed from the history: B_IDirect3DVolume9_GetContainer(). Taken over from another project, rewritten later. */
+// GetContainer(REFIID, void **) of a surface or a volume: the texture, swap chain or device it belongs to.
+template <class Child>
+static void get_container(CPU *c) {
+    auto *const self = static_cast<Child *>(com_host(ARG(0)));
+    const uint32_t iid_va = ARG(1), result_va = ARG(2);
+    if (!self || !iid_va || !result_va) RET(D3DERR_INVALIDCALL, 3);
+    GUID wanted;
+    memcpy(&wanted, GHOST_PTR(iid_va), sizeof(wanted));
+    const int iface = d3d9_iface_from_iid(wanted);
+    void *container = nullptr;
+    const HRESULT hr = self->GetContainer(wanted, &container);
+    M32(result_va) = SUCCEEDED(hr) && iface >= 0 ? d3d9_wrap(container, iface) : 0u;
+    RET(hr, 3);
+}
+void B_IDirect3DSurface9_GetContainer(CPU *c) { get_container<IDirect3DSurface9>(c); }
+void B_IDirect3DVolume9_GetContainer(CPU *c)  { get_container<IDirect3DVolume9>(c); }
 
 void B_IDirect3DSurface9_GetDC(CPU *c)     { RET((uint32_t)D3DERR_INVALIDCALL, 2); }
 void B_IDirect3DSurface9_ReleaseDC(CPU *c) { RET((uint32_t)D3DERR_INVALIDCALL, 2); }
