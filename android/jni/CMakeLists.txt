@@ -176,7 +176,7 @@ target_compile_options(ff13_lifted PRIVATE
     -fomit-frame-pointer
     -fvisibility=hidden
     -fPIC
-    -w
+    -Wno-everything
 )
 
 # ---- Portable HLE runtime + DXVK-Native D3D9 bridge + SDL2/AAudio platform ----
@@ -261,8 +261,14 @@ elseif(FF13_PGO_PROFILE AND EXISTS "${FF13_PGO_PROFILE}")
         target_compile_options(${_pgo_tgt} PRIVATE
             "-fprofile-instr-use=${FF13_PGO_PROFILE}"
             -Wno-profile-instr-unprofiled
-            -Wno-profile-instr-out-of-date
         )
+        if(_pgo_tgt STREQUAL "ff13_lifted")
+            # clang drops the profile of a function whose statement structure changed. For generated code that means
+            # lift.py/lift_opt.py changed it: keep the structure, or record a new profile.
+            target_compile_options(${_pgo_tgt} PRIVATE -Werror=profile-instr-out-of-date)
+        else()
+            target_compile_options(${_pgo_tgt} PRIVATE -Wno-profile-instr-out-of-date)
+        endif()
         get_target_property(_pgo_srcs ${_pgo_tgt} SOURCES)
         foreach(_pgo_src ${_pgo_srcs})
             if(NOT _pgo_src MATCHES "^\\$<")
