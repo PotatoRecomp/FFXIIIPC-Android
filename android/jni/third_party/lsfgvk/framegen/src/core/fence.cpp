@@ -7,6 +7,7 @@
 
 #include <memory>
 #include <cstdint>
+#include <vector>
 
 using namespace LSFG::Core;
 
@@ -42,6 +43,23 @@ bool Fence::wait(const Core::Device& device, uint64_t timeout) const {
     auto res = vkWaitForFences(device.handle(), 1, &fenceHandle, VK_TRUE, timeout);
     if (res != VK_SUCCESS && res != VK_TIMEOUT)
         throw LSFG::vulkan_error(res, "Unable to wait for fence");
+
+    return res == VK_SUCCESS;
+}
+
+bool Fence::waitAll(const Core::Device& device, const std::vector<Fence>& fences, uint64_t timeout) {
+    if (fences.empty())
+        return true;
+
+    std::vector<VkFence> handles;
+    handles.reserve(fences.size());
+    for (const auto& fence : fences)
+        handles.push_back(fence.handle());
+
+    auto res = vkWaitForFences(device.handle(),
+        static_cast<uint32_t>(handles.size()), handles.data(), VK_TRUE, timeout);
+    if (res != VK_SUCCESS && res != VK_TIMEOUT)
+        throw LSFG::vulkan_error(res, "GPU job failed");
 
     return res == VK_SUCCESS;
 }

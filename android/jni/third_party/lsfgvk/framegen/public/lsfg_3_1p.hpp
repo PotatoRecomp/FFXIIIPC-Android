@@ -81,10 +81,14 @@ namespace LSFG_3_1P {
     __attribute__((visibility("default")))
     void finalize();
 
-#ifdef __ANDROID__
-    /// Block until framegen's internal Vulkan device is idle. See LSFG_3_1::waitIdle.
+    /// Forget the library state without waiting or destroying anything. See LSFG_3_1::abandon.
     __attribute__((visibility("default")))
-    void waitIdle();
+    void abandon();
+
+#ifdef __ANDROID__
+    /// Block until the last presented job of every context has finished. See LSFG_3_1::waitIdle.
+    [[nodiscard]] __attribute__((visibility("default")))
+    bool waitIdle(uint64_t timeout);
 #endif
 
 }

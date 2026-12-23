@@ -17,15 +17,17 @@
 #include <functional>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 using namespace LSFG;
 using namespace LSFG_3_1P;
 
 namespace {
-    std::optional<Core::Instance> instance;
-    std::optional<Vulkan> device;
-    std::unordered_map<int32_t, Context> contexts;
+    // no_destroy: a thread stuck in the driver may still use these while the process exits
+    [[clang::no_destroy]] std::optional<Core::Instance> instance;
+    [[clang::no_destroy]] std::optional<Vulkan> device;
+    [[clang::no_destroy]] std::unordered_map<int32_t, Context> contexts;
 }
 
 void LSFG_3_1P::initialize(uint64_t deviceUUID,
@@ -103,6 +105,16 @@ void LSFG_3_1P::finalize() {
     instance.reset();
 }
 
+void LSFG_3_1P::abandon() {
+    // leaked on purpose: destroying objects the GPU still uses is invalid and can block in the driver
+    new std::unordered_map<int32_t, Context>(std::move(contexts));
+    new std::optional<Vulkan>(std::move(device));
+    new std::optional<Core::Instance>(std::move(instance));
+    contexts.clear();
+    device.reset();
+    instance.reset();
+}
+
 #ifdef __ANDROID__
 
 #include <android/hardware_buffer.h>
@@ -122,8 +134,10 @@ int32_t LSFG_3_1P::createContextFromAHB(
 #endif // __ANDROID__
 
 #ifdef __ANDROID__
-void LSFG_3_1P::waitIdle() {
-    if (!device.has_value()) return;
-    vkDeviceWaitIdle(device->device.handle());
+bool LSFG_3_1P::waitIdle(uint64_t timeout) {
+    if (!device.has_value()) return true;
+    for (const auto& [id, context] : contexts)
+        if (!context.waitIdle(*device, timeout)) return false;
+    return true;
 }
 #endif

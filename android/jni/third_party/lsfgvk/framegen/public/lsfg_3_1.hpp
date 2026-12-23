@@ -94,14 +94,27 @@ namespace LSFG_3_1 {
     __attribute__((visibility("default")))
     void finalize();
 
+    ///
+    /// Forget the library state without waiting for the GPU or destroying anything.
+    /// For a device whose last job never finished; the Vulkan objects stay allocated.
+    ///
+    __attribute__((visibility("default")))
+    void abandon();
+
 #ifdef __ANDROID__
-    /// Block until framegen's internal Vulkan device is idle. Used by the
-    /// Android wrapper to sync between its own device (which writes input
+    /// Block until the last presented job of every context has finished. Used by
+    /// the Android wrapper to sync between its own device (which writes input
     /// AHBs) and framegen's device (which reads them) — without an explicit
     /// shared semaphore this is the only safe way to avoid a write-after-read
     /// race on the shared AHardwareBuffer storage.
-    __attribute__((visibility("default")))
-    void waitIdle();
+    ///
+    /// @param timeout The timeout in nanoseconds.
+    /// @return false if a job is still running after the timeout.
+    ///
+    /// @throws LSFG::vulkan_error if waiting fails, e.g. because the device was lost.
+    ///
+    [[nodiscard]] __attribute__((visibility("default")))
+    bool waitIdle(uint64_t timeout);
 #endif
 
 }

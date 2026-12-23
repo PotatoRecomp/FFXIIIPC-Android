@@ -89,6 +89,12 @@ constexpr size_t   kMaxGen     = 3;
 constexpr size_t   kCmdSlots   = 8;
 constexpr size_t   kMaxJobFences = 6;
 
+/* The worker waits at most kFenceTimeoutNs + kJobTimeoutNs per job, so a worker that is still busy after
+ * kWorkerTimeoutMs is stuck inside a driver call. */
+constexpr uint64_t kFenceTimeoutNs  = 2000000000ull; /* fences of DXVK's VkDevice */
+constexpr uint64_t kJobTimeoutNs    = 3000000000ull; /* one job on LSFG's VkDevice */
+constexpr int      kWorkerTimeoutMs = 6000;
+
 std::mutex       g_cfg_mtx;
 std::string      g_dll_path;
 std::string      g_cache_root;
@@ -146,6 +152,8 @@ struct LocalNativeImage {
     uint32_t         width = 0;
     uint32_t         height = 0;
 };
+
+enum class WorkerJob { Compute, Release };
 
 struct CmdSlot {
     VkCommandBuffer cmd = VK_NULL_HANDLE;
@@ -258,6 +266,7 @@ struct ChainState {
     VkCommandPool   cmdPool = VK_NULL_HANDLE;
     VkCommandBuffer inCmd = VK_NULL_HANDLE;
     VkFence         inFence = VK_NULL_HANDLE;
+    bool            inSubmitted = false;
     VkSemaphore     inCopyDoneSem = VK_NULL_HANDLE;
     CmdSlot         slots[kCmdSlots]{};
     size_t          slotCursor = 0;
@@ -275,6 +284,17 @@ struct ChainState {
     bool                    workerBusy = false;
     bool                    workerFailed = false;
     std::string             workerError;
+    WorkerJob               workerJob = WorkerJob::Compute;
+    std::atomic<const char *> workerStage{"idle"};
+
+    // Timed-out waits. What a stuck wait may still use is leaked, never destroyed.
+    bool        waitTimedOut = false; // any wait below; LSFG is not retried
+    bool        workerStuck = false;  // worker thread never came back from the driver
+    bool        jobStuck = false;     // last job is still running on LSFG's VkDevice
+    bool        fencesStuck = false;  // LSFG work is still pending on DXVK's VkDevice
+    bool        sessionOff = false;   // LSFG stays off until the game restarts
+    std::string offReason;
+
     VkFence                 jobWaitFences[kMaxJobFences]{};
     uint32_t                jobWaitFenceCount = 0;
     double                  lastWorkerFenceMs = 0.0;
@@ -293,7 +313,8 @@ struct ChainState {
     double   perfWorkerComputeSumMs = 0.0;
 };
 
-ChainState S;
+// no_destroy: a worker stuck in the driver may still use it while the process exits
+[[clang::no_destroy]] ChainState S;
 
 int64_t now_monotonic_ns() {
     struct timespec ts{};
@@ -310,39 +331,74 @@ void sleep_until_ns(int64_t target_ns) {
     while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr) == EINTR) {}
 }
 
+/* Keeps LSFG off until the game restarts. The first reason is the cause, later ones are follow-ups. */
+void switch_off_locked(const std::string &reason) {
+    if (!S.sessionOff) {
+        S.sessionOff = true;
+        S.offReason  = reason;
+        LSFG_LOGW("LSFG switched off until the game restarts: %s", reason.c_str());
+    } else if (reason != S.offReason) {
+        LSFG_LOGW("LSFG is off, follow-up: %s", reason.c_str());
+    }
+    set_status("Error: " + S.offReason);
+}
+
 void worker_loop() {
     while (true) {
-        VkFence  waitFences[kMaxJobFences]{};
-        uint32_t waitCount = 0;
+        VkFence   waitFences[kMaxJobFences]{};
+        uint32_t  waitCount = 0;
+        WorkerJob job = WorkerJob::Compute;
+        VkDevice  dxvkDev = VK_NULL_HANDLE;
+        int32_t   ctxId = -1;
+        bool      usePerf = true;
         {
             std::unique_lock<std::mutex> lk(S.workerMtx);
             S.workerWakeCv.wait(lk, [] { return S.workerStop || S.workerBusy; });
             if (S.workerStop) return;
-            waitCount = S.jobWaitFenceCount;
-            for (uint32_t i = 0; i < waitCount; ++i) waitFences[i] = S.jobWaitFences[i];
+            job     = S.workerJob;
+            usePerf = S.usePerf;
+            if (job == WorkerJob::Compute) {
+                waitCount = S.jobWaitFenceCount;
+                for (uint32_t i = 0; i < waitCount; ++i) waitFences[i] = S.jobWaitFences[i];
+                dxvkDev = S.dxvkDev;
+                ctxId   = S.ctxId;
+            }
         }
 
         int64_t t0 = now_monotonic_ns();
         bool failed = false;
+        bool jobStuck = false;
+        bool fencesStuck = false;
         std::string errMsg;
 
-        if (waitCount > 0 && S.dxvkDev != VK_NULL_HANDLE && S.fn.waitFences) {
-            VkResult wr = S.fn.waitFences(S.dxvkDev, waitCount, waitFences, VK_TRUE, 2000000000ull);
+        if (waitCount > 0 && dxvkDev != VK_NULL_HANDLE && S.fn.waitFences) {
+            S.workerStage = "DXVK fence wait";
+            VkResult wr = S.fn.waitFences(dxvkDev, waitCount, waitFences, VK_TRUE, kFenceTimeoutNs);
             if (wr != VK_SUCCESS) {
                 failed = true;
-                errMsg = "Fence wait timeout before LSFG compute";
+                fencesStuck = (wr == VK_TIMEOUT);
+                errMsg = fencesStuck ? "DXVK fence wait timed out before the LSFG job (2 s)"
+                                     : "DXVK fence wait failed before the LSFG job (error " + std::to_string((int)wr) + ")";
             }
         }
         int64_t t1 = now_monotonic_ns();
 
         if (!failed) {
             try {
-                if (S.usePerf) {
-                    LSFG_3_1P::presentContext(S.ctxId, -1, {});
-                    LSFG_3_1P::waitIdle();
+                if (job == WorkerJob::Release) {
+                    S.workerStage = "LSFG device release";
+                    if (usePerf) LSFG_3_1P::finalize();
+                    else         LSFG_3_1::finalize();
                 } else {
-                    LSFG_3_1::presentContext(S.ctxId, -1, {});
-                    LSFG_3_1::waitIdle();
+                    S.workerStage = "LSFG job submit";
+                    if (usePerf) LSFG_3_1P::presentContext(ctxId, -1, {});
+                    else         LSFG_3_1::presentContext(ctxId, -1, {});
+                    S.workerStage = "LSFG GPU job wait";
+                    if (!(usePerf ? LSFG_3_1P::waitIdle(kJobTimeoutNs) : LSFG_3_1::waitIdle(kJobTimeoutNs))) {
+                        failed = true;
+                        jobStuck = true;
+                        errMsg = "LSFG GPU job timed out (3 s)";
+                    }
                 }
             } catch (const std::exception &e) {
                 failed = true;
@@ -358,10 +414,14 @@ void worker_loop() {
             if (failed) {
                 S.workerFailed = true;
                 S.workerError  = errMsg;
+                if (jobStuck)    S.jobStuck = true;
+                if (fencesStuck) S.fencesStuck = true;
+                if (jobStuck || fencesStuck) S.waitTimedOut = true;
             }
             S.workerBusy = false;
         }
         S.workerDoneCv.notify_all();
+        if (job == WorkerJob::Release) return;
     }
 }
 
@@ -374,14 +434,24 @@ void start_worker_locked() {
     S.workerThread = std::thread(worker_loop);
 }
 
-void wait_worker_idle_locked() {
+/* False when the worker is stuck in the driver. Its thread is then given up. */
+bool wait_worker_idle_locked() {
+    if (S.workerStuck) return false;
     std::unique_lock<std::mutex> lk(S.workerMtx);
-    S.workerDoneCv.wait(lk, [] { return !S.workerBusy; });
+    if (S.workerDoneCv.wait_for(lk, std::chrono::milliseconds(kWorkerTimeoutMs), [] { return !S.workerBusy; })) {
+        if (S.workerFailed && S.waitTimedOut) switch_off_locked(S.workerError);
+        return true;
+    }
+    S.workerStop   = true;
+    S.workerStuck  = true;
+    S.waitTimedOut = true;
+    if (S.workerThread.joinable()) S.workerThread.detach();
+    switch_off_locked(std::string(S.workerStage.load()) + " did not return (6 s)");
+    return false;
 }
 
 void stop_worker_locked() {
-    if (!S.workerThread.joinable()) return;
-    wait_worker_idle_locked();
+    if (!S.workerThread.joinable() || !wait_worker_idle_locked()) return;
     {
         std::lock_guard<std::mutex> lk(S.workerMtx);
         S.workerStop = true;
@@ -391,8 +461,9 @@ void stop_worker_locked() {
     S.workerStop = false;
 }
 
-void dispatch_worker_job_locked(const VkFence *fences, uint32_t count) {
+void dispatch_worker_job_locked(const VkFence *fences, uint32_t count, WorkerJob job = WorkerJob::Compute) {
     std::lock_guard<std::mutex> lk(S.workerMtx);
+    S.workerJob = job;
     S.jobWaitFenceCount = std::min<uint32_t>(count, (uint32_t)kMaxJobFences);
     for (uint32_t i = 0; i < S.jobWaitFenceCount; ++i) {
         S.jobWaitFences[i] = fences[i];
@@ -484,34 +555,53 @@ bool create_local_native_image(LocalNativeImage &out, uint32_t w, uint32_t h, Vk
     return true;
 }
 
-void drain_present_slots_locked() {
-    if (S.dxvkDev == VK_NULL_HANDLE || !S.fn.waitFences) return;
+/* Waits for everything LSFG submitted to DXVK's queue. False when some of it is still pending. */
+bool drain_dxvk_fences_locked() {
+    if (S.fencesStuck) return false;
+    if (S.dxvkDev == VK_NULL_HANDLE || !S.fn.waitFences) return true;
+    VkFence  fences[1 + kCmdSlots]{};
+    uint32_t count = 0;
+    if (S.inSubmitted) fences[count++] = S.inFence;
     for (auto &sl : S.slots) {
-        if (sl.submitted && sl.fence != VK_NULL_HANDLE) {
-            S.fn.waitFences(S.dxvkDev, 1, &sl.fence, VK_TRUE, 2000000000ull);
-            sl.submitted = false;
-        }
+        if (sl.submitted) fences[count++] = sl.fence;
+    }
+    if (count == 0) return true;
+    if (S.fn.waitFences(S.dxvkDev, count, fences, VK_TRUE, kFenceTimeoutNs) == VK_TIMEOUT) {
+        S.fencesStuck  = true;
+        S.waitTimedOut = true;
+        switch_off_locked("DXVK fence wait timed out while pausing or stopping LSFG (2 s)");
+        return false;
+    }
+    S.inSubmitted = false;
+    for (auto &sl : S.slots) sl.submitted = false;
+    return true;
+}
+
+/* LSFG's VkDevice is only released on the worker: vkDeviceWaitIdle and vkDestroy* have no timeout. */
+void release_backend_locked() {
+    if (S.jobStuck) {
+        LSFG_LOGW("LSFG device leaked: its last job never finished");
+        if (S.usePerf) LSFG_3_1P::abandon();
+        else           LSFG_3_1::abandon();
+        return;
+    }
+    S.workerFailed = false;
+    dispatch_worker_job_locked(nullptr, 0, WorkerJob::Release);
+    if (S.sessionOff) {
+        S.workerThread.detach(); /* nothing needs the backend again, so the game does not wait for it */
+        return;
+    }
+    if (wait_worker_idle_locked() && S.workerFailed) {
+        LSFG_LOGW("LSFG cleanup warning: %s", S.workerError.c_str());
     }
 }
 
 void teardown_locked() {
-    stop_worker_locked();
-    if (S.active) {
-        try {
-            if (S.usePerf) {
-                LSFG_3_1P::waitIdle();
-                if (S.ctxId >= 0) LSFG_3_1P::deleteContext(S.ctxId);
-                LSFG_3_1P::finalize();
-            } else {
-                LSFG_3_1::waitIdle();
-                if (S.ctxId >= 0) LSFG_3_1::deleteContext(S.ctxId);
-                LSFG_3_1::finalize();
-            }
-        } catch (const std::exception &e) {
-            LSFG_LOGW("LSFG cleanup warning: %s", e.what());
-        }
+    if (S.workerThread.joinable() && wait_worker_idle_locked()) {
+        if (S.active) release_backend_locked();
+        stop_worker_locked();
     }
-    if (S.dxvkDev != VK_NULL_HANDLE) {
+    if (S.dxvkDev != VK_NULL_HANDLE && !S.workerStuck && drain_dxvk_fences_locked()) {
         if (S.fn.devWaitIdle) S.fn.devWaitIdle(S.dxvkDev);
         for (auto &inp : S.inputs)  destroy_ahb_image(inp);
         for (auto &out : S.outputs) destroy_ahb_image(out);
@@ -522,10 +612,14 @@ void teardown_locked() {
             if (sl.fence != VK_NULL_HANDLE && S.fn.destroyFence) S.fn.destroyFence(S.dxvkDev, sl.fence, nullptr);
             if (sl.doneSem != VK_NULL_HANDLE && S.fn.destroySem) S.fn.destroySem(S.dxvkDev, sl.doneSem, nullptr);
             if (sl.acqSem != VK_NULL_HANDLE && S.fn.destroySem)  S.fn.destroySem(S.dxvkDev, sl.acqSem, nullptr);
-            sl = CmdSlot{};
         }
         if (S.cmdPool != VK_NULL_HANDLE && S.fn.destroyCmdPool) S.fn.destroyCmdPool(S.dxvkDev, S.cmdPool, nullptr);
     }
+    /* Whatever was not destroyed above is leaked because a stuck wait may still use it. */
+    for (auto &inp : S.inputs)  inp = SharedAhbImage{};
+    for (auto &out : S.outputs) out = SharedAhbImage{};
+    for (auto &nat : S.nativeCopies) nat = LocalNativeImage{};
+    for (auto &sl : S.slots) sl = CmdSlot{};
     S.active = false;
     S.ctxId = -1;
     S.genCount = 0;
@@ -539,6 +633,7 @@ void teardown_locked() {
     S.cmdPool = VK_NULL_HANDLE;
     S.inCmd = VK_NULL_HANDLE;
     S.inFence = VK_NULL_HANDLE;
+    S.inSubmitted = false;
     S.inCopyDoneSem = VK_NULL_HANDLE;
     S.slotCursor = 0;
     S.activeKey.clear();
@@ -850,6 +945,10 @@ static void compute_lsfg_extent(uint32_t swapW, uint32_t swapH, int maxHeight,
 bool init_chain_locked(const FF13LsfgPresentArgs *args, int mult, int flow, int maxH, bool perf,
                        const std::string &dllPath, const std::string &key, std::string &why) {
     teardown_locked();
+    if (S.sessionOff) {
+        why = S.offReason;
+        return false;
+    }
 
     if (!load_ahb_api(why)) return false;
     auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(args->fnGetInstProcAddr);
@@ -1039,8 +1138,9 @@ bool init_chain_locked(const FF13LsfgPresentArgs *args, int mult, int flow, int 
         si.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
         si.commandBufferCount = 1;
         si.pCommandBuffers    = &S.inCmd;
-        if (S.fn.queueSubmit(queue, 1, &si, S.inFence) != VK_SUCCESS ||
-            S.fn.waitFences(dev, 1, &S.inFence, VK_TRUE, 2000000000ull) != VK_SUCCESS) {
+        S.inSubmitted = (S.fn.queueSubmit(queue, 1, &si, S.inFence) == VK_SUCCESS);
+        if (!S.inSubmitted ||
+            S.fn.waitFences(dev, 1, &S.inFence, VK_TRUE, kFenceTimeoutNs) != VK_SUCCESS) {
             why = "Failed to submit LSFG AHB init barriers";
             teardown_locked();
             return false;
@@ -1364,6 +1464,7 @@ bool blit_swap_to_input_async(const FF13LsfgPresentArgs *args, SharedAhbImage &d
     if (S.fn.endCmdBuf(S.inCmd) != VK_SUCCESS) return false;
 
     S.fn.resetFences(S.dxvkDev, 1, &S.inFence);
+    S.inSubmitted = false;
     VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
     VkSubmitInfo si{};
     si.sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -1376,18 +1477,41 @@ bool blit_swap_to_input_async(const FF13LsfgPresentArgs *args, SharedAhbImage &d
     si.pSignalSemaphores    = &S.inCopyDoneSem;
 
     if (S.fn.queueSubmit(queue, 1, &si, S.inFence) != VK_SUCCESS) return false;
+    S.inSubmitted = true;
     dstInput.initialized = true;
     return true;
 }
 
-CmdSlot &acquire_ring_slot() {
+/* Null when the slot's previous present is still on the GPU. The next call then stops LSFG. */
+CmdSlot *acquire_ring_slot() {
     CmdSlot &sl = S.slots[S.slotCursor];
-    S.slotCursor = (S.slotCursor + 1u) % kCmdSlots;
     if (sl.submitted) {
-        S.fn.waitFences(S.dxvkDev, 1, &sl.fence, VK_TRUE, 2000000000ull);
+        if (S.fn.waitFences(S.dxvkDev, 1, &sl.fence, VK_TRUE, kFenceTimeoutNs) == VK_TIMEOUT) {
+            S.workerFailed = true;
+            S.workerError  = "DXVK fence wait timed out for an LSFG present slot (2 s)";
+            S.workerStage  = "present slot wait";
+            S.fencesStuck  = true;
+            S.waitTimedOut = true;
+            return nullptr;
+        }
         sl.submitted = false;
     }
-    return sl;
+    S.slotCursor = (S.slotCursor + 1u) % kCmdSlots;
+    return &sl;
+}
+
+/* Presents the current swapchain image as it is, after blit_swap_to_input_async() took over its semaphore. */
+int present_copied_frame(const FF13LsfgPresentArgs *args) {
+    VkSwapchainKHR sc = reinterpret_cast<VkSwapchainKHR>(args->swapchain);
+    VkPresentInfoKHR pi{};
+    pi.sType              = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+    pi.waitSemaphoreCount = 1;
+    pi.pWaitSemaphores    = &S.inCopyDoneSem;
+    pi.swapchainCount     = 1;
+    pi.pSwapchains        = &sc;
+    pi.pImageIndices      = &args->curImageIndex;
+    VkResult pr = S.fn.queuePresent(reinterpret_cast<VkQueue>(args->queue), &pi);
+    return (pr == VK_SUCCESS || pr == VK_SUBOPTIMAL_KHR) ? 1 : -1;
 }
 
 VkResult present_ahb_pipelined(const FF13LsfgPresentArgs *args, SharedAhbImage &srcAhb,
@@ -1792,8 +1916,10 @@ int ff13_lsfg_present(const FF13LsfgPresentArgs *args) {
         if (S.active) {
             std::lock_guard<std::mutex> lk(S.mtx);
             if (!S.wasFmvBypassed) {
-                wait_worker_idle_locked();
-                drain_present_slots_locked();
+                if (!wait_worker_idle_locked() || S.sessionOff || !drain_dxvk_fences_locked()) {
+                    teardown_locked();
+                    return ff13fsr::present_standalone(args);
+                }
                 S.frameNo = 0;
                 S.lastNativeNs = 0;
                 S.lastReturnNs = 0;
@@ -1825,6 +1951,10 @@ int ff13_lsfg_present(const FF13LsfgPresentArgs *args) {
     }
 
     std::lock_guard<std::mutex> lk(S.mtx);
+    if (S.sessionOff) {
+        set_status("Error: " + S.offReason);
+        return ff13fsr::present_standalone(args);
+    }
     if (S.wasFmvBypassed) {
         S.wasFmvBypassed = false;
         if (S.active) {
@@ -1843,7 +1973,7 @@ int ff13_lsfg_present(const FF13LsfgPresentArgs *args) {
         if (!init_chain_locked(args, mult, flow, maxH, perf, dllPath, key, why)) {
             S.failedKey = key;
             LSFG_LOGW("LSFG unavailable: %s", why.c_str());
-            set_status("Unavailable: " + why);
+            if (!S.sessionOff) set_status("Unavailable: " + why);
             return ff13fsr::present_standalone(args);
         }
         S.failedKey.clear();
@@ -1864,18 +1994,24 @@ int ff13_lsfg_present(const FF13LsfgPresentArgs *args) {
 
     /* Wait for the previous frame's background LSFG job (typically 0 ms since it ran on
      * LSFG's separate VkDevice while DXVK rendered the current frame). */
-    wait_worker_idle_locked();
+    if (!wait_worker_idle_locked()) {
+        teardown_locked();
+        return 0;
+    }
     int64_t tAfterWorkerWait = now_monotonic_ns();
 
     if (S.workerFailed) {
         std::string err = S.workerError;
-        LSFG_LOGW("LSFG async worker error: %s", err.c_str());
+        LSFG_LOGW("LSFG async worker error: %s (job %llu, %s)", err.c_str(),
+                  (unsigned long long)S.frameNo, S.workerStage.load());
         /* Mali-G57 r40p0 (driver 40.0.0) loses LSFG's own VkDevice about 1 s after start with SPIR-V 1.6 +
          * VulkanMemoryModel. Retry once with the SPIR-V 1.3 GLSL450 shaders before giving up; drivers
          * that never report a worker error never get here. */
         const bool deviceLost = err.find("(error -4)") != std::string::npos;
         const bool retry = deviceLost && (S.useVmm || S.spirvVersion > 0x00010300u);
+        if (deviceLost && !retry) switch_off_locked(err);
         teardown_locked();
+        if (S.sessionOff) return 0;
         if (retry) {
             S.spirvVersion = 0x00010300u;
             S.useVmm = false;
@@ -1889,7 +2025,6 @@ int ff13_lsfg_present(const FF13LsfgPresentArgs *args) {
     }
 
     const bool useFsr = (ff13_fsr_get_mode() > 0);
-    VkQueue queue = reinterpret_cast<VkQueue>(args->queue);
     VkSwapchainKHR sc = reinterpret_cast<VkSwapchainKHR>(args->swapchain);
 
     /* Frame 0 warm-up: copy F0 -> inputs[flip], present F0 directly, and kick worker Job 0
@@ -1899,15 +2034,7 @@ int ff13_lsfg_present(const FF13LsfgPresentArgs *args) {
         LocalNativeImage *curNat = S.useNativeCopy ? &S.nativeCopies[S.flip] : nullptr;
         if (!blit_swap_to_input_async(args, curInput, curNat)) return 0;
 
-        VkPresentInfoKHR pi{};
-        pi.sType              = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-        pi.waitSemaphoreCount = 1;
-        pi.pWaitSemaphores    = &S.inCopyDoneSem;
-        pi.swapchainCount     = 1;
-        pi.pSwapchains        = &sc;
-        uint32_t idx          = args->curImageIndex;
-        pi.pImageIndices      = &idx;
-        VkResult pr = S.fn.queuePresent(queue, &pi);
+        int handled = present_copied_frame(args);
 
         VkFence jf[1] = { S.inFence };
         dispatch_worker_job_locked(jf, 1);
@@ -1915,7 +2042,7 @@ int ff13_lsfg_present(const FF13LsfgPresentArgs *args) {
         S.frameNo = 1;
         S.flip ^= 1u;
         S.lastReturnNs = now_monotonic_ns();
-        return (pr == VK_SUCCESS || pr == VK_SUBOPTIMAL_KHR) ? 1 : -1;
+        return handled;
     }
 
     /* Frame 1 pipeline prime: copy F1 -> inputs[flip], present previous F0 once while
@@ -1927,13 +2054,14 @@ int ff13_lsfg_present(const FF13LsfgPresentArgs *args) {
         LocalNativeImage *prevNat = S.useNativeCopy ? &S.nativeCopies[S.flip ^ 1u] : nullptr;
         if (!blit_swap_to_input_async(args, curInput, curNat)) return 0;
 
-        CmdSlot &sl = acquire_ring_slot();
+        CmdSlot *sl = acquire_ring_slot();
+        if (!sl) return present_copied_frame(args);
         VkResult pr = prevNat
-            ? present_local_native_pipelined(args, *prevNat, args->curImageIndex, S.inCopyDoneSem, sl, useFsr)
-            : present_ahb_pipelined(args, prevInput, args->curImageIndex, S.inCopyDoneSem, sl, useFsr);
+            ? present_local_native_pipelined(args, *prevNat, args->curImageIndex, S.inCopyDoneSem, *sl, useFsr)
+            : present_ahb_pipelined(args, prevInput, args->curImageIndex, S.inCopyDoneSem, *sl, useFsr);
         if (pr != VK_SUCCESS && pr != VK_SUBOPTIMAL_KHR) return -1;
 
-        VkFence jf[2] = { S.inFence, sl.fence };
+        VkFence jf[2] = { S.inFence, sl->fence };
         dispatch_worker_job_locked(jf, 2);
 
         S.frameNo = 2;
@@ -1986,7 +2114,9 @@ int ff13_lsfg_present(const FF13LsfgPresentArgs *args) {
      * overwritten before inCopy finishes reading F_N. */
     for (size_t k = 0; k < totalOutputs; ++k) {
         const bool isGen = (k < S.genCount);
-        CmdSlot &sl = acquire_ring_slot();
+        CmdSlot *slot = acquire_ring_slot();
+        if (!slot) return (k == 0) ? present_copied_frame(args) : 1;
+        CmdSlot &sl = *slot;
         uint32_t targetIdx = args->curImageIndex;
         VkSemaphore waitAcq = S.inCopyDoneSem;
 
@@ -1995,6 +2125,8 @@ int ff13_lsfg_present(const FF13LsfgPresentArgs *args) {
                 nextSlotNs += spacingNs;
                 sleep_until_ns(nextSlotNs);
             }
+            /* No timeout on purpose: this waits for the compositor, not for LSFG, and
+             * Presenter::presentImage() waits the same way when LSFG is off. */
             VkResult ar = S.fn.acquireNext(S.dxvkDev, sc, UINT64_MAX, sl.acqSem, VK_NULL_HANDLE, &targetIdx);
             if (ar != VK_SUCCESS && ar != VK_SUBOPTIMAL_KHR) {
                 return -1;

@@ -144,7 +144,7 @@ void Context::present(Vulkan& vk,
     // 3. wait for completion of previous frame in this slot, reset fences & reset command pool
     if (data.shouldWait) {
         for (auto& fence : data.completionFences) {
-            if (!fence.wait(vk.device, UINT64_MAX))
+            if (!fence.wait(vk.device))
                 throw LSFG::vulkan_error(VK_TIMEOUT, "Fence wait timed out");
             fence.reset(vk.device);
         }
@@ -232,6 +232,15 @@ void Context::present(Vulkan& vk,
     }
 
     this->frameIdx++;
+}
+
+bool Context::waitIdle(Vulkan& vk, uint64_t timeout) const {
+    if (this->frameIdx == 0)
+        return true;
+
+    // every pass waits on a semaphore of cmdBuffer1, so its fences cover the whole job
+    const auto& data = this->data.at((this->frameIdx - 1) % 8);
+    return Core::Fence::waitAll(vk.device, data.completionFences, timeout);
 }
 
 #ifdef __ANDROID__

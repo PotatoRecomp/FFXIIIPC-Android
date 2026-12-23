@@ -67,6 +67,16 @@ namespace LSFG_3_1 {
         void present(Vulkan& vk,
             int inSem, const std::vector<int>& outSem);
 
+        ///
+        /// Wait until the last presented job has finished on the GPU.
+        ///
+        /// @param timeout The timeout in nanoseconds.
+        /// @returns false if the job is still running after the timeout.
+        ///
+        /// @throws LSFG::vulkan_error if waiting fails.
+        ///
+        [[nodiscard]] bool waitIdle(Vulkan& vk, uint64_t timeout) const;
+
         // Trivially copyable, moveable and destructible
         Context(const Context&) = default;
         Context& operator=(const Context&) = default;
