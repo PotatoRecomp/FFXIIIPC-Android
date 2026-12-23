@@ -79,6 +79,7 @@ Every file in `ff13-recomp` belongs to one strictly defined top-level directory.
 | `ARCHITECTURE.md` | Tracked | Locked technical architecture, binary identity, pipeline, directory standard, and runtime contracts (this file). |
 | `CHANGELOG.md` | Tracked | Chronological log of every notable change across milestones and commits. |
 | `ROADMAP.md` | Tracked | Living milestone tracker (M0–M7), HLE checklist, unknowns table, and session log. |
+| `LICENSE` | Tracked | Project license: GNU General Public License v3.0 (`GPL-3.0-only`). |
 | `LICENSES/` | Tracked | Third-party notices and upstream license texts (`README.md`, `THIRD-PARTY-NOTICES.md`, `*.txt`). |
 | `config/` | Tracked | Declarative target config and compact verification metrics only (`config/ff13/ff13_config.json`, `config/ff13/overrides.json`, `config/reports/*.json`). Never store raw game bytes or disassembly. |
 | `tools/` | Tracked | Permanent, reusable pipeline and build scripts. Single path registry at `tools/paths.py`; grouped into `tools/recomp/` (analysis/lift), `tools/verify/` (difftest/checks), and `tools/build/` (Windows/Android build drivers & code generators). No one-off throwaway scripts. |

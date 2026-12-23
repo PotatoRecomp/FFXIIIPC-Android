@@ -13,7 +13,7 @@ Read this file together with [ARCHITECTURE.md](ARCHITECTURE.md), [CHANGELOG.md](
 3. **`CHANGELOG.md`** — Chronological log of every notable change (must be updated for every notable change/commit).
 4. **`ROADMAP.md`** — Active milestone tracker (M0–M7), HLE checklists, measured vs `UNKNOWN` tracker, and session progress log.
 5. **`HANDOFF.md`** — Concise cross-session state snapshot (updated at milestone boundaries or session handoffs).
-6. **`LICENSES/`** — Third-party notices and upstream license texts.
+6. **`LICENSE`** and **`LICENSES/`** — Project license (GPLv3), and third-party notices with upstream license texts.
 
 ---
 

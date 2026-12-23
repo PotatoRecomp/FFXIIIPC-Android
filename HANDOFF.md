@@ -2,7 +2,8 @@
 
 > Tanggal handoff: **2026-12-23**  
 > Repo: `https://github.com/PotatoRecomp/FFXIIIPC-Android` (privat, branch `main`). Push hanya kalau user memintanya. Pada 23 Desember `AGENTS.md` dihapus dari seluruh riwayat, jadi semua kode commit berubah; dokumen sudah memakai kode yang baru.  
-> Referensi wajib: [`RULES.md`](RULES.md), [`ARCHITECTURE.md`](ARCHITECTURE.md), [`CHANGELOG.md`](CHANGELOG.md), [`ROADMAP.md`](ROADMAP.md), [`LICENSES/`](LICENSES/).
+> Referensi wajib: [`RULES.md`](RULES.md), [`ARCHITECTURE.md`](ARCHITECTURE.md), [`CHANGELOG.md`](CHANGELOG.md), [`ROADMAP.md`](ROADMAP.md), [`LICENSES/`](LICENSES/).  
+> Lisensi proyek: **GPLv3** ([`LICENSE`](LICENSE), `GPL-3.0-only`). Masih terbuka: berkas turunan `Skyrim_Android` butuh izin penulisnya atau ditulis ulang, daftarnya di [`LICENSES/README.md`](LICENSES/README.md).
 
 ---
 

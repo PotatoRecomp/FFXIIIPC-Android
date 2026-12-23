@@ -59,6 +59,7 @@ D:\Data\Vscode\ff13-recomp\
 ├── CHANGELOG.md               (ada) Riwayat setiap perubahan proyek
 ├── HANDOFF.md                 (ada) Ringkasan status antar sesi
 ├── ROADMAP.md                 (ada) Dokumen planning & tracking milestone (M0–M7)
+├── LICENSE                    (ada) Lisensi proyek: GPLv3 (GPL-3.0-only)
 ├── LICENSES/                  (ada) Notice pihak ketiga & lisensi upstream (Skyrim_Android, pcrecomp, SDL2, libadrenotools, lsfg-vk)
 ├── docs/                      (ada, git-ignored sementara) Catatan riset & census lokal
 ├── refs/                      (ada, git-ignored) pcrecomp/, Skyrim_Android/, mafia2-re/, nfsmwpc-recompiled/ (read-only)
@@ -438,6 +439,7 @@ Semua jumlah dan nama fungsi di bawah **diukur langsung** dari Import Directory 
 1. [ ] **Hasil tes Beta 28 dari tim internal:** FPS di Mali (buffer HUD, state mubazir, rencana register, kunci DXVK), LSFG di Mali-G52, SKIP, APK ARMv8.0, dan karakter di PowerVR.
 2. [ ] **Beku saat boot:** GPU gagal (`VK_ERROR_DEVICE_LOST`), lalu antrean kirim DXVK mengunci dirinya sendiri. Lepas kuncinya dan mulai ulang game otomatis. Sebab GPU gagal belum diketahui. Selesai bila 100 peluncuran berturut-turut tidak ada yang macet.
 3. [ ] **PGO dan ThinLTO untuk `libdxvk_d3d9.so`:** sekarang masih `-O2` biasa. Perkiraan `+1` sampai `+2%` FPS, belum diukur.
+4. [ ] **Lisensi GPLv3, berkas turunan `Skyrim_Android`:** minta izin GPLv3 ke penulisnya (Toby Tomkinson) atau tulis ulang berkasnya. Daftarnya di `LICENSES/README.md`.
 
 **Masih ditelusuri:**
 - [ ] Pipeline masih dibuat di tengah game setelah pre-compile (Helio G99: `3.534` pipeline, `74 s` dalam sekitar 1 jam), dan hasil pre-compile tidak selalu dikenali cache driver.

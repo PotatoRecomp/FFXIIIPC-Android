@@ -190,4 +190,8 @@ The Android build stops with an error when the lifted code no longer matches the
 
 See [LICENSES/THIRD-PARTY-NOTICES.md](LICENSES/THIRD-PARTY-NOTICES.md) and [LICENSES/README.md](LICENSES/README.md) for full third-party attribution and upstream license texts (`Skyrim_Android`, `pcrecomp`, `Capstone`, `SDL2`, `DXVK-Native`, `libadrenotools`, `lsfg-vk-android`).
 
-A root project license for `ff13-recomp` itself has not yet been selected.
+`ff13-recomp` is licensed under the **GNU General Public License v3.0** (`GPL-3.0-only`). See [LICENSE](LICENSE).
+
+Copyright (C) 2026 shiinobu
+
+The GPL covers this project's own code. Third-party components, and the files derived from them, keep their upstream licenses. *Final Fantasy XIII* and everything extracted or recompiled from it belong to Square Enix and are not covered.
