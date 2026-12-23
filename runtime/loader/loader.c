@@ -18,7 +18,9 @@ static uint16_t rd16(const uint8_t *p) {
     return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
 }
 
-/* Removed from the history: rd32(). Taken over from another project, rewritten later. */
+static uint32_t rd32(const uint8_t *p) {
+    return rd16(p) | (uint32_t)rd16(p + 2) << 16;
+}
 
 void rt_load_ff13_pe(const char *exe_path) {
     FILE *f = fopen(exe_path, "rb");

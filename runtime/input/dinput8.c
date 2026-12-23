@@ -358,7 +358,33 @@ SHIM(di8_create_device) {
     RET(0x8007000Eu /* E_OUTOFMEMORY */, 4);
 }
 
-/* Removed from the history: enum_one_device(). Taken over from another project, rewritten later. */
+typedef struct {  /* DIDEVICEINSTANCEA */
+    uint32_t size;
+    uint8_t  instance_guid[16], product_guid[16];
+    uint32_t type;
+    char     instance_name[260], product_name[260];
+    uint8_t  force_feedback_guid[16];
+    uint16_t usage_page, usage;
+} DeviceInstance;
+_Static_assert(sizeof(DeviceInstance) == 0x244, "DIDEVICEINSTANCEA has 580 bytes");
+
+/* Reports one device to the game. Returns whether it wants more (DIENUM_CONTINUE). */
+static int enum_one_device(CPU *c, uint32_t cb, uint32_t ref, const uint8_t guid[16],
+                           uint32_t dev_type, const char *name) {
+    DeviceInstance device = { .size = sizeof(device), .type = dev_type };
+    memcpy(device.instance_guid, guid, sizeof(device.instance_guid));
+    memcpy(device.product_guid, guid, sizeof(device.product_guid));
+    snprintf(device.instance_name, sizeof(device.instance_name), "%s", name);
+    snprintf(device.product_name, sizeof(device.product_name), "%s", name);
+
+    const uint32_t copy = gmalloc(sizeof(device));
+    if (!copy) return 0;
+    memcpy(MEM + copy, &device, sizeof(device));
+    const uint32_t args[] = { copy, ref };
+    const uint32_t more = rt_invoke(c, cb, 2, args);
+    gfree(copy);
+    return more != 0u;
+}
 
 SHIM(di8_enum_devices) {
     uint32_t cls = ARG(1), cb = ARG(2), ref = ARG(3), flags = ARG(4);

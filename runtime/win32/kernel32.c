@@ -76,9 +76,29 @@ static void ensure_hlock(void) {
     }
 }
 
-/* Removed from the history: h_new(). Taken over from another project, rewritten later. */
+#define HANDLE_BASE 0x1000u  /* the handle of slot n is HANDLE_BASE + 4n; slot 0 is never used */
 
-/* Removed from the history: h_lookup(). Taken over from another project, rewritten later. */
+uint32_t h_new(int type, void *obj) {
+    uint32_t slot = 1u;
+    ensure_hlock();
+    rt_mutex_lock(&g_hlock);
+    while (slot < MAX_HANDLES && g_handles[slot].type != H_FREE) ++slot;
+    if (slot < MAX_HANDLES) {
+        g_handles[slot].obj = obj;
+        /* Last: h_lookup() reads the type without the lock. */
+        __atomic_store_n(&g_handles[slot].type, type, __ATOMIC_RELEASE);
+    }
+    rt_mutex_unlock(&g_hlock);
+    if (slot == MAX_HANDLES) rt_fatal("kernel32 handle table exhausted (max %u)", MAX_HANDLES);
+    return HANDLE_BASE + 4u * slot;
+}
+
+static HandleSlot *h_lookup(uint32_t h) {
+    const uint32_t offset = h - HANDLE_BASE;  /* huge for handles below the base */
+    if (offset % 4u != 0u || offset < 4u || offset >= 4u * MAX_HANDLES) return NULL;
+    HandleSlot *slot = &g_handles[offset / 4u];
+    return __atomic_load_n(&slot->type, __ATOMIC_ACQUIRE) != H_FREE ? slot : NULL;
+}
 
 void *h_get(uint32_t h, int type) {
     HandleSlot *s = h_lookup(h);
@@ -499,7 +519,18 @@ static int waitable_ready(Waitable *w, uint32_t tid) {
     }
 }
 
-/* Removed from the history: waitable_acquire(). Taken over from another project, rewritten later. */
+/* What a successful wait does to the object. Manual-reset events and threads stay signaled. */
+static void waitable_acquire(Waitable *w, uint32_t tid) {
+    if (w->kind == H_SEM) {
+        w->count--;
+    } else if (w->kind == H_MUTEX) {
+        w->recursion++;
+        w->owner_tid = tid;
+        w->handoff = 0;
+    } else if (w->kind == H_EVENT && !w->manual) {
+        w->signaled = w->handoff = 0;
+    }
+}
 
 /* =========================================================================
  * File / Find / Mapping Objects
@@ -1404,7 +1435,11 @@ SHIM(TlsFree) {
 /* =========================================================================
  * Memory & Heap
  * ========================================================================= */
-/* Removed from the history: VirtualAlloc(). Taken over from another project, rewritten later. */
+SHIM(VirtualAlloc) {
+    const uint32_t base = gvalloc(ARG(0), ARG(1), ARG(2));
+    if (base == 0u) rt_set_last_error(c, W32_ERROR_NOT_ENOUGH_MEM);
+    RET(base, 4);
+}
 
 SHIM(VirtualFree) {
     int ok = gvfree(ARG(0), ARG(1), ARG(2));

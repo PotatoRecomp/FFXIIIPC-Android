@@ -1,11 +1,10 @@
-/* Indirect call/jump dispatch, thunk registry, thread/TIB management, setjmp/longjmp,
+/* Indirect call/jump dispatch, thunk registry, thread/TIB management,
  * and bring-up diagnostics (64-entry ICALL ring buffer, --firsthit, --calltrace).
  */
 #include "rt.h"
 #include "rt_table.h"
 #include "bink2_iat.h"
 #include <ctype.h>
-#include <setjmp.h>
 #include <stdarg.h>
 #include <string.h>
 
@@ -713,7 +712,19 @@ void rt_call_ic(CPU *c, uint32_t target, const FnEntry **cache) {
     rt_call(c, target);
 }
 
-/* Removed from the history: rt_invoke(). Taken over from another project, rewritten later. */
+/* Return address of calls from host code. Nothing is mapped there, so a guest that uses it is easy to spot in a log. */
+#define HOST_CALLER 0xFEEDF00Du
+
+/* Calls a guest function from host code. Restoring esp ourselves works for __stdcall and __cdecl. */
+uint32_t rt_invoke(CPU *c, uint32_t fn, int nargs, const uint32_t *args) {
+    const uint32_t esp = c->r[4], arg_bytes = 4u * (uint32_t)nargs, frame = esp - arg_bytes - 4u;
+    M32(frame) = HOST_CALLER;
+    if (nargs) memcpy(MEM + frame + 4u, args, arg_bytes);
+    c->r[4] = frame;
+    rt_call(c, fn);
+    c->r[4] = esp;
+    return c->r[0];
+}
 
 #ifdef FF13_ABI_CHECK
 /* A register claim of tools/recomp/abi_plan.py that this run disproved; each (function, register) is logged once. */
@@ -743,7 +754,26 @@ void rt_int3(CPU *c, uint32_t addr) {
     rt_fatal("guest int3 trap at guest VA 0x%08X", addr);
 }
 
-/* Removed from the history: rt_cpuid(). Taken over from another project, rewritten later. */
+/* A Pentium 4 with SSE3 and four logical CPUs. Leaves that are not listed read as zero. */
+void rt_cpuid(CPU *c, uint32_t *eax, uint32_t *ebx, uint32_t *ecx, uint32_t *edx) {
+    enum { FPU = 1 << 0, TSC = 1 << 4, CX8 = 1 << 8, CMOV = 1 << 15, MMX = 1 << 23, FXSR = 1 << 24, SSE = 1 << 25, SSE2 = 1 << 26 };
+    static const struct { uint32_t leaf, a, b, c, d; } k_leaves[] = {
+        { 0u, 1u, 0x756E6547u, 0x6C65746Eu, 0x49656E69u },  /* "GenuineIntel", in the order ebx, edx, ecx */
+        { 1u, 0x00000F29u, 0x00040800u /* 4 CPUs, 64-byte cache lines */, 0x00000001u /* SSE3 */,
+          FPU | TSC | CX8 | CMOV | MMX | FXSR | SSE | SSE2 },
+        { 0x80000000u, 0x80000001u, 0u, 0u, 0u },
+    };
+    (void)c;
+    const uint32_t leaf = *eax;
+    *eax = *ebx = *ecx = *edx = 0u;
+    for (size_t i = 0; i < sizeof(k_leaves) / sizeof(k_leaves[0]); ++i) {
+        if (k_leaves[i].leaf != leaf) continue;
+        *eax = k_leaves[i].a;
+        *ebx = k_leaves[i].b;
+        *ecx = k_leaves[i].c;
+        *edx = k_leaves[i].d;
+    }
+}
 
 uint64_t rt_rdtsc(void) {
 #ifdef _WIN32
@@ -756,17 +786,3 @@ uint64_t rt_rdtsc(void) {
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 #endif
 }
-
-/* ---- setjmp / longjmp support for lifted functions ---- */
-#define SETJMP_SLOTS 64
-static _Thread_local struct {
-    uint32_t guest_jb;
-    jmp_buf jb;
-} t_sj_slots[SETJMP_SLOTS];
-static _Thread_local uint32_t t_sj_next = 0;
-
-/* Removed from the history: rt_setjmp_slot(). Taken over from another project, rewritten later. */
-
-/* Removed from the history: rt_setjmp3(). Taken over from another project, rewritten later. */
-
-/* Removed from the history: rt_longjmp(). Taken over from another project, rewritten later. */

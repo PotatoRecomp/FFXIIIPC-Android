@@ -153,7 +153,6 @@ uint32_t rt_import(const char *dll, const char *name);
 uint32_t rt_import_opt(const char *dll, const char *name);
 void rt_register_shims(const ShimDef *defs);
 uint32_t rt_invoke(CPU *c, uint32_t fn, int nargs, const uint32_t *args);
-void rt_longjmp(CPU *c, uint32_t jb, uint32_t val);
 
 /* ---- Guest memory & allocators (mem.c) ---- */
 void rt_mem_init(void);
