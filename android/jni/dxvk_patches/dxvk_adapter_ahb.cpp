@@ -464,6 +464,7 @@ namespace dxvk {
       " preMaxWorkers=", gpuProf.precompileMaxWorkers,
       " skipPre=", gpuProf.skipMandatoryPrecompile ? 1 : 0,
       " volatileCache=", gpuProf.volatilePipelineCache ? 1 : 0,
+      " asyncVisible=", gpuProf.asyncVisibleFirst ? 1 : 0,
       " compactMem=", gpuProf.compactMemory ? 1 : 0,
       " uiRange=", gpuProf.uiRangeUpload ? 1 : 0, "]"));
     __android_log_print(ANDROID_LOG_INFO, "FF13Vk",

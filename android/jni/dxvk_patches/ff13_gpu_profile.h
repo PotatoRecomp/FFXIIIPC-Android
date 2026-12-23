@@ -126,6 +126,8 @@ struct GpuProfileConfig {
                                            * reclaim, speculative pipelines destroyed after warming the cache */
   bool             uiRangeUpload;         /* 2D batcher locks upload only the appended vertices, not all 358,400 bytes
                                            * (runtime/graphics/d3d9_bridge.cpp); ignored by the split buffer policy */
+  bool             asyncVisibleFirst;     /* Async compiler takes pipelines that are still being drawn before older
+                                           * requests, so characters appear sooner (no upfront pre-compile) */
 };
 
 /* Vertex/index buffer policy applied by runtime/graphics/d3d9_bridge.cpp. */
@@ -610,6 +612,7 @@ inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
     out.precompileMaxWorkers    = 2u;
     out.skipMandatoryPrecompile = true;
     out.volatilePipelineCache   = true;
+    out.asyncVisibleFirst       = true;
     return out;
   }
 

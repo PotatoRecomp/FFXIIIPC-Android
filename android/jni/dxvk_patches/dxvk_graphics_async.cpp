@@ -105,6 +105,7 @@ public:
     DxvkGraphicsPipeline*         pipe;
     DxvkGraphicsPipelineStateInfo state;
     const DxvkRenderPass*         renderPass;
+    std::chrono::steady_clock::time_point lastWanted;
   };
 
   ~AsyncPipelineCompiler() {
@@ -133,12 +134,15 @@ public:
       if (j.pipe == pipe && j.renderPass == renderPass && j.state == state)
         return false;
     }
-    for (const auto& j : m_queue) {
-      if (j.pipe == pipe && j.renderPass == renderPass && j.state == state)
+    const auto now = std::chrono::steady_clock::now();
+    for (auto& j : m_queue) {
+      if (j.pipe == pipe && j.renderPass == renderPass && j.state == state) {
+        j.lastWanted = now;
         return false;
+      }
     }
 
-    m_queue.push_back(Job{ pipe, state, renderPass });
+    m_queue.push_back(Job{ pipe, state, renderPass, now });
     m_cond.notify_one();
     return true;
   }
@@ -170,6 +174,20 @@ private:
   std::vector<std::thread>    m_workers;
   bool                        m_started = false;
   bool                        m_stop    = false;
+
+  // Every draw that lacks its pipeline asks again, so a job nobody asked for lately belongs to an object that
+  // left the screen. With asyncVisibleFirst those wait: a missing character would otherwise stay invisible until
+  // the whole backlog in front of it is compiled. Order of arrival decides among visible jobs.
+  std::deque<Job>::iterator nextJobLocked() {
+    if (g_dxvkGpuProfile.asyncVisibleFirst) {
+      const auto oldest = std::chrono::steady_clock::now() - std::chrono::milliseconds(250);
+      auto it = std::find_if(m_queue.begin(), m_queue.end(),
+        [oldest](const Job& j) { return j.lastWanted >= oldest; });
+      if (it != m_queue.end())
+        return it;
+    }
+    return m_queue.begin();
+  }
 
   void ensureStartedLocked() {
     if (m_started)
@@ -218,8 +236,9 @@ private:
         m_cond.wait(lk, [this]() { return m_stop || !m_queue.empty(); });
         if (m_stop && m_queue.empty())
           return;
-        job = m_queue.front();
-        m_queue.pop_front();
+        auto next = nextJobLocked();
+        job = *next;
+        m_queue.erase(next);
         m_inFlight.push_back(job);
       }
 
