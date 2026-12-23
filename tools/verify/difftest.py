@@ -22,7 +22,6 @@ import random
 import struct
 import subprocess
 import sys
-import types
 from pathlib import Path
 
 import capstone
@@ -36,9 +35,8 @@ from paths import (  # noqa: E402
     FUNCTIONS_JSON_FILE,
     ROOT,
     RUNTIME_CPU_DIR,
-    SKYRIM_TOOLS_DIR,
 )
-from recomp import abi_plan, lift_opt  # noqa: E402
+from recomp import abi_plan, lift_core, lift_opt  # noqa: E402
 from recomp.discover import load_image  # noqa: E402
 from recomp.lift import make_lifter  # noqa: E402
 from recomp.pe_analyze import PE32  # noqa: E402
@@ -413,30 +411,13 @@ def build_and_run_dut64(work: Path, cases: list[tuple[str, bytes, int]], inp: di
         "indirect_jumps": [],
         "iat": {},
     }
-    tmp_funcs = work / "difftest_funcs.json"
-    tmp_funcs.write_text(json.dumps(fake_funcs), encoding="utf-8")
-
-    sys.modules["pefile"] = types.ModuleType("pefile")
-    fake_peimg = types.ModuleType("peimg")
-    fake_peimg.load = lambda exe, nb=None: (None, BASE, img)
-    sys.modules["peimg"] = fake_peimg
-    os.environ["LIFT_GAME"] = "skyrim"
-    sys.path.insert(0, str(SKYRIM_TOOLS_DIR))
-    sys.argv = ["lift.py", "dummy.exe", str(tmp_funcs), str(work), "dt"]
-
-    if "lift" in sys.modules:
-        del sys.modules["lift"]
-    import lift as sky_lift  # noqa: E402
-
-    sky_lift.HOST_OVERRIDES = {}
-
-    FF13Lifter = make_lifter(sky_lift)
+    guest = lift_core.GuestImage.from_analysis(BASE, bytes(img), fake_funcs)
+    FF13Lifter = make_lifter(guest)
 
     # Emit lifted functions + expose final flags via a wrapper hook on `return;`
     lifted_code = []
     funcs = {a: [tuple(bl) for bl in blocks] for a, blocks in block_map.items()}
-    prog = abi_plan.Program(funcs, sky_lift.decode_block, lambda i: sky_lift.Lifter.is_term(None, i),
-                            sky_lift.import_via, sky_lift.jump_tables, lambda va: img[va - BASE])
+    prog = abi_plan.Program(funcs, guest.decode, lift_core.ends_block, guest.import_at, guest.jump_tables, guest.byte_at)
     plan = abi_plan.build(prog, set(funcs), set())
     tests = {a: name for (name, _raw, _fm), (a, _b) in zip(cases, addrs)}
     optimized = os.environ.get("LIFT_OPT", "1") == "1"
@@ -470,8 +451,6 @@ def build_and_run_dut64(work: Path, cases: list[tuple[str, bytes, int]], inp: di
         "void rt_int3(CPU *c, uint32_t addr) { (void)c; fprintf(stderr, \"INT3 0x%X\\n\", addr); exit(93); }",
         "void rt_cpuid(CPU *c, uint32_t *a, uint32_t *b, uint32_t *cc, uint32_t *d) { (void)c; *a=*b=*cc=*d=0; }",
         "uint64_t rt_rdtsc(void) { return 0; }",
-        "jmp_buf *rt_setjmp_slot(CPU *c, uint32_t g) { (void)c; (void)g; return NULL; }",
-        "void rt_setjmp3(CPU *c) { (void)c; }",
         "",
         *lifted_code,
         "",

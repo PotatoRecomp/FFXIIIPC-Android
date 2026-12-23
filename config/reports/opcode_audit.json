@@ -1,31 +1,26 @@
 {
-  "lifter_candidate": "refs/Skyrim_Android/tools/lift.py",
+  "lifter_candidate": "tools/recomp/lift_core.py",
   "total_unique_mnemonics": 312,
-  "total_unique_instructions": 3390376,
-  "supported_mnemonics": 295,
-  "supported_instructions": 3389957,
-  "supported_pct": 99.9876,
-  "junk_data_mnemonics_count": 15,
-  "junk_data_instructions": 373,
-  "unsupported_real_mnemonics_count": 2,
-  "unsupported_real_instructions": 46,
+  "total_unique_instructions": 3392720,
+  "supported_mnemonics": 299,
+  "supported_instructions": 3392410,
+  "supported_pct": 99.9909,
+  "junk_data_mnemonics_count": 12,
+  "junk_data_instructions": 306,
+  "unsupported_real_mnemonics_count": 1,
+  "unsupported_real_instructions": 4,
   "exception_mnemonics_count": 0,
   "exception_instructions": 0,
   "unsupported_real": {
-    "loop": {
-      "count": 42,
-      "reason": "loop",
-      "sample": "0x0046005E: loop 0x460065"
-    },
-    "jecxz": {
+    "bnd jg": {
       "count": 4,
-      "reason": "jecxz",
-      "sample": "0x00626872: jecxz 0x626873"
+      "reason": "bnd jg",
+      "sample": "0x005F3187: bnd jg 0x5f318c"
     }
   },
   "junk_data": {
     "les": {
-      "count": 72,
+      "count": 70,
       "reason": "junk les",
       "sample": "0x00404074: les ecx, ptr [ebx + ecx*4]"
     },
@@ -35,19 +30,14 @@
       "sample": "0x00455A49: loopne 0x455a4c"
     },
     "enter": {
-      "count": 49,
+      "count": 47,
       "reason": "junk enter",
       "sample": "0x00410479: enter -0x17b0, -0x60"
     },
     "aam": {
-      "count": 45,
+      "count": 43,
       "reason": "junk aam",
       "sample": "0x00404056: aam 0"
-    },
-    "retf": {
-      "count": 44,
-      "reason": "junk retf",
-      "sample": "0x00409285: retf 0x49"
     },
     "loope": {
       "count": 29,
@@ -58,11 +48,6 @@
       "count": 22,
       "reason": "junk das",
       "sample": "0x0052005B: das "
-    },
-    "jo": {
-      "count": 12,
-      "reason": "junk jo",
-      "sample": "0x0065646F: jo 0x656478"
     },
     "lds": {
       "count": 8,
@@ -83,11 +68,6 @@
       "count": 5,
       "reason": "junk aaa",
       "sample": "0x006CC51B: aaa "
-    },
-    "jno": {
-      "count": 5,
-      "reason": "junk jno",
-      "sample": "0x004833F8: jno 0x483387"
     },
     "int1": {
       "count": 4,

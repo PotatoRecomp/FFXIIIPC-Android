@@ -5,7 +5,7 @@ Relocates bink2w32.dll from its default ImageBase (0x10000000, which overlaps
 GUEST_STACK_BASE) to BINK2_BASE = 0x04000000 using its verified .reloc table,
 discovers every function across all 8 executable sections (seeded from DllMain,
 all 81 exports, and every .reloc pointer targeting code), lifts them with the
-shared Skyrim_Android + FF13 SSE2 lifter, and emits:
+instruction translator the game uses (lift_core.py), and emits:
   - generated/lifted/bink2_lifted.c
   - generated/lifted/bink2_table.c
   - generated/lifted/bink2_iat.h / bink2_iat.c
@@ -14,11 +14,9 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import os
 import struct
 import sys
 import time
-import types
 from collections import Counter, deque
 from pathlib import Path
 
@@ -27,7 +25,8 @@ import capstone
 _TOOLS_DIR = Path(__file__).resolve().parent.parent
 if str(_TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(_TOOLS_DIR))
-from paths import DEFAULT_EXE, LIFTED_DIR, SKYRIM_TOOLS_DIR  # noqa: E402
+from paths import DEFAULT_EXE, LIFTED_DIR  # noqa: E402
+from recomp import lift_core  # noqa: E402
 
 BINK2_EXPECTED_SHA256 = "6FCA2816B77584A5CFC96F567C0B808890CDEB85CBB390810CE26FA7CB531E66"
 BINK2_TARGET_BASE = 0x04000000
@@ -374,7 +373,6 @@ def main() -> int:
         flush=True,
     )
 
-    # Wire Skyrim_Android/tools/lift.py in-process with our relocated bink2 image.
     import json as _json
     tmp_funcs = out_dir / "bink2_functions.json"
     bink2_data = {
@@ -386,21 +384,11 @@ def main() -> int:
     }
     tmp_funcs.write_text(_json.dumps(bink2_data), encoding="utf-8")
 
-    sys.modules["pefile"] = types.ModuleType("pefile")
-    fake_peimg = types.ModuleType("peimg")
-    fake_peimg.load = lambda exe, nb=None: (None, info["base"], bytearray(info["img"]))
-    sys.modules["peimg"] = fake_peimg
-    os.environ["LIFT_FILES"] = "1"
-    os.environ["LIFT_GAME"] = "skyrim"
-    if str(SKYRIM_TOOLS_DIR) not in sys.path:
-        sys.path.insert(0, str(SKYRIM_TOOLS_DIR))
-    sys.argv = ["lift.py", str(dll_path), str(tmp_funcs), str(out_dir), "bink2"]
-    import lift as sky_lift  # noqa: E402
     from capstone import x86 as cs_x86  # noqa: E402
 
-    sky_lift.HOST_OVERRIDES = {"bink2": set()}
+    guest = lift_core.GuestImage.from_analysis(info["base"], bytes(info["img"]), bink2_data)
 
-    class Bink2Lifter(sky_lift.Lifter):
+    class Bink2Lifter(lift_core.Lifter):
         def lift_string(self, i):
             ops = i.operands
             if i.mnemonic == "movsd" and len(ops) == 2 and any(
@@ -486,9 +474,9 @@ def main() -> int:
     all_funcs = set(funcs)
     for fa, blocks in sorted(funcs.items()):
         try:
-            L = Bink2Lifter(fa, blocks, all_funcs)
+            L = Bink2Lifter(guest, fa, blocks, all_funcs)
             good[fa] = (L.emit(), L.calls)
-        except sky_lift.Unsupported as ex:
+        except lift_core.Unsupported as ex:
             failed[fa] = str(ex)
 
     # Re-lift callers of rejected functions if any
@@ -501,9 +489,9 @@ def main() -> int:
         next_rej = set()
         for fa in dirty:
             try:
-                L = Bink2Lifter(fa, funcs[fa], all_funcs)
+                L = Bink2Lifter(guest, fa, funcs[fa], all_funcs)
                 good[fa] = (L.emit(), L.calls)
-            except sky_lift.Unsupported as ex:
+            except lift_core.Unsupported as ex:
                 del good[fa]
                 failed[fa] = str(ex)
                 next_rej.add(fa)

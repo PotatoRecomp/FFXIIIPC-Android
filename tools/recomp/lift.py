@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """M1.5 — Static x86-32 -> C lifter driver for Final Fantasy XIII (ffxiiiimg.exe).
 
-Uses the verified Skyrim_Android CPU-struct lifter (refs/Skyrim_Android/tools/lift.py)
-with our stdlib PE32 loader (no pefile dependency), SHA-256 verification, empty
-HOST_OVERRIDES, incremental dirty-only re-lift after rejection pass, and emits:
+Drives the instruction translator (lift_core.py) with our stdlib PE32 loader (no pefile
+dependency), SHA-256 verification, incremental dirty-only re-lift after rejection pass, and emits:
   - generated/lifted/funcs_ff13.h
   - generated/lifted/ff13_00.c .. ff13_63.c
   - generated/lifted/ff13_table.c
@@ -17,7 +16,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import re
 import sys
 import time
@@ -37,9 +35,8 @@ from paths import (  # noqa: E402
     LIFT_SUMMARY_FILE,
     LIFTED_DIR,
     ROOT,
-    SKYRIM_TOOLS_DIR,
 )
-from recomp import abi_plan, lift_opt  # noqa: E402
+from recomp import abi_plan, lift_core, lift_opt  # noqa: E402
 from recomp.discover import load_image  # noqa: E402
 from recomp.pe_analyze import PE32  # noqa: E402
 
@@ -80,36 +77,22 @@ def emit_iat_table(cfg: dict, out_dir: Path) -> int:
     return len(iat_items)
 
 
-def load_sky_lift(exe_path: Path, funcs_path: Path, out_dir: Path, files: int):
-    """Skyrim_Android's lifter module, reading our image. Returns (module, image base, image bytes)."""
+def load_guest(exe_path: Path, funcs_path: Path) -> tuple[lift_core.GuestImage, dict[int, list[tuple[int, int]]]]:
+    """The game image and its functions: {start address: [(block start, block end), ...]}."""
     pe = PE32(exe_path)
-    img = bytearray(load_image(pe))
-
-    # Inject stdlib peimg shim so Skyrim_Android/tools/lift.py runs without external pefile.
-    sys.modules["pefile"] = types.ModuleType("pefile")
-    fake_peimg = types.ModuleType("peimg")
-    fake_peimg.load = lambda exe, nb=None: (None, pe.image_base, img)
-    sys.modules["peimg"] = fake_peimg
-
-    os.environ["LIFT_FILES"] = str(files)
-    os.environ["LIFT_GAME"] = "skyrim"
-    sys.path.insert(0, str(SKYRIM_TOOLS_DIR))
-    sys.argv = ["lift.py", str(exe_path), str(funcs_path), str(out_dir), "ff13"]
-    import lift as sky_lift  # noqa: E402
-
-    return sky_lift, pe.image_base, img
+    data = json.loads(Path(funcs_path).read_text(encoding="utf-8"))
+    guest = lift_core.GuestImage.from_analysis(pe.image_base, bytes(load_image(pe)), data)
+    return guest, {int(k, 16): [tuple(b) for b in v] for k, v in data["functions"].items()}
 
 
 # ---- Worker processes for the register plan (abi_plan.py) and the text passes (lift_opt.py) ----
 _worker: dict = {}
 
 
-def _init_analysis(exe_path, funcs_path, out_dir, files) -> None:
-    sky_lift, base, img = load_sky_lift(exe_path, funcs_path, out_dir, files)
-    funcs = {int(k, 16): [tuple(b) for b in v] for k, v in sky_lift.data["functions"].items()}
-    _worker["prog"] = abi_plan.Program(
-        funcs, sky_lift.decode_block, lambda i: sky_lift.Lifter.is_term(None, i), sky_lift.import_via,
-        sky_lift.jump_tables, lambda va: img[va - base] if 0 <= va - base < len(img) else 0)
+def _init_analysis(exe_path, funcs_path) -> None:
+    guest, funcs = load_guest(exe_path, funcs_path)
+    _worker["prog"] = abi_plan.Program(funcs, guest.decode, lift_core.ends_block, guest.import_at,
+                                       guest.jump_tables, guest.byte_at)
 
 
 def _analyse(fas: list[int]) -> dict:
@@ -138,16 +121,15 @@ def read_only_data(pe: PE32, iat_end: int) -> lift_opt.ReadOnly:
     raise ValueError(f"no section holds the import table end {iat_end:#x}")
 
 
-def make_lifter(sky_lift):
+def make_lifter(guest: lift_core.GuestImage, host_overrides: set[int] = frozenset()):
     """The game's lifter class. tools/verify/difftest.py tests the same class."""
     from capstone import x86 as cs_x86
 
-    class FF13Lifter(sky_lift.Lifter):
-        """Extends Skyrim_Android's Lifter with SSE2 ops, local XMM/MEM register promotion,
-        and ARM64-safe pause barriers."""
+    class FF13Lifter(lift_core.Lifter):
+        """Adds SSE2 ops, local XMM/MEM register promotion, and ARM64-safe pause barriers."""
 
         def __init__(self, fstart, blocks, all_funcs):
-            super().__init__(fstart, blocks, all_funcs)
+            super().__init__(guest, fstart, blocks, all_funcs, host_overrides)
             self.used_xmm: set[int] = set()
 
         def xmm(self, i, op):
@@ -291,7 +273,7 @@ def main() -> int:
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    sky_lift, _base, _img = load_sky_lift(exe_path, funcs_path, out_dir, args.files)
+    guest, funcs = load_guest(exe_path, funcs_path)
 
     overrides_path = Path(args.config).parent / "overrides.json"
     host_override_vas: set[int] = set()
@@ -302,10 +284,8 @@ def main() -> int:
             host_override_vas.add(int(va_hex, 16))
         for va_hex in ov.get("wrap_overrides", {}).keys():
             wrap_override_vas.add(int(va_hex, 16))
-    sky_lift.HOST_OVERRIDES = {"ff13": host_override_vas}
 
-    FF13Lifter = make_lifter(sky_lift)
-    funcs = {int(k, 16): [tuple(b) for b in v] for k, v in sky_lift.data["functions"].items()}
+    FF13Lifter = make_lifter(guest, host_override_vas)
     total_in = len(funcs)
     print(f"Lifting {total_in} functions into {args.files} C chunks -> {out_dir}", flush=True)
 
@@ -318,7 +298,7 @@ def main() -> int:
         try:
             L = FF13Lifter(fa, blocks, all_funcs)
             good[fa] = (L.emit(), L.calls)
-        except sky_lift.Unsupported as ex:
+        except lift_core.Unsupported as ex:
             failed[fa] = str(ex)
         if idx % 10000 == 0 or idx == total_in:
             print(
@@ -341,7 +321,7 @@ def main() -> int:
             try:
                 L = FF13Lifter(fa, funcs[fa], all_funcs)
                 good[fa] = (L.emit(), L.calls)
-            except sky_lift.Unsupported as ex:
+            except lift_core.Unsupported as ex:
                 failed[fa] = str(ex)
                 del good[fa]
                 next_rejected.add(fa)
@@ -354,7 +334,7 @@ def main() -> int:
         parts = [names[k:k + 1500] for k in range(0, len(names), 1500)]
         body: dict = {}
         with ProcessPoolExecutor(args.jobs, initializer=_init_analysis,
-                                 initargs=(exe_path, funcs_path, out_dir, args.files)) as pool:
+                                 initargs=(exe_path, funcs_path)) as pool:
             for part in pool.map(_analyse, parts):
                 body.update(part)
         prog = types.SimpleNamespace(body=body, load=lambda fa: None)
@@ -376,7 +356,7 @@ def main() -> int:
         print(f"  register plan applied ({time.perf_counter() - t0:.1f}s)", flush=True)
 
     # Emit header, chunk C files, dispatch table, rejected JSON, and IAT table.
-    sky_lift.write_if_changed(
+    lift_core.write_if_changed(
         str(out_dir / "funcs_ff13.h"),
         '#pragma once\n#include "x86.h"\n' + "".join(f"void f_{fa:X}(CPU *c);\n" for fa in names),
     )
@@ -406,7 +386,7 @@ def main() -> int:
             else:
                 parts.append("\n".join(lines) + "\n\n")
         text += "".join(parts)
-        sky_lift.write_if_changed(str(out_dir / f"ff13_{k:02d}.c"), text)
+        lift_core.write_if_changed(str(out_dir / f"ff13_{k:02d}.c"), text)
         total_c_bytes += len(text.encode("utf-8"))
         total_c_lines += text.count("\n")
         for m in pat_unimpl.finditer(text):
@@ -415,7 +395,7 @@ def main() -> int:
     tbl_text = '#include "funcs_ff13.h"\n#include "rt_table.h"\nconst FnEntry g_fn_table_ff13[] = {\n'
     tbl_text += "".join(f"    {{0x{fa:X}u, f_{fa:X}}},\n" for fa in names)
     tbl_text += f"}};\nconst unsigned g_fn_count_ff13 = {len(names)};\n"
-    sky_lift.write_if_changed(str(out_dir / "ff13_table.c"), tbl_text)
+    lift_core.write_if_changed(str(out_dir / "ff13_table.c"), tbl_text)
 
     (out_dir / "ff13_rejected.json").write_text(
         json.dumps({hex(k): v for k, v in sorted(failed.items())}, indent=2) + "\n",
@@ -434,7 +414,7 @@ def main() -> int:
     elapsed = round(time.perf_counter() - t0, 2)
     summary = {
         "binary_sha256": sha256,
-        "lifter_base": "refs/Skyrim_Android/tools/lift.py",
+        "lifter_base": "tools/recomp/lift_core.py",
         "elapsed_seconds": elapsed,
         "input_functions": total_in,
         "lifted_functions": len(good),

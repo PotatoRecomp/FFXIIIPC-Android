@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""M1.4 — Dry-run audit of Skyrim_Android/tools/lift.py on every unique mnemonic
+"""M1.4 — Dry-run audit of the lifter (lift_core.py) on every unique mnemonic
 discovered in ffxiiiimg.exe (plus real sample instructions for each).
 """
 
@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import sys
-import types
 from pathlib import Path
 
 import capstone
@@ -19,10 +18,9 @@ from paths import (  # noqa: E402
     DEFAULT_EXE,
     DISCOVERY_SUMMARY_FILE,
     FUNCTIONS_JSON_FILE,
-    GENERATED_DIR,
     OPCODE_AUDIT_FILE,
-    SKYRIM_TOOLS_DIR,
 )
+from recomp import lift_core  # noqa: E402
 from recomp.discover import load_image  # noqa: E402
 from recomp.pe_analyze import PE32  # noqa: E402
 
@@ -58,17 +56,7 @@ def main() -> int:
             if not needed:
                 break
 
-    # Import Skyrim_Android/tools/lift.py without requiring external pefile
-    fake_pefile = types.ModuleType("pefile")
-    sys.modules["pefile"] = fake_pefile
-    fake_peimg = types.ModuleType("peimg")
-    fake_peimg.load = lambda exe, nb=None: (None, BASE, bytearray(img))
-    sys.modules["peimg"] = fake_peimg
-
-    sys.path.insert(0, str(SKYRIM_TOOLS_DIR))
-    sys.argv = ["lift.py", DEFAULT_EXE, str(funcs_path), str(GENERATED_DIR / "tmp_audit")]
-    import lift as sky_lift  # noqa: E402
-
+    guest = lift_core.GuestImage.from_analysis(BASE, img, funcs_data)
     all_funcs = {int(k, 16) for k in funcs_data["functions"]}
     ok_mns = []
     junk_mns = {}
@@ -82,10 +70,13 @@ def main() -> int:
             continue
         failed = None
         for fva, insn in s_list:
-            L = sky_lift.Lifter(fva, [(insn.address, insn.address + insn.size)], all_funcs)
+            L = lift_core.Lifter(guest, fva, [(insn.address, insn.address + insn.size)], all_funcs)
             try:
-                _ = L.lift(insn)
-            except sky_lift.Unsupported as ex:
+                if lift_core.ends_block(insn):
+                    L.branch(insn, insn.address + insn.size)
+                else:
+                    L.lift(insn)
+            except lift_core.Unsupported as ex:
                 why = str(ex)
                 failed = ("Junk" if why.startswith("junk ") else "Unsupported", why, f"0x{insn.address:08X}: {insn.mnemonic} {insn.op_str}")
                 break
@@ -108,7 +99,7 @@ def main() -> int:
     err_insns = sum(v["count"] for v in errors.values())
 
     report = {
-        "lifter_candidate": "refs/Skyrim_Android/tools/lift.py",
+        "lifter_candidate": "tools/recomp/lift_core.py",
         "total_unique_mnemonics": len(summary["mnemonics"]),
         "total_unique_instructions": total_insns,
         "supported_mnemonics": len(ok_mns),

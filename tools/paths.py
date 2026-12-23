@@ -40,7 +40,6 @@ BUILD_TESTS_DIR = BUILD_DIR / "tests"
 BUILD_DIFFTEST_DIR = BUILD_TESTS_DIR / "difftest"
 
 REFS_DIR = ROOT / "refs"
-SKYRIM_TOOLS_DIR = REFS_DIR / "Skyrim_Android" / "tools"
 
 # Canonical files
 FF13_CONFIG_FILE = CONFIG_FF13_DIR / "ff13_config.json"
