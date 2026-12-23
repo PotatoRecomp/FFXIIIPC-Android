@@ -9,20 +9,20 @@ The game's x86-32 machine code (`ffxiiiimg.exe` and `bink2w32.dll`) is lifted ah
 >
 > This is an unofficial fan project and is not affiliated with or endorsed by Square Enix. *Final Fantasy XIII*, its characters, assets, and trademarks belong to Square Enix.
 
-**Contents:** [Features](#features) · [Verified Performance](#verified-performance) · [Supported Game Data](#supported-game-data) · [Android Setup](#android-setup) · [Beta Channel](#beta-channel) · [Building from Source](#building-from-source) · [Documentation](#documentation) · [Credits & Licenses](#credits--licenses)
+**Contents:** [Features](#features) · [Verified Performance](#verified-performance) · [Known Issues](#known-issues) · [Supported Game Data](#supported-game-data) · [Android Setup](#android-setup) · [Beta Channel](#beta-channel) · [Building from Source](#building-from-source) · [Documentation](#documentation) · [Credits & Licenses](#credits--licenses)
 
 ---
 
 ## Features
 
-- **Ahead-of-Time Static Recompilation:** Recompiles `61,928` functions from `ffxiiiimg.exe` and `659` functions from `bink2w32.dll` into native x64 and ARM64 machine code with `-O2`, full-program PGO, ThinLTO, and 130+ bit-exact NEON / SSE2 / BVH / CRT / zlib hot-function overrides.
-- **Vulkan Graphics on Android (DXVK-Native + Zero-Record GPL & Low-RAM Hybrid Pre-Compiler):** Translates D3D9 to Vulkan via a unified Vulkan `1.1–1.3` loader with per-GPU-profile runtime policies (`Stock-Adreno`, `Stock-Mali-Legacy`, `Stock-Mali-Modern`, `Stock-PowerVR`, custom `Turnip`, and `PanVK`), dynamic **`VK_EXT_graphics_pipeline_library` (GPL)** 4-library fast-linking on Vulkan 1.3 / custom Turnip drivers, and automatic low-RAM **Hybrid Fallback** (`~168 MB` compile peak PSS via streaming state-cache shader filtering + losslessly merged **`22,747`-entry `ff13_seed.dxvk-cache`** across Ch.1–13 & `Performance`/`UltraRaw` presets) on Stock Vulkan 1.1/1.2, PanVK, or proprietary Mali drivers (with on-demand async bypass for `Stock-PowerVR`). Compiles all `14,237+` built-in Square Enix SM3.0 shaders from the user's own `White_Data/` once per driver via an isolated `:precompile` setup screen with UUID-validated persistent `vk_pipeline_cache_<hash>.bin` (dirty-tracked & throttled async saves + `onPause`/exit flushes), shader-only config signature hashing, and per-driver `MESA_SHADER_CACHE_DIR`, paired with 1:1 `SurfaceView` swapchain sizing, null-surface `CreateAndroidSurfaceKHR` guards, mobile TBDR optimization (`VK_KHR_load_store_op_none` + `D24S8` stencil fast-clear), D3D9 state/constant deduplication, zero-leak `D3DXGetShaderConstantTable` + COM sub-object cleanup, `[perf]`/`[perf-lock]`/`[perf-wait]`/`[perf-pipe]`/`[perf-mem]` telemetry, safe dynamic VB/IB promotion, flicker-free async VFX compilation, opt-in hardened FP16 pixel shaders, live Draw Distance v2 (`near_dist_sq` prop culling), `MSAA=0` alpha-test preservation (`ATOC`/`A2M1` guard), proprietary-only Mali safe defaults + `shaderClipDistance=0` and VS `texldl` SPIR-V guards, and clean `CheckDeviceFormat`-gated hardware `BC1–BC5 -> ETC2/EAC` transcoding.
-- **Custom GPU Drivers, Upscaling & Frame Generation:** Built-in `libadrenotools` Turnip/PanVK driver loader with 20-second crash guard and live capability badges (`[Vk 1.3 · GPL · BC · AHB]` / `[Vk 1.1 · Hybrid · ETC2 · AHB]`), mobile `mediump` AMD FidelityFX FSR 1.0 (`EASU` + `RCAS` with `<=720p` intermediate + `576p FSR Q` `1024×576` preset), clean binary `Shadows ON/OFF` toggle, big-core guest worker pinning (`>= 4`-big SoCs) + bounded-fairness `H_MUTEX` barging (`1..3`-big SoCs) + native NDK ADPF hints, and optional async Vulkan 1.1–1.3 Lossless Frame Generation (LSFG using a user-supplied `Lossless.dll`, with SPIR-V 1.3 fallback, clamped `>= 1×1` pyramids, slab suballocator, zero-leak per-slot `VkCommandPool` recycling, smooth continuous MAILBOX pacing, decoupled `432p/480p/540p/Native` compute resolution, crisp full-res native frame presentation, Canvas-drawn HUD arrow, and automatic FMV bypass).
-- **Native Bink2 (`KB2i`) Video, Clean Audio & PC-Accurate Timing:** Plays `.win32.wmp` FMVs at 60 FPS with 5.1 / stereo XAudio2 audio (lock-free MS-ADPCM + soft-knee limiter over AAudio/SDL2 on Android, WinMM on Windows), cleanly skips FMVs if the optional movie pack is omitted, and exposes a Windows-standard 10 MHz process-epoch `QueryPerformanceCounter` clock to prevent timer-overflow character blinking on long-uptime Android devices.
+- **Ahead-of-Time Static Recompilation:** Recompiles `61,928` functions from `ffxiiiimg.exe` and `659` functions from `bink2w32.dll` into native x64 and ARM64 machine code with `-O2`, full-program PGO, ThinLTO, and 130+ bit-exact NEON / SSE2 / BVH / CRT / zlib hot-function overrides. A whole-program register plan (`tools/recomp/abi_plan.py`) copies guest registers around calls only where their value is still used.
+- **Vulkan Graphics on Android (DXVK-Native + Zero-Record GPL & Low-RAM Hybrid Pre-Compiler):** Translates D3D9 to Vulkan via a unified Vulkan `1.1–1.3` loader with per-GPU-profile runtime policies (`Stock-Adreno`, `Stock-Mali-Legacy`, `Stock-Mali-Modern`, `Stock-PowerVR`, custom `Turnip`, and `PanVK`), dynamic **`VK_EXT_graphics_pipeline_library` (GPL)** 4-library fast-linking on Vulkan 1.3 / custom Turnip drivers, and automatic low-RAM **Hybrid Fallback** (`~168 MB` compile peak PSS via streaming state-cache shader filtering + losslessly merged **`22,747`-entry `ff13_seed.dxvk-cache`** across Ch.1–13 & `Performance`/`UltraRaw` presets) on Stock Vulkan 1.1/1.2, PanVK, or proprietary Mali drivers (with on-demand async bypass for `Stock-PowerVR`, where pipelines of visible objects compile first). Compiles all `14,237+` built-in Square Enix SM3.0 shaders from the user's own `White_Data/` once per driver via an isolated `:precompile` setup screen with UUID-validated persistent `vk_pipeline_cache_<hash>.bin` (dirty-tracked & throttled async saves + `onPause`/exit flushes), shader-only config signature hashing, and per-driver `MESA_SHADER_CACHE_DIR`, paired with 1:1 `SurfaceView` swapchain sizing, null-surface `CreateAndroidSurfaceKHR` guards, mobile TBDR optimization (`VK_KHR_load_store_op_none` + `D24S8` stencil fast-clear), D3D9 state/constant deduplication that stops redundant state at the sender, HUD uploads limited to new vertices (`Stock-Mali-Legacy`, `Stock-Adreno-6xx`), fixed shader varying locations so pre-compiled pipelines match the game, zero-leak `D3DXGetShaderConstantTable` + COM sub-object cleanup, `[perf]`/`[perf-lock]`/`[perf-wait]`/`[perf-pipe]`/`[perf-mem]` telemetry, safe dynamic VB/IB promotion, flicker-free async VFX compilation, opt-in hardened FP16 pixel shaders, live Draw Distance v2 (`near_dist_sq` prop culling), `MSAA=0` alpha-test preservation (`ATOC`/`A2M1` guard), proprietary-only Mali safe defaults + `shaderClipDistance=0` and VS `texldl` SPIR-V guards, and clean `CheckDeviceFormat`-gated hardware `BC1–BC5 -> ETC2/EAC` transcoding.
+- **Custom GPU Drivers, Upscaling & Frame Generation:** Built-in `libadrenotools` Turnip/PanVK driver loader with 20-second crash guard and live capability badges (`[Vk 1.3 · GPL · BC · AHB]` / `[Vk 1.1 · Hybrid · ETC2 · AHB]`), mobile `mediump` AMD FidelityFX FSR 1.0 (`EASU` + `RCAS` with `<=720p` intermediate), clean binary `Shadows ON/OFF` toggle, big-core guest worker pinning (`>= 4`-big SoCs) + bounded-fairness `H_MUTEX` barging (`1..3`-big SoCs) + native NDK ADPF hints, and optional async Vulkan 1.1–1.3 Lossless Frame Generation (LSFG using a user-supplied `Lossless.dll`, with SPIR-V 1.3 fallback, clamped `>= 1×1` pyramids, slab suballocator, zero-leak per-slot `VkCommandPool` recycling, smooth continuous MAILBOX pacing, decoupled `432p/480p/540p/Native` compute resolution, crisp full-res native frame presentation, Canvas-drawn HUD arrow, automatic FMV bypass, a time limit on every GPU wait, and a warning when the game itself runs below 20 FPS).
+- **Native Bink2 (`KB2i`) Video, Clean Audio & PC-Accurate Timing:** Plays `.win32.wmp` FMVs at 60 FPS with 5.1 / stereo XAudio2 audio (lock-free MS-ADPCM + soft-knee limiter over AAudio/SDL2 on Android, WinMM on Windows), skips FMVs with one tap on **SKIP** if the optional movie pack is omitted, and exposes a Windows-standard 10 MHz process-epoch `QueryPerformanceCounter` clock to prevent timer-overflow character blinking on long-uptime Android devices.
 - **Unified Single-Gate Android Launcher & In-Game Quick Menu:**
-  - Single atomic cross-process settings store (`ff13_settings.properties`) and 8-tab shared `SettingsPanel` UI (`Display`, `Graphics`, `Performance`, `LSFG`, `Audio`, `Controls`, in-game-only `Cheats`, and `System`) across the Portrait Launcher and Landscape Quick Menu — featuring crisp vector `info.circle` dropdown explanations, collapsible `Advanced DXVK Settings`, 4 clean LIVE `Performance` presets (`Default`, `Balanced`, `Performance`, `Ultra Raw`), Launcher `Quick Device Preset`, and mandatory `Restart Required` banners & confirmation dialogs.
+  - Single atomic cross-process settings store (`ff13_settings.properties`) and shared `SettingsPanel` UI in English and Indonesian (`Display`, `Graphics`, `Performance`, `LSFG`, and `System`, plus in-game-only `Audio`, `Controls`, and `Cheats`) across the Portrait Launcher and Landscape Quick Menu — featuring crisp vector `info.circle` dropdown explanations, collapsible `Advanced DXVK Settings`, 4 clean LIVE `Performance` presets (`Default`, `Balanced`, `Performance`, `Ultra Raw`), Launcher `Quick Device Preset`, and mandatory `Restart Required` banners & confirmation dialogs.
   - Isolated in-game Cheat Gate (`runtime/cheats/` + `CheatGate.java` / `ff13_cheats.properties`, default `OFF`) with 12 reversible live cheats (God Mode, One-Hit Kill, Damage Multiplier, Max Battle Stats, Infinite TP, Max Gil/CP, CP Multiplier, 100% Drops, Game Speed with FMV bypass, Quick Paradigm Shift, Better Camera) and dedicated `Logs/cheats.log` tracing.
-  - Portrait launcher with automatic CLEAN SHA-256 verification, folder picker, graphics/driver configuration, and one-tap diagnostic log sharing (`Logs/ff13.log`, `Logs/lsfg.log`, `Logs/cheats.log`, DXVK logs, `.dxvk-cache`, and ARM64 crash backtraces/tombstones).
+  - Portrait launcher with automatic CLEAN SHA-256 verification, folder picker, graphics/driver configuration, and one-tap diagnostic log sharing (`Logs/ff13.log`, `Logs/lsfg.log`, `Logs/cheats.log`, DXVK logs, `.dxvk-cache`, ARM64 crash backtraces/tombstones, and thread call stacks when the picture stops for 5 seconds).
   - Full 16-button + dual-stick touch gamepad with interactive Layout Editor and physical controller auto-hide.
   - 2-column landscape in-game Quick Menu with automatic native game pause, atomic frame-boundary live effect toggles (crash-guarded `RadialBlur`), live Engine Frame Pacer unlock, `Restart`, and clean `Exit Game`.
   - Top-center Performance Overlay (`Off`, `Minimal`, `Compact`, `Full + Graph` with frametime sparkline).
@@ -31,7 +31,7 @@ The game's x86-32 machine code (`ffxiiiimg.exe` and `bink2w32.dll`) is lifted ah
 
 ## Verified Performance
 
-All figures below were measured directly on real hardware using the `-O2 + PGO + ThinLTO` build (zero synthetic benchmarks):
+All figures below were measured on real hardware using the `-O2 + PGO + ThinLTO` build (zero synthetic benchmarks). Each row names its build or setup; older rows were not measured again on newer betas, and the `1024×576` resolution was removed in Beta 26.
 
 | Platform & Test Setup | Scene | Measured Result |
 |---|---|---|
@@ -44,8 +44,20 @@ All figures below were measured directly on real hardware using the `-O2 + PGO +
 | **Android ARM64** (Snapdragon 732G / Turnip `1.3.363` GPL, `576p FSR Q` `1024×576` Default Visuals) | Hanging Edge 3D (`Shadow=1024`, all effects ON) | **30.3–31.6 FPS** native (`FSR Off` / `mediump EASU+RCAS`, `slow>51ms=0`); **45.4–47.0 fps** with `FSR EASU+RCAS` + LSFG 2x (`480p/35%`) |
 | **Android ARM64** (Snapdragon 732G / System Stock Vulkan `1.1.128`, Hybrid Beta 11–13) | Mandatory 1× Full Hybrid Pre-Warm (`6,709`-entry seed) & Hanging Edge 3D (`1024×576`) | **`6,709/6,709` pipelines (`44.3 MB`, `167.6 MB` compile peak PSS, `100.00%` seed coverage) in `108 s`**; **38–41 FPS** native (`Full`/`ULow` Draw Distance v2), **37–40 FPS** clean FP16 v2, LSFG 2x `432p/25%` (`0` `error -2`, **`0 MB/s` leak across 13+ min / 27,420 frames**, steady `3.5–4.7 ms` pacing & `0` freeze on live `2x ↔ Off` toggle) |
 | **Android ARM64** (Snapdragon 732G / Turnip T30, `240p Ultra Raw`, Pacer Unlocked) | Hanging Edge 3D Field Exploration (`218 draws/frame`) | **29.7–31.4 FPS** (vs `19.3–19.7 FPS` with Pacer locked) |
+| **Android ARM64** (Snapdragon 732G / System Stock Vulkan `1.1.128`, `854×480`, no FPS cap, Beta 28 game code) | 3D field at a save point, alternating runs | **45.6 FPS**, `43.3 FPS` before the register plan (`+5.2%`, 6 old against 5 new runs, CPU cycles per frame `-8.9%`) |
+| **Android ARM64** (Xiaomi 15T Pro, `720p`, Beta 26 tester log) | 26-minute session | **52 FPS avg** |
 | **Android ARM64** (Dimensity 7300 / Mali-G615 MC2, `Infinix X6876`, Stock Vulkan Beta 21–22) | `1024×576` Default/Balanced & `1920×1080` Balanced (13,440+ frames) | **43.8–45.7 FPS avg** @576p (`0% <20 FPS`); **42.6 FPS avg** @1080p (`min 36.1`, battle `41.5–47.9 FPS`) |
 | **Android ARM64** (Helio G99 / Mali-G57 MC2, `Infinix X6885`/`X6837`, Stock Vulkan Beta 22) | `960×540` Performance (`370 draws/frame`) & 21-min multi-zone run (`49,560` frames) | **33.4–42.0 FPS avg** (`mtx` wait `-96%` `3.58 -> 0.12 ms`, `sync_pipes` `-62%/window`, `0` crashes) |
+
+---
+
+## Known Issues
+
+- **Freeze at start-up (rare):** the GPU driver can fail in the first frames, and DXVK then locks itself up. Close the game and open it again.
+- **Black title background (about 1 in 8 launches on one Adreno 618 phone):** only the menu text is visible. Restarting the game brings the picture back.
+- **Not verified yet in Beta 28:** Mali and PowerVR phones, the ARMv8.0 APK on an ARMv8.0 phone, battles, and long sessions.
+
+Details and measurements are in [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
@@ -60,7 +72,7 @@ The launcher and runtime verify your game files against these exact SHA-256 hash
 | `White_Data/prog/win/bin/ffxiiiimg.exe` | `0E48F3F374A28958493BE97A77A76764E33854F92714FE7CFBB01E12D606EB75` |
 | `White_Data/prog/win/bin/bink2w32.dll` | `6FCA2816B77584A5CFC96F567C0B808890CDEB85CBB390810CE26FA7CB531E66` |
 
-- **Lite setup (~8.6 GB uncompressed):** Copy `White_Data/prog/`, `White_Data/sys/`, and `White_Data/zone/` without `White_Data/movie/`. Pre-rendered FMVs skip automatically while all 3D real-time cutscenes and gameplay remain intact.
+- **Lite setup (~8.6 GB uncompressed):** Copy `White_Data/prog/`, `White_Data/sys/`, and `White_Data/zone/` without `White_Data/movie/`. A missing pre-rendered FMV shows an empty screen until you tap **SKIP** once. All 3D real-time cutscenes and gameplay remain intact.
 - **Full setup (~29 GB uncompressed):** Include `White_Data/movie/` (`*.win32.wmp`) for complete 60 FPS Bink2 FMV playback.
 
 ---
@@ -69,6 +81,7 @@ The launcher and runtime verify your game files against these exact SHA-256 hash
 
 ### Requirements
 - **CPU / OS:** ARM64 (`arm64-v8a`), Android 9+ (API 28+), Vulkan 1.1+
+- **Which APK:** the normal APK needs an ARMv8.2 CPU. Phones with an ARMv8.0 CPU, such as Snapdragon 680 and 685, need the APK with `armv80` in its name. The normal APK checks the CPU and says so.
 - **RAM:** 6 GB or more recommended
 
 ### Workspace Directory Layout
@@ -93,10 +106,10 @@ On first launch, the app initializes its workspace on internal storage (with `.n
 └── Texture/                  ← Texture packs (future/user overrides)
 ```
 
-1. Install the APK (`com.shiinobu.ff13` or `com.shiinobu.ff13.beta`).
+1. Install the APK for your CPU (`com.shiinobu.ff13` or `com.shiinobu.ff13.beta`).
 2. Grant All Files Access when prompted by the launcher.
 3. Copy your CLEAN `White_Data` folder into `/sdcard/FF13-Recomp/White_Data/` (or pick any custom folder via **Browse** in the launcher).
-4. Wait for the **CLEAN Verified** badge, adjust graphics/driver settings if desired, and tap **Play** (the app performs a mandatory 1× Full shader pre-compile per active GPU driver before launching the game).
+4. Wait for the **CLEAN Verified** badge, adjust graphics/driver settings if desired, and tap **Play** (the app performs a mandatory 1× Full shader pre-compile per active GPU driver before launching the game; PowerVR phones compile while playing instead).
 
 ---
 
@@ -155,7 +168,12 @@ powershell -ExecutionPolicy Bypass -File tools/build/build_android.ps1 -LiftedOp
 
 # Maximum performance build (Full-Program PGO + ThinLTO)
 powershell -ExecutionPolicy Bypass -File tools/build/build_android.ps1 -LiftedOpt -O2 -ThinLto -PgoProfile "build\android\ff13_android.profdata" -LiftedJobs 4 -Beta -BetaNumber 1
+
+# The same Beta for ARMv8.0 phones -> build/android/ff13-beta1-armv80-android-arm64.apk
+powershell -ExecutionPolicy Bypass -File tools/build/build_android.ps1 -LiftedOpt -O2 -ThinLto -PgoProfile "build\android\ff13_android.profdata" -LiftedJobs 4 -Beta -BetaNumber 1 -ArmV80
 ```
+
+The Android build stops with an error when the lifted code no longer matches the PGO profile.
 
 ---
 
