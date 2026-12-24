@@ -105,6 +105,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 - **Freeze Recorder ([diag_posix.c](runtime/loader/diag_posix.c)):** when no frame is presented for `5 s`, and again at `15 s`, the log gets the call stacks of the present, DXVK and engine threads (`[freeze]`). Paused and minimised games are ignored. Tested on the phone with a stand-in program; `0` false records during `20 s` in the background.
 - **Register Plan Check Build (`FF13_ABI_CHECK`, `lift.py --abi-check`):** dead registers are filled with junk, `.rdata` after the import table is write-protected, and each claim of the plan that the running game contradicts is logged as `[abi] VIOLATION`. Windows host, field and one battle: `0` violations. Normal builds contain none of this code.
 
+### Removed
+- **Files of the First Milestones:** `runtime/graphics/d3d9_boot.c` and `runtime/input/dinput8_stub.c`, which no build used any more.
+
 ### Known Issues
 - **GPU Crash at Start-Up (the freeze after it is fixed, see above):** the driver reports `Command submission failed: VK_ERROR_DEVICE_LOST` in the first frames.
   - Redmi `2209116AG` (Adreno 618 stock): `4` of `80` launches with LSFG 2x, all in the build before the LSFG and lock changes, and `1` of `80` with the Beta 28 code plus test switches and LSFG off. Why the GPU fails is unknown.
