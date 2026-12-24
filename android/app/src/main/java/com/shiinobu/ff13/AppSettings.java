@@ -493,6 +493,14 @@ public final class AppSettings {
         prefs.edit().putString("normal_apk_hint_version", version).commit();
     }
 
+    /** When the game last restarted itself after the GPU driver failed (wall clock, 0 = never). */
+    public long gpuLostRestartAt() {
+        try { return Long.parseLong(prefs.getString("gpu_lost_restart_at", "0")); } catch (NumberFormatException e) { return 0L; }
+    }
+    public void setGpuLostRestartAt(long time) {
+        prefs.edit().putString("gpu_lost_restart_at", Long.toString(time)).commit();
+    }
+
     // ---- Beta Lifecycle Lock (BetaGate persistence) ----
     public String betaEnded() {
         String s = prefs.getString("beta_ended_msg", "");

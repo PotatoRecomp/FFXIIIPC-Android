@@ -333,6 +333,12 @@ Java_com_shiinobu_ff13_FF13Activity_nativeGetShaderCompilePending(JNIEnv *env, j
     return (jint)rt_d3d9_get_shader_compile_pending();
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_shiinobu_ff13_FF13Activity_nativeIsGpuLost(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    return rt_d3d9_gpu_lost() ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT void JNICALL
 Java_com_shiinobu_ff13_FF13Activity_nativeSetGfxOpts(
         JNIEnv *env, jclass cls,

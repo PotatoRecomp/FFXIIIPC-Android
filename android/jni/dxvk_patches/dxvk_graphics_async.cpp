@@ -293,6 +293,13 @@ extern "C" __attribute__((visibility("default"))) void ff13_dxvk_take_sync_pipel
   if (max_us)   *max_us = m;
 }
 
+extern std::atomic<bool> g_ff13_gpu_lost;   // dxvk_queue.cpp, see android.patch
+
+/* 1 after VK_ERROR_DEVICE_LOST: nothing can be drawn any more in this process. */
+extern "C" __attribute__((visibility("default"))) int ff13_dxvk_gpu_lost(void) {
+  return g_ff13_gpu_lost.load() ? 1 : 0;
+}
+
 /* Effective async mode (0/1/2) for the runtime's Logs/ff13.log device summary. */
 extern "C" __attribute__((visibility("default"))) int ff13_dxvk_get_async_mode(void) {
   return getAsyncPipelineMode();

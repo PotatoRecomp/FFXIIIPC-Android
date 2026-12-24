@@ -357,6 +357,7 @@ void     rt_d3d9_set_fps_cap(int fps_cap);
 void     rt_d3d9_set_game_paused(int paused);
 void     rt_d3d9_flush_pipeline_cache(int synchronous);
 uint32_t rt_d3d9_get_shader_compile_pending(void);
+int  rt_d3d9_gpu_lost(void);
 
 /* ---- Dynamic module lookup hooks (sgw.dll, etc.) ---- */
 uint32_t rt_dynamic_get_proc(const char *dll_name, const char *proc_name);

@@ -43,6 +43,7 @@ public class FF13Activity extends SDLActivity {
     public static native int     nativeIsBinkDummy();
     public static native void    nativeSkipDummyFmv(boolean menuOpen);
     public static native int     nativeGetShaderCompilePending();
+    public static native boolean nativeIsGpuLost();
     public static native void    nativeSetGfxOpts(int shadows, boolean bloom, boolean dof, boolean blur,
                                                   boolean volLight, boolean postfx, int lightingMode,
                                                   boolean particles, boolean fog, int texFilter, int mipLodBias,
@@ -71,9 +72,11 @@ public class FF13Activity extends SDLActivity {
 
     // Native NDK ADPF (d3d9_bridge.cpp) tracks T1 + DxvkCsThread per frame directly.
     private final Handler thermalHandler = new Handler(Looper.getMainLooper());
+    private final long createdAt = android.os.SystemClock.elapsedRealtime();
     private final Runnable thermalPoller = new Runnable() {
         @Override
         public void run() {
+            if (handleGpuLost()) return;
             pollThermal();
             thermalHandler.postDelayed(this, 2000);
         }
@@ -203,6 +206,63 @@ public class FF13Activity extends SDLActivity {
         } else if (touchOverlay != null) {
             touchOverlay.clearTouchState();
         }
+    }
+
+    /** Early enough that no progress is lost. */
+    private static final long GPU_LOST_AUTO_RESTART_MS = 60_000L;
+    /** A second failure within this time is shown to the player instead of restarting in a loop. */
+    private static final long GPU_LOST_REPEAT_MS = 10 * 60_000L;
+
+    /** The driver stopped working in this process. Restarts right after the start, later it asks. */
+    private boolean handleGpuLost() {
+        try {
+            if (!nativeIsGpuLost()) return false;
+        } catch (UnsatisfiedLinkError e) {
+            return false;
+        }
+        long now = System.currentTimeMillis();
+        long uptime = android.os.SystemClock.elapsedRealtime() - createdAt;
+        long sinceLast = now - settings.gpuLostRestartAt();
+        boolean auto = uptime < GPU_LOST_AUTO_RESTART_MS && (sinceLast < 0 || sinceLast > GPU_LOST_REPEAT_MS);
+        FF13Log.logEvent(this, settings, "GPU LOST",
+            "VK_ERROR_DEVICE_LOST " + uptime / 1000 + " s after the start, " + (auto ? "restarting" : "asking the player"));
+        if (auto) {
+            settings.setGpuLostRestartAt(now);
+            restartGame();
+            return true;
+        }
+        inLayoutEditor = true;
+        setMenuPaused(true);
+        new android.app.AlertDialog.Builder(this)
+            .setTitle(Lang.t("The GPU stopped responding"))
+            .setMessage(Lang.t("The game cannot go on and has to be restarted. Progress since your last save is lost. "
+                + "If this happens often, lower the resolution or switch the GPU driver."))
+            .setCancelable(false)
+            .setPositiveButton(Lang.t("Restart Now"), (d, w) -> restartGame())
+            .setNegativeButton(Lang.t("Exit Game"), (d, w) -> exitGame())
+            .show();
+        return true;
+    }
+
+    private void restartGame() {
+        try { nativeDumpCheatStats("restart"); } catch (UnsatisfiedLinkError ignored) {}
+        try { nativeFlushLog(); } catch (UnsatisfiedLinkError ignored) {}
+        GpuDrivers.endedOnPurpose(this);
+        Intent ri = new Intent(this, LauncherActivity.class);
+        ri.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        ri.putExtra(LauncherActivity.EXTRA_RESTART, true);
+        ri.putExtra(LauncherActivity.EXTRA_OLD_PID, android.os.Process.myPid());
+        startActivity(ri);
+        finish();
+        android.os.Process.killProcess(android.os.Process.myPid());
+    }
+
+    private void exitGame() {
+        try { nativeDumpCheatStats("exit"); } catch (UnsatisfiedLinkError ignored) {}
+        try { nativeFlushLog(); } catch (UnsatisfiedLinkError ignored) {}
+        GpuDrivers.endedOnPurpose(this);
+        finishAndRemoveTask();
+        android.os.Process.killProcess(android.os.Process.myPid());
     }
 
     private void pollThermal() {
@@ -416,24 +476,11 @@ public class FF13Activity extends SDLActivity {
             }
             @Override public void onRestartGame() {
                 inLayoutEditor = true; // prevent dismiss listener from briefly unpausing before restart
-                try { nativeDumpCheatStats("restart"); } catch (UnsatisfiedLinkError ignored) {}
-                try { nativeFlushLog(); } catch (UnsatisfiedLinkError ignored) {}
-                GpuDrivers.endedOnPurpose(FF13Activity.this);
-                Intent ri = new Intent(FF13Activity.this, LauncherActivity.class);
-                ri.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-                ri.putExtra(LauncherActivity.EXTRA_RESTART, true);
-                ri.putExtra(LauncherActivity.EXTRA_OLD_PID, android.os.Process.myPid());
-                startActivity(ri);
-                finish();
-                android.os.Process.killProcess(android.os.Process.myPid());
+                restartGame();
             }
             @Override public void onExitGame() {
                 inLayoutEditor = true;
-                try { nativeDumpCheatStats("exit"); } catch (UnsatisfiedLinkError ignored) {}
-                try { nativeFlushLog(); } catch (UnsatisfiedLinkError ignored) {}
-                GpuDrivers.endedOnPurpose(FF13Activity.this);
-                finishAndRemoveTask();
-                android.os.Process.killProcess(android.os.Process.myPid());
+                exitGame();
             }
         });
         if (dlg != null) {

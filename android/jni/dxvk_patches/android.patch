@@ -216,6 +216,107 @@ index 55dde83..9bb34e7 100644
      rsState.rasterizerDiscardEnable = VK_FALSE;
      rsState.polygonMode         = VK_POLYGON_MODE_FILL;
      rsState.cullMode            = VK_CULL_MODE_NONE;
+diff --git a/src/dxvk/dxvk_queue.cpp b/src/dxvk/dxvk_queue.cpp
+index 5b383fc..2824ac6 100644
+--- a/src/dxvk/dxvk_queue.cpp
++++ b/src/dxvk/dxvk_queue.cpp
+@@ -2,7 +2,10 @@
+ #include "dxvk_queue.h"
+ 
+ namespace dxvk {
+-  
++
++  std::atomic<bool> g_ff13_gpu_lost = { false };
++
++
+   DxvkSubmissionQueue::DxvkSubmissionQueue(DxvkDevice* device)
+   : m_device(device),
+     m_submitThread([this] () { submitCmdLists(); }),
+@@ -127,8 +130,25 @@ namespace dxvk {
+           m_finishQueue.push(std::move(entry));
+       } else if (status == VK_ERROR_DEVICE_LOST || entry.submit.cmdList != nullptr) {
+         Logger::err(str::format("DxvkSubmissionQueue: Command submission failed: ", status));
+-        m_lastError = status;
+-        m_device->waitForIdle();
++        setError(status);
++
++        // Not DxvkDevice::waitForIdle(): that waits until the submit queue is empty,
++        // and this entry stays in it until this thread goes on.
++        if (status != VK_ERROR_DEVICE_LOST) {
++          lock.unlock();
++
++          { std::lock_guard<dxvk::mutex> queueLock(m_mutexQueue);
++            m_device->vkd()->vkDeviceWaitIdle(m_device->handle());
++          }
++
++          lock.lock();
++        }
++
++        // Others wait for the signals of this command list
++        if (entry.submit.cmdList != nullptr) {
++          entry.failed = true;
++          m_finishQueue.push(std::move(entry));
++        }
+       }
+ 
+       m_submitQueue.pop();
+@@ -163,12 +183,15 @@ namespace dxvk {
+       VkResult status = m_lastError.load();
+       
+       if (status != VK_ERROR_DEVICE_LOST)
+-        status = entry.submit.cmdList->synchronize();
++        status = entry.failed ? VK_SUCCESS : entry.submit.cmdList->synchronize();
+       
+       if (status != VK_SUCCESS) {
+         Logger::err(str::format("DxvkSubmissionQueue: Failed to sync fence: ", status));
+-        m_lastError = status;
+-        m_device->waitForIdle();
++        setError(status);
++
++        // A lost device has nothing left to wait for
++        if (status != VK_ERROR_DEVICE_LOST)
++          m_device->waitForIdle();
+       }
+ 
+       entry.submit.cmdList->notifySignals();
+@@ -183,5 +206,15 @@ namespace dxvk {
+       m_finishCond.notify_all();
+     }
+   }
++
++
++  void DxvkSubmissionQueue::setError(VkResult status) {
++    // A lost device stays lost, whatever fails after it
++    if (m_lastError != VK_ERROR_DEVICE_LOST)
++      m_lastError = status;
++
++    if (status == VK_ERROR_DEVICE_LOST)
++      g_ff13_gpu_lost.store(true);
++  }
+   
+ }
+\ No newline at end of file
+diff --git a/src/dxvk/dxvk_queue.h b/src/dxvk/dxvk_queue.h
+index 337c5fa..8a79e37 100644
+--- a/src/dxvk/dxvk_queue.h
++++ b/src/dxvk/dxvk_queue.h
+@@ -56,6 +56,7 @@ namespace dxvk {
+     DxvkSubmitStatus*   status;
+     DxvkSubmitInfo      submit;
+     DxvkPresentInfo     present;
++    bool                failed;   ///< never reached the GPU, so its fence is never signaled
+   };
+ 
+ 
+@@ -192,6 +193,8 @@ namespace dxvk {
+     void submitCmdLists();
+ 
+     void finishCmdLists();
++
++    void setError(VkResult status);
+     
+   };
+   
 diff --git a/src/util/sync/sync_spinlock.h b/src/util/sync/sync_spinlock.h
 index 2715792..e22740a 100644
 --- a/src/util/sync/sync_spinlock.h

@@ -97,6 +97,7 @@ extern "C" int32_t  ff13_dxvk_get_cs_thread_tid(void);
 extern "C" const char* ff13_dxvk_gpu_profile_name(void);
 extern "C" const char* ff13_dxvk_driver_origin_name(void);
 extern "C" int      ff13_dxvk_get_async_mode(void);
+extern "C" int      ff13_dxvk_gpu_lost(void);
 extern "C" int32_t  ff13_dxvk_get_state_cache_workers(void);
 extern "C" int      ff13_dxvk_get_buffer_lock_policy(void);
 extern "C" int      ff13_dxvk_get_ui_range_upload(void);
@@ -136,6 +137,25 @@ extern "C" uint32_t rt_d3d9_get_shader_compile_pending(void) {
     return ff13_dxvk_get_hud_shader_pending();
 #else
     return 0u;
+#endif
+}
+
+extern "C" int rt_d3d9_gpu_lost(void) {
+#ifdef __ANDROID__
+    return ff13_dxvk_gpu_lost();
+#else
+    return 0;
+#endif
+}
+
+/* The driver gave up on this process (VK_ERROR_DEVICE_LOST). Direct3D would now fail in places the game does not
+ * check, so its thread stops here and FF13Activity restarts the game or asks the player. */
+static void stop_if_gpu_lost(void) {
+#ifdef __ANDROID__
+    if (!ff13_dxvk_gpu_lost()) return;
+    LOG("[d3d9] the GPU driver reported VK_ERROR_DEVICE_LOST: game stopped, waiting for the restart");
+    rt_log_flush();
+    for (;;) usleep(100000);
 #endif
 }
 
@@ -1900,6 +1920,7 @@ void B_IDirect3DDevice9_Present(CPU *c) {
     const RGNDATA *dirty = (const RGNDATA *)GHOST_PTR(ARG(4));
     uint64_t t0_us = d3d_now_us();
     HRESULT hr = d->Present(src, dst, dest_wnd, dirty);
+    stop_if_gpu_lost();
     uint64_t dt_us = d3d_now_us() - t0_us;
     uint32_t dt = (uint32_t)(dt_us / 1000ull);
     if (SUCCEEDED(hr)) {
@@ -2782,6 +2803,7 @@ void B_IDirect3DSwapChain9_Present(CPU *c) {
     const RGNDATA *dirty = (const RGNDATA *)GHOST_PTR(ARG(4));
     uint64_t t0_us = d3d_now_us();
     HRESULT hr = s->Present(src, dst, dest_wnd, dirty, ARG(5));
+    stop_if_gpu_lost();
     uint64_t dt_us = d3d_now_us() - t0_us;
     uint32_t dt = (uint32_t)(dt_us / 1000ull);
     if (SUCCEEDED(hr)) {
