@@ -507,6 +507,10 @@ inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
         out.useMesaShaderCache     = true;
         out.preferZeroStutterAsync = false;
         out.csThreadBigCorePin     = true;
+        /* Helio G99, Beta 28, same phone and place: 640 MB of Vulkan memory reserved for 303 MB in use, against 288 MB
+         * with the stock driver, and every 2D element still copied the whole vertex buffer. */
+        out.compactMemory          = true;
+        out.uiRangeUpload          = true;
         return out;
 
       default:
