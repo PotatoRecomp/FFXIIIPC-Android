@@ -309,9 +309,9 @@ Semua jumlah dan nama fungsi di bawah **diukur langsung** dari Import Directory 
 
 ---
 
-### M7 — 3D Performance, DXVK TBDR, AMD FSR 1.0, LSFG Pipeline, Raw Performance, Engine Pacer Unlock, `dxvk-async`, Full PGO + ThinLTO, Zero-Record GPL Pre-Compiler, `720p` Low-End GPU & Beta Readiness `[~] TRACKS 1–3 & 5–11 SELESAI (TRACK 4 DITUNDA, BETA 27 BERJALAN)`
+### M7 — 3D Performance, DXVK TBDR, AMD FSR 1.0, LSFG Pipeline, Raw Performance, Engine Pacer Unlock, `dxvk-async`, Full PGO + ThinLTO, Zero-Record GPL Pre-Compiler, `720p` Low-End GPU & Beta Readiness `[~] TRACKS 1–3 & 5–11 SELESAI (TRACK 4 TERSISA KUNCI RILIS, BETA 30 BERJALAN)`
 
-> **Scope Aktif:** Milestone M7 bersifat panjang dan bertahap sesuai arahan user. **Tracks 1–3 & Tracks 5–11** (termasuk Zero-Record GPL + Hybrid Shader Pre-Compiler Track 10, `720p` Low-End Mobile GPU Track 11, dan fix FC ARM Mali-G57 `shaderClipDistance=0` untuk **Beta 4**) telah selesai dan terverifikasi; **Track 4** (hapus file legacy M2 `d3d9_boot.c`/`dinput8_stub.c`, Launcher Save Manager, release-signed APK & repo cleanup) **ditunda** sampai diinstruksikan user. Pekerjaan aktif sekarang adalah **Beta 27** (M7.18 dan "Rencana Berikutnya"). Detail teknis tiap beta ada di `CHANGELOG.md`.
+> **Scope Aktif:** Milestone M7 bersifat panjang dan bertahap sesuai arahan user. **Tracks 1–3 & Tracks 5–11** (termasuk Zero-Record GPL + Hybrid Shader Pre-Compiler Track 10, `720p` Low-End Mobile GPU Track 11, dan fix FC ARM Mali-G57 `shaderClipDistance=0` untuk **Beta 4**) telah selesai dan terverifikasi; **Track 4** tersisa kunci rilis (file legacy M2 sudah dihapus dan pengelola save sudah ada di launcher). Pekerjaan aktif sekarang adalah **Beta 30** (M7.21 dan "Rencana Berikutnya"). Detail teknis tiap beta ada di `CHANGELOG.md`.
 
 - [x] **M7.1 (Track 1) — 3D Performance, DXVK TBDR, AMD FSR 1.0 & LSFG Pipeline Optimization:**
   - **Out-of-Tree DXVK TBDR (`refs/` untouched):** `dxvk_adapter_ahb.cpp` (probe & aktifkan `VK_KHR_load_store_op_none` / `VK_EXT_load_store_op_none`), `dxvk_renderpass_tbdr.cpp` (`VK_ATTACHMENT_STORE_OP_NONE` untuk read-only depth pass, `DONT_CARE` stencil pada format depth-only, fix bug `loadAspects |= STENCIL_BIT` di DXVK 1.9.2b, toggle `FF13_DXVK_TBDR=0/1`), dan `dxvk_device_cached.cpp` (bump `VkFramebuffer` LRU cache `64 → 128`).
@@ -326,7 +326,10 @@ Semua jumlah dan nama fungsi di bawah **diukur langsung** dari Import Directory 
   - Auto-bypass LSFG saat Bink2 FMV aktif (`rt_bink2_is_playing()` → `ff13_lsfg_set_fmv_active(1/0)`): rantai LSFG dijaga tetap warm untuk resume instan (`0 ms`) setelah `BinkClose`, badge HUD menampilkan `| LSFG FMV` (`FMV bypassed`).
   - Frame pacer `ff13_lsfg.cpp` sadar compute-time dengan clamp outlier `[8 ms, 120 ms]`.
   - Telemetri suhu baterai + `PowerManager.getCurrentThermalStatus()` + `PerformanceHintManager` (ADPF API 31+, fallback graceful bila vendor HAL menolak di Android 13 `sm6150`) + progressive `Sleep(0)` thermal backoff di `kernel32.c` (`100 → 250 → 500 → 1000 µs` untuk worker non-`T1`) + pengaturan live di `SettingsDialog.java` & indikator suhu di `TouchOverlayView.java`.
-- [ ] **M7.4 (Track 4 — DITUNDA SESUAI ARAHAN USER):** Hapus file legacy M2 (`runtime/graphics/d3d9_boot.c`, `runtime/input/dinput8_stub.c`), Launcher Save Manager, release-signed APK & repo cleanup.
+- [~] **M7.4 (Track 4 — TERSISA KUNCI RILIS):**
+  - [x] Hapus file legacy M2 (`runtime/graphics/d3d9_boot.c`, `runtime/input/dinput8_stub.c`) dan lima `test_*.obj` di folder utama (24 Desember).
+  - [x] Pengelola save di launcher (24 Desember): daftar slot, cadangkan, pulihkan, impor, bagikan. Uji PC `29/29`, semua tombol lolos di Redmi dan isi save tetap sama.
+  - [ ] APK rilis dengan kunci rilis sendiri (menunggu kunci dari user).
 - [x] **M7.5 (Track 5) — Raw Performance (Engine Effect Toggles, 240p, Native `-MSAA`/`-Shadow`, Audio Low-CPU & `f_FFFFB0`):**
   - **Mekanisme `wrap_overrides` Reversibel (`tools/recomp/lift.py`, `config/ff13/overrides.json`):** 9 hook grafis engine-level live-reversible (`PostEffectManager::Draw` `0x00E51460` untuk Volumetric/Bloom/DOF/Blur/PostFX, `RadialBlur::IsActive` `0x00CC37A0`, `DrawShadow`/`DrawProjectionShadow` `0x00ECC280`/`0x00ECD120`, `LightEnv::DrawLights`/`VertexLight`/`PixelLight` `0x00ED73A0`/`0x00F82DB0`/`0x00F85B20`, `VfxParticleSubmit` `0x00C5CEC0`, `FogShaderDriver` `0x00F82610`) + live `SetSamplerState` (Texture Filter & Mip LOD Bias) dan auto-clamping `SetViewport` di `d3d9_bridge.cpp`.
   - **240p (`424×240`), `-MSAA=` / `-Shadow=`, Audio Low-CPU & `f_FFFFB0`:** resolusi `424×240` di `user32.c`, kontrol CLI native `-MSAA=0/2/4` (default `0`, mematikan 4x MSAA bawaan FF13 `g_msaa=2 @ 0x026E4F38`) & `-Shadow=256/512/1024` di `entry_android.c`, Audio CPU Mode (`Normal` / `Low-CPU 2x` / `Silent Drain`) di `xaudio2.c`, override spinlock backoff `f_FFFFB0` (`crt_overrides.c`), tab 6 **`Effects`** dengan 1-click preset (`Default` / `Performance` / `Ultra Raw FPS`) di `SettingsDialog.java` + 20 JNI exports.
@@ -439,13 +442,21 @@ Semua jumlah dan nama fungsi di bawah **diukur langsung** dari Import Directory 
   - [~] **PanVK umum memakai kebijakan memori hemat dan unggah HUD per rentang** (HP Rara: `640 MB` dipesan, `303 MB` terpakai).
   - [x] **APK ARMv8.0 di HP baru menyarankan APK biasa** (uji `11/11`).
 
+- [~] **M7.21 (Beta 30 — JALAN DI REDMI, BELUM DIBAGIKAN):**
+  - [x] **LSFG adaptif dengan target 60/90/120 FPS:** `0` sampai `3` frame buatan per frame asli, istirahat kalau target tercapai sendiri. Redmi: target 60 `36 -> 59 FPS` (2x `32 -> 68`, 4x `23 -> 95`), battle dan minimise lolos. Menu tetap `Mati/2x/3x/4x/Adaptif` (keputusan user).
+  - [x] **LSFG dikunci di 120 FPS di semua mode** (permintaan user): 2x, 3x, dan 4x membuat lebih sedikit frame kalau game sudah kencang. Redmi, menu 60 FPS: tertinggi `119,9`; 4x naik dari `38` ke `52` FPS asli.
+  - [x] **Angka FPS di layar berganti tiap 2 detik** (rata-rata 2 detik, permintaan user).
+  - [x] **Pengelola save di launcher** (M7.4).
+  - [x] **ThinLTO dan PGO untuk `libdxvk_d3d9.so`:** tidak menaikkan FPS di Redmi (`47,12` lawan `47,13`, lalu `47,23` lawan `47,16`). Dikembalikan ke `-O2` biasa atas keputusan user.
+  - [x] **Battle otomatis di Redmi:** `3/3` menang di Beta 29, `46,8-48,5 FPS`.
+
 ### Rencana Berikutnya
 
 **Setelah Beta 28, sesuai urutan pengerjaan:**
 0. [x] **Tes M7.20 di Redmi setelah di-flash (Android 17):** pre-compile `134 s`, `sync_ms` `44-83`, FPS dasar baru `47,0-47,2` (480p Performa, CPU `2.304 MHz`), LSFG 2x `34-37` asli dan `69` di layar, `100/100` peluncuran.
 1. [~] **Hasil tes Beta 28 dari tim internal:** SKIP, LSFG di Mali-G52, dan karakter di PowerVR belum dicoba pelapornya. Yang sudah masuk: FPS di Mali (buffer HUD, state mubazir, rencana register, kunci DXVK), LSFG di Mali-G52, SKIP, APK ARMv8.0, dan karakter di PowerVR.
 2. [x] **Beku saat boot (fixed sementara, keputusan user 24 Desember):** kuncinya sudah dilepas dan game dibuka ulang otomatis (M7.20). Sebab GPU gagal (`VK_ERROR_DEVICE_LOST`) belum diketahui. Redmi 24 Desember: `100/100` peluncuran tidak macet, tapi GPU juga tidak pernah gagal di uji itu. Dibuka kembali hanya kalau ada laporan baru.
-3. [ ] **PGO dan ThinLTO untuk `libdxvk_d3d9.so`:** sekarang masih `-O2` biasa. Perkiraan `+1` sampai `+2%` FPS, belum diukur.
+3. [x] **PGO dan ThinLTO untuk `libdxvk_d3d9.so`:** sudah diukur di Redmi, tidak ada kenaikan FPS, jadi dikembalikan ke `-O2` biasa (M7.21).
 4. [x] **Lisensi GPLv3, kode turunan `Skyrim_Android` ditulis ulang:** lifter, pembantu CPU, heap, mixer audio, generator jembatan D3D9, dan penemuan fungsi kini kode kita sendiri, hasilnya sama dengan kode lama. Semua komponen pihak ketiga tercatat di `LICENSES/THIRD-PARTY-NOTICES.md`.
 5. [x] **DXVK dan SDL2 dibangun dari sumber resminya:** perubahan untuk Android kini milik kita sendiri (`android/jni/dxvk_patches/android.patch`, `android/jni/dxvk/CMakeLists.txt`). `refs/Skyrim_Android/` tidak dipakai lagi saat build.
 
@@ -454,7 +465,7 @@ Semua jumlah dan nama fungsi di bawah **diukur langsung** dari Import Directory 
 - [ ] PanVK lebih patah-patah daripada driver bawaan di Mali-G52, meski FPS stabilnya setara.
 - [ ] Karakter berkedip saat gerakan cepat di Infinix X6882 (PanVK). Menunggu log Beta 26.
 
-**Ditunda sampai diminta user:** M7.4 (Track 4), LSFG adaptif dengan target 60/90/120 FPS, game yang diminimalkan lalu dibuka lewat ikon malah menampilkan launcher (catatan; buka lewat daftar aplikasi terakhir), dan latar judul yang kadang hitam (acak, sekitar `1` dari `8` peluncuran di Redmi, hilang setelah game dibuka ulang; daftar dugaan yang sudah gugur ada di HANDOFF).
+**Ditunda sampai diminta user:** kunci rilis (M7.4), game yang diminimalkan lalu dibuka lewat ikon malah menampilkan launcher (catatan; buka lewat daftar aplikasi terakhir), dan latar judul yang kadang hitam (acak, sekitar `1` dari `8` peluncuran di Redmi, hilang setelah game dibuka ulang; daftar dugaan yang sudah gugur ada di HANDOFF).
 
 ---
 
