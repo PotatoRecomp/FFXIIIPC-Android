@@ -35,13 +35,26 @@ namespace LSFG::Pool {
         /// @param timestamp Timestamp stored in buffer
         /// @param firstIter First iteration stored in buffer
         /// @param firstIterS First special iteration stored in buffer
+        /// @param fixed A buffer of its own that placeFrames() never changes
         /// @return Created or cached buffer
         ///
         /// @throws LSFG::vulkan_error if the buffer cannot be created.
         ///
         Core::Buffer getBuffer(
             const Core::Device& device,
-            float timestamp = 0.0F, bool firstIter = false, bool firstIterS = false);
+            float timestamp = 0.0F, bool firstIter = false, bool firstIterS = false,
+            bool fixed = false);
+
+        ///
+        /// Place the generated frames at 1/(count+1) .. count/(count+1) between the two inputs.
+        /// Rewrites the buffers of the first `count` passes, so no job may be running.
+        ///
+        /// @param generationCount Passes the shaders were created for
+        /// @param count Passes the next job runs
+        ///
+        /// @throws LSFG::vulkan_error if a buffer cannot be written.
+        ///
+        void placeFrames(const Core::Device& device, uint64_t generationCount, uint64_t count);
 
         ///
         /// Retrieve a sampler by type or create it.
@@ -62,6 +75,7 @@ namespace LSFG::Pool {
     private:
         std::unordered_map<uint64_t, Core::Buffer> buffers;
         std::unordered_map<uint64_t, Core::Sampler> samplers;
+        uint64_t placedCount{0}; // 0 = as created, for generationCount frames
         bool isHdr{};
         float flowScale{};
     };

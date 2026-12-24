@@ -37,6 +37,7 @@ public final class SettingsPanel {
     public static final int SEC_SYSTEM      = 7;
     public static final int SECTION_COUNT   = 8;
     private static final float LSFG_MIN_BASE_FPS = 20f;
+    private static final int[] LSFG_TARGETS = { 60, 90, 120 };
 
     public static final String[] SECTION_TITLES = new String[] {
         "Display", "Graphics", "Performance", "LSFG", "Audio", "Controls", "Cheats", "System"
@@ -910,13 +911,32 @@ public final class SettingsPanel {
         LinearLayout multWrap = new LinearLayout(act);
         multWrap.setOrientation(LinearLayout.VERTICAL);
         sectionLabel(act, multWrap, "Multiplier", inGame, false);
-        int multIdx = hasDll ? Math.max(0, Math.min(3, s.lsfgMultiplier() - 1)) : 0;
-        addChipRow(act, multWrap, new String[] { "Off", "2x", "3x", "4x" }, multIdx, idx -> {
+        boolean adaptive = hasDll && s.lsfgTargetFps() > 0;
+        int multIdx = !hasDll ? 0 : (adaptive ? 4 : Math.max(0, Math.min(3, s.lsfgMultiplier() - 1)));
+        addChipRow(act, multWrap, new String[] { "Off", "2x", "3x", "4x", "Adaptive" }, multIdx, idx -> {
             if (!hasDll) return;
-            s.setLsfgMultiplier(idx + 1);
+            s.setLsfgMultiplier(idx == 4 ? 2 : idx + 1);
+            s.setLsfgTargetFps(idx == 4 ? LSFG_TARGETS[0] : 0);
             notifyLive(cb);
             refresh.run();
         });
+        if (adaptive) {
+            sectionLabel(act, multWrap, "Target FPS",
+                "Adds only as many frames as the target needs, up to 4x, and rests when the game reaches it alone.", inGame, false, false);
+            int count = 1; // more frames than the screen can show would only cost GPU time
+            while (count < LSFG_TARGETS.length && LSFG_TARGETS[count] <= maxRefreshRate(act) + 1f) count++;
+            String[] labels = new String[count];
+            int sel = 0;
+            for (int i = 0; i < count; i++) {
+                labels[i] = LSFG_TARGETS[i] + " FPS";
+                if (LSFG_TARGETS[i] == s.lsfgTargetFps()) sel = i;
+            }
+            addChipRow(act, multWrap, labels, sel, idx -> {
+                s.setLsfgTargetFps(LSFG_TARGETS[idx]);
+                notifyLive(cb);
+                refresh.run();
+            });
+        }
         setSectionEnabled(multWrap, hasDll);
         card.addView(multWrap, matchWrap());
 
@@ -1233,6 +1253,14 @@ public final class SettingsPanel {
             c.addView(sv);
         }
         return c;
+    }
+
+    private static float maxRefreshRate(Activity act) {
+        float max = 60f;
+        for (android.view.Display.Mode m : act.getWindowManager().getDefaultDisplay().getSupportedModes()) {
+            max = Math.max(max, m.getRefreshRate());
+        }
+        return max;
     }
 
     private static void sectionLabel(Context ctx, LinearLayout card, String labelText, boolean showTag, boolean needsRestart) {

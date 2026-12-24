@@ -14,6 +14,7 @@
  *   - Compute-time-aware monotonic frame pacer with outlier clamping.
  */
 #include "ff13_lsfg.h"
+#include "ff13_lsfg_adaptive.h"
 #include "ff13_fsr.h"
 #include "ff13_gpu_driver.h"
 
@@ -86,6 +87,7 @@ void lsfg_log_emit(int prio, bool mirror_file, const char *fmt, ...) {
 
 constexpr uint32_t kSpirvMagic = 0x07230203u;
 constexpr size_t   kMaxGen     = 3;
+constexpr int      kMaxShownFps = 120; /* no mode shows more */
 constexpr size_t   kCmdSlots   = 8;
 constexpr size_t   kMaxJobFences = 6;
 
@@ -99,6 +101,7 @@ std::mutex       g_cfg_mtx;
 std::string      g_dll_path;
 std::string      g_cache_root;
 std::atomic<int> g_mult{1};
+std::atomic<int> g_target_fps{0}; /* 0 = fixed multiplier */
 std::atomic<int> g_flow{35};
 std::atomic<int> g_max_height{480}; /* 0=Native (up to 720p), else cap LSFG compute height (e.g. 432/480/540) */
 std::atomic<int> g_perf{1};
@@ -251,7 +254,14 @@ struct ChainState {
     bool        active = false;
     bool        usePerf = true;
     int32_t     ctxId = -1;
-    size_t      genCount = 0;
+    size_t      genCount = 0;      // outputs the chain was built for
+    size_t      jobGen = 0;        // frames the job on the worker generates
+    size_t      readyGen = 0;      // frames in outputs[] from the job before
+    ff13::AdaptiveRate rate;
+    ff13::ShownFps shown;
+    int64_t     rateLastNs = 0;
+    bool        resting = false;   // adaptive: the game reaches the target FPS alone
+    int         shownMode = 0;     // what the status text says
     uint32_t    width = 0;
     uint32_t    height = 0;
     uint32_t    nativeWidth = 0;
@@ -304,8 +314,7 @@ struct ChainState {
     int64_t  lastNativeNs = 0;
     int64_t  lastReturnNs = 0;
     double   smoothIntervalNs = 33333333.0;
-    int64_t  fpsWinStartNs = 0;
-    uint32_t fpsWinOutputs = 0;
+    int64_t  fpsUpdateNs = 0;
     uint64_t perfSamples = 0;
     double   perfWaitWorkerSumMs = 0.0;
     double   perfPresentSumMs = 0.0;
@@ -351,6 +360,7 @@ void worker_loop() {
         VkDevice  dxvkDev = VK_NULL_HANDLE;
         int32_t   ctxId = -1;
         bool      usePerf = true;
+        uint64_t  gen = 0;
         {
             std::unique_lock<std::mutex> lk(S.workerMtx);
             S.workerWakeCv.wait(lk, [] { return S.workerStop || S.workerBusy; });
@@ -362,6 +372,7 @@ void worker_loop() {
                 for (uint32_t i = 0; i < waitCount; ++i) waitFences[i] = S.jobWaitFences[i];
                 dxvkDev = S.dxvkDev;
                 ctxId   = S.ctxId;
+                gen     = S.jobGen;
             }
         }
 
@@ -391,8 +402,8 @@ void worker_loop() {
                     else         LSFG_3_1::finalize();
                 } else {
                     S.workerStage = "LSFG job submit";
-                    if (usePerf) LSFG_3_1P::presentContext(ctxId, -1, {});
-                    else         LSFG_3_1::presentContext(ctxId, -1, {});
+                    if (usePerf) LSFG_3_1P::presentContext(ctxId, -1, {}, gen);
+                    else         LSFG_3_1::presentContext(ctxId, -1, {}, gen);
                     S.workerStage = "LSFG GPU job wait";
                     if (!(usePerf ? LSFG_3_1P::waitIdle(kJobTimeoutNs) : LSFG_3_1::waitIdle(kJobTimeoutNs))) {
                         failed = true;
@@ -461,9 +472,10 @@ void stop_worker_locked() {
     S.workerStop = false;
 }
 
-void dispatch_worker_job_locked(const VkFence *fences, uint32_t count, WorkerJob job = WorkerJob::Compute) {
+void dispatch_worker_job_locked(const VkFence *fences, uint32_t count, size_t gen, WorkerJob job = WorkerJob::Compute) {
     std::lock_guard<std::mutex> lk(S.workerMtx);
     S.workerJob = job;
+    S.jobGen = gen;
     S.jobWaitFenceCount = std::min<uint32_t>(count, (uint32_t)kMaxJobFences);
     for (uint32_t i = 0; i < S.jobWaitFenceCount; ++i) {
         S.jobWaitFences[i] = fences[i];
@@ -586,7 +598,7 @@ void release_backend_locked() {
         return;
     }
     S.workerFailed = false;
-    dispatch_worker_job_locked(nullptr, 0, WorkerJob::Release);
+    dispatch_worker_job_locked(nullptr, 0, 0, WorkerJob::Release);
     if (S.sessionOff) {
         S.workerThread.detach(); /* nothing needs the backend again, so the game does not wait for it */
         return;
@@ -623,6 +635,9 @@ void teardown_locked() {
     S.active = false;
     S.ctxId = -1;
     S.genCount = 0;
+    S.jobGen = S.readyGen = 0;
+    S.resting = false;
+    S.shownMode = 0;
     S.width = S.height = 0;
     S.nativeWidth = S.nativeHeight = 0;
     S.useNativeCopy = false;
@@ -639,8 +654,8 @@ void teardown_locked() {
     S.activeKey.clear();
     S.lastNativeNs = 0;
     S.lastReturnNs = 0;
-    S.fpsWinStartNs = 0;
-    S.fpsWinOutputs = 0;
+    S.fpsUpdateNs = 0;
+    S.shown.clear();
     S.perfSamples = 0;
     S.perfWaitWorkerSumMs = 0.0;
     S.perfPresentSumMs = 0.0;
@@ -1298,6 +1313,8 @@ bool init_chain_locked(const FF13LsfgPresentArgs *args, int mult, int flow, int 
     S.active        = true;
     S.usePerf       = actualPerf;
     S.genCount      = genCount;
+    S.jobGen        = genCount;
+    S.readyGen      = genCount;
     S.width         = lsfgW;
     S.height        = lsfgH;
     S.nativeWidth   = natW;
@@ -1317,7 +1334,21 @@ bool init_chain_locked(const FF13LsfgPresentArgs *args, int mult, int flow, int 
               lsfgW, lsfgH, natW, natH,
               wantNativeCopy ? " [crisp-native-copy]" : "",
               args->width, args->height, mult, flow, hits, translated);
-    set_status(std::string("Active (") + std::to_string(mult) + "x " + (actualPerf ? "3.1P" : "3.1") + ")");
+    return true;
+}
+
+/* Lets the running job end. The next LSFG frame starts again at frame 0. */
+bool pause_chain_locked() {
+    if (!wait_worker_idle_locked() || S.sessionOff || !drain_dxvk_fences_locked()) {
+        teardown_locked();
+        return false;
+    }
+    S.frameNo = 0;
+    S.lastNativeNs = 0;
+    S.lastReturnNs = 0;
+    S.fpsUpdateNs = 0;
+    S.shown.clear();
+    g_out_fps.store(0.0f, std::memory_order_relaxed);
     return true;
 }
 
@@ -1815,12 +1846,14 @@ void ff13_lsfg_init_from_env(const char *cache_dir) {
     std::lock_guard<std::mutex> lk(g_cfg_mtx);
     if (cache_dir && *cache_dir) g_cache_root = cache_dir;
     const char *m  = std::getenv("FF13_LSFG_MULT");
+    const char *t  = std::getenv("FF13_LSFG_TARGET");
     const char *f  = std::getenv("FF13_LSFG_FLOW");
     const char *mh = std::getenv("FF13_LSFG_MAX_H");
     const char *p  = std::getenv("FF13_LSFG_PERF");
     const char *d  = std::getenv("FF13_LSFG_DLL");
     const char *bf = std::getenv("FF13_LSFG_BYPASS_FMV");
     if (m && *m)   g_mult.store(std::clamp(std::atoi(m), 1, 4), std::memory_order_relaxed);
+    if (t && *t)   ff13_lsfg_set_target_fps(std::atoi(t));
     if (f && *f)   g_flow.store(std::clamp(std::atoi(f), 25, 100), std::memory_order_relaxed);
     if (mh && *mh) {
         int h = std::atoi(mh);
@@ -1846,6 +1879,10 @@ void ff13_lsfg_set_config(int multiplier, int flow_scale, int perf_mode, const c
         set_status("Off");
         g_out_fps.store(0.0f, std::memory_order_relaxed);
     }
+}
+
+void ff13_lsfg_set_target_fps(int fps) {
+    g_target_fps.store((fps <= 0) ? 0 : std::clamp(fps, 30, kMaxShownFps), std::memory_order_relaxed);
 }
 
 void ff13_lsfg_set_max_height(int max_height) {
@@ -1916,17 +1953,8 @@ int ff13_lsfg_present(const FF13LsfgPresentArgs *args) {
         if (S.active) {
             std::lock_guard<std::mutex> lk(S.mtx);
             if (!S.wasFmvBypassed) {
-                if (!wait_worker_idle_locked() || S.sessionOff || !drain_dxvk_fences_locked()) {
-                    teardown_locked();
-                    return ff13fsr::present_standalone(args);
-                }
-                S.frameNo = 0;
-                S.lastNativeNs = 0;
-                S.lastReturnNs = 0;
-                S.fpsWinStartNs = 0;
-                S.fpsWinOutputs = 0;
+                if (!pause_chain_locked()) return ff13fsr::present_standalone(args);
                 S.wasFmvBypassed = true;
-                g_out_fps.store(0.0f, std::memory_order_relaxed);
                 set_status("Paused (FMV 60fps)");
                 LSFG_LOGI("LSFG auto-bypassed for active Bink2 FMV (native 60fps)");
             }
@@ -1936,6 +1964,11 @@ int ff13_lsfg_present(const FF13LsfgPresentArgs *args) {
         }
         return ff13fsr::present_standalone(args);
     }
+
+    /* A chain for 4x can generate any smaller number of frames too, so adaptive and 4x share one. */
+    const int  target   = g_target_fps.load(std::memory_order_relaxed);
+    const bool adaptive = target > 0;
+    if (adaptive) mult = (int)kMaxGen + 1;
 
     int  flow = g_flow.load(std::memory_order_relaxed);
     int  maxH = g_max_height.load(std::memory_order_relaxed);
@@ -1958,7 +1991,7 @@ int ff13_lsfg_present(const FF13LsfgPresentArgs *args) {
     if (S.wasFmvBypassed) {
         S.wasFmvBypassed = false;
         if (S.active) {
-            set_status(std::string("Active (") + std::to_string(mult) + "x " + (perf ? "3.1P" : "3.1") + ")");
+            S.shownMode = 0;
             LSFG_LOGI("LSFG resumed after Bink2 FMV");
         }
     }
@@ -1978,6 +2011,30 @@ int ff13_lsfg_present(const FF13LsfgPresentArgs *args) {
         }
         S.failedKey.clear();
     }
+    if (const int mode = adaptive ? target : mult; S.shownMode != mode) {
+        S.shownMode = mode;
+        set_status("Active (" + (adaptive ? std::to_string(target) + " FPS " : std::to_string(mult) + "x ")
+                   + (S.usePerf ? "3.1P" : "3.1") + ")");
+    }
+
+    /* gen: frames between this frame and the one before it */
+    const int64_t tCall = now_monotonic_ns();
+    const int  maxFps = adaptive ? target : kMaxShownFps;
+    S.rate.setMode(maxFps, (int)S.genCount, !adaptive);
+    const size_t gen = (size_t)S.rate.next(S.rateLastNs > 0 ? (double)(tCall - S.rateLastNs) * 1e-9 : 0.0);
+    S.rateLastNs = tCall;
+    if (adaptive) {
+        if (S.rate.resting()) {
+            if (!S.resting) {
+                if (!pause_chain_locked()) return ff13fsr::present_standalone(args);
+                LSFG_LOGP("adaptive: resting, target %d FPS", target);
+            }
+            S.resting = true;
+            return ff13fsr::present_standalone(args);
+        }
+        if (S.resting) LSFG_LOGP("adaptive: adding frames, the game runs at %.1f of %d FPS", S.rate.gameFps(), target);
+    }
+    S.resting = false;
 
     int64_t tStart = now_monotonic_ns();
     int64_t workOutsideNs = (S.lastReturnNs > 0) ? std::max<int64_t>(0, tStart - S.lastReturnNs) : 33333333ll;
@@ -2037,7 +2094,7 @@ int ff13_lsfg_present(const FF13LsfgPresentArgs *args) {
         int handled = present_copied_frame(args);
 
         VkFence jf[1] = { S.inFence };
-        dispatch_worker_job_locked(jf, 1);
+        dispatch_worker_job_locked(jf, 1, 0); /* its frames would never be shown */
 
         S.frameNo = 1;
         S.flip ^= 1u;
@@ -2062,7 +2119,8 @@ int ff13_lsfg_present(const FF13LsfgPresentArgs *args) {
         if (pr != VK_SUCCESS && pr != VK_SUBOPTIMAL_KHR) return -1;
 
         VkFence jf[2] = { S.inFence, sl->fence };
-        dispatch_worker_job_locked(jf, 2);
+        dispatch_worker_job_locked(jf, 2, gen);
+        S.readyGen = gen;
 
         S.frameNo = 2;
         S.flip ^= 1u;
@@ -2082,7 +2140,8 @@ int ff13_lsfg_present(const FF13LsfgPresentArgs *args) {
         return 0;
     }
 
-    const size_t totalOutputs = S.genCount + 1;
+    const size_t ready = S.readyGen;
+    const size_t steps = std::max(ready, (size_t)S.rate.peak()); /* in the densest interval */
     const bool isFifo = (args->presentMode == (uint32_t)VK_PRESENT_MODE_FIFO_KHR ||
                          args->presentMode == (uint32_t)VK_PRESENT_MODE_FIFO_RELAXED_KHR);
     int64_t spacingNs = 0;
@@ -2092,13 +2151,13 @@ int ff13_lsfg_present(const FF13LsfgPresentArgs *args) {
      * and native frames stay evenly separated without double-stalling dxvk-submit. */
     if (!isFifo) {
         int64_t workerWaitNs = std::max<int64_t>(0, tAfterWorkerWait - tStart);
-        double targetGap = S.smoothIntervalNs / (double)totalOutputs;
+        double targetGap = S.smoothIntervalNs / (double)(steps + 1);
         double capNs = (S.smoothIntervalNs < 20e6) ? 7.0e6 : 13.0e6;
         double baseGap = std::clamp(targetGap * ((S.smoothIntervalNs < 20e6) ? 0.70 : 0.85), 2.0e6, capNs);
         double headroom = std::clamp((double)workOutsideNs / 6.0e6, 0.0, 1.0);
         double budgetNs = std::max(0.0, S.smoothIntervalNs * 0.80 - (double)workerWaitNs);
         double desiredNs = std::min(baseGap * (0.25 + 0.75 * headroom),
-                                    budgetNs / (double)std::max<size_t>(1, S.genCount));
+                                    budgetNs / (double)std::max<size_t>(1, steps));
         double minSepNs = std::min(3.5e6, baseGap);
         spacingNs = (int64_t)std::max(desiredNs, minSepNs);
     }
@@ -2107,24 +2166,29 @@ int ff13_lsfg_present(const FF13LsfgPresentArgs *args) {
     uint32_t jobFenceCount = 0;
     jobFences[jobFenceCount++] = S.inFence;
 
-    int64_t nextSlotNs = tAfterWorkerWait;
+    /* When image k of `ready` generated ones is due. k == ready is the frame of the game. */
+    auto showAtNs = [&](size_t k) {
+        const double span = (double)spacingNs * (double)(steps + 1);
+        return tAfterWorkerWait + (int64_t)(span * S.rate.showAt((int)k, (int)ready));
+    };
+    /* The hard limit: leave out generated images that would be too many, and spread the rest. */
+    const size_t shownGen = (size_t)std::max(0, S.shown.fit((int)ready + 1, (double)showAtNs(ready) * 1e-9, maxFps) - 1);
+    const size_t totalOutputs = shownGen + 1;
 
     /* Unified single-image-at-a-time presentation loop:
-     * k == 0 reuses args->curImageIndex waiting on S.inCopyDoneSem so swapImg is never
+     * n == 0 reuses args->curImageIndex waiting on S.inCopyDoneSem so swapImg is never
      * overwritten before inCopy finishes reading F_N. */
-    for (size_t k = 0; k < totalOutputs; ++k) {
-        const bool isGen = (k < S.genCount);
+    for (size_t n = 0; n < totalOutputs; ++n) {
+        const bool isGen = (n < shownGen);
+        const size_t k = isGen ? (n + 1) * (ready + 1) / (shownGen + 1) - 1 : ready;
         CmdSlot *slot = acquire_ring_slot();
-        if (!slot) return (k == 0) ? present_copied_frame(args) : 1;
+        if (!slot) return (n == 0) ? present_copied_frame(args) : 1;
         CmdSlot &sl = *slot;
         uint32_t targetIdx = args->curImageIndex;
         VkSemaphore waitAcq = S.inCopyDoneSem;
 
-        if (k > 0) {
-            if (spacingNs > 0) {
-                nextSlotNs += spacingNs;
-                sleep_until_ns(nextSlotNs);
-            }
+        if (spacingNs > 0) sleep_until_ns(showAtNs(k));
+        if (n > 0) {
             /* No timeout on purpose: this waits for the compositor, not for LSFG, and
              * Presenter::presentImage() waits the same way when LSFG is off. */
             VkResult ar = S.fn.acquireNext(S.dxvkDev, sc, UINT64_MAX, sl.acqSem, VK_NULL_HANDLE, &targetIdx);
@@ -2148,7 +2212,8 @@ int ff13_lsfg_present(const FF13LsfgPresentArgs *args) {
     /* Kick off LSFG optical flow for F_{N-1} -> F_N on the background worker thread!
      * Worker waits on inCopy + present fences, then computes on LSFG's own VkDevice
      * while dxvk-submit immediately returns to submit Frame N+1. */
-    dispatch_worker_job_locked(jobFences, jobFenceCount);
+    dispatch_worker_job_locked(jobFences, jobFenceCount, gen);
+    S.readyGen = gen;
 
     S.frameNo++;
     S.flip ^= 1u;
@@ -2163,18 +2228,10 @@ int ff13_lsfg_present(const FF13LsfgPresentArgs *args) {
     S.perfWorkerComputeSumMs += S.lastWorkerComputeMs;
 
     g_out_last_ns.store(tEnd, std::memory_order_release);
-    if (S.fpsWinStartNs == 0) {
-        S.fpsWinStartNs = tEnd;
-        S.fpsWinOutputs = 0;
-    } else {
-        S.fpsWinOutputs += (uint32_t)totalOutputs;
-        int64_t dtWin = tEnd - S.fpsWinStartNs;
-        if (dtWin >= 500000000ll) {
-            float ofps = (float)((double)S.fpsWinOutputs * 1e9 / (double)dtWin);
-            g_out_fps.store(ofps, std::memory_order_relaxed);
-            S.fpsWinStartNs = tEnd;
-            S.fpsWinOutputs = 0;
-        }
+    S.shown.add((double)tEnd * 1e-9, (int)totalOutputs);
+    if (tEnd - S.fpsUpdateNs >= 500000000ll) {
+        S.fpsUpdateNs = tEnd;
+        g_out_fps.store((float)S.shown.fps(), std::memory_order_relaxed);
     }
 
     if (S.perfSamples >= 120) {
@@ -2203,6 +2260,7 @@ int ff13_lsfg_present(const FF13LsfgPresentArgs *args) {
 extern "C" {
 void  ff13_lsfg_init_from_env(const char *) {}
 void  ff13_lsfg_set_config(int, int, int, const char *) {}
+void  ff13_lsfg_set_target_fps(int) {}
 void  ff13_lsfg_set_max_height(int) {}
 void  ff13_lsfg_set_bypass_fmv(int) {}
 void  ff13_lsfg_set_fmv_active(int) {}

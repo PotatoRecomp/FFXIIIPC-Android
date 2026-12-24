@@ -57,11 +57,12 @@ namespace LSFG_3_1P {
         ///
         /// @param inSem Semaphore to wait on before starting the generation.
         /// @param outSem Semaphores to signal after each generation is done.
+        /// @param count Frames to generate this time, at most vk.generationCount. 0 only prepares the input.
         ///
         /// @throws LSFG::vulkan_error if the context fails to present.
         ///
         void present(Vulkan& vk,
-            int inSem, const std::vector<int>& outSem);
+            int inSem, const std::vector<int>& outSem, uint64_t count);
 
         ///
         /// Wait until the last presented job has finished on the GPU.
@@ -93,7 +94,7 @@ namespace LSFG_3_1P {
             Core::CommandBuffer cmdBuffer1;
             std::vector<Core::CommandBuffer> cmdBuffers2; // command buffers for second step
 
-            bool shouldWait{false};
+            size_t fenceCount{0}; // completion fences the job in this slot signals
         };
         std::array<RenderData, 8> data;
 

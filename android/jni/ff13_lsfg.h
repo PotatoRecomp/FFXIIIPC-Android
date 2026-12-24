@@ -9,6 +9,9 @@ extern "C" {
 
 __attribute__((visibility("default"))) void  ff13_lsfg_init_from_env(const char *cache_dir);
 __attribute__((visibility("default"))) void  ff13_lsfg_set_config(int multiplier, int flow_scale, int perf_mode, const char *dll_path);
+/* 0: always `multiplier` frames per frame of the game. Above 0: as many as it takes to reach this FPS, at most 4 in all
+ * (ff13_lsfg_adaptive.h). LSFG stays off while the multiplier is 1. No mode shows more than 120 FPS. */
+__attribute__((visibility("default"))) void  ff13_lsfg_set_target_fps(int fps);
 __attribute__((visibility("default"))) void  ff13_lsfg_set_max_height(int max_height);
 __attribute__((visibility("default"))) void  ff13_lsfg_set_bypass_fmv(int enabled);
 __attribute__((visibility("default"))) void  ff13_lsfg_set_fmv_active(int active);

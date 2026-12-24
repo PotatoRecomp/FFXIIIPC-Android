@@ -138,18 +138,18 @@ Context::Context(Vulkan& vk,
 }
 
 void Context::present(Vulkan& vk,
-        int inSem, const std::vector<int>& outSem) {
+        int inSem, const std::vector<int>& outSem, uint64_t count) {
+    count = std::min(count, vk.generationCount);
     auto& data = this->data.at(this->frameIdx % 8);
 
     // 3. wait for completion of previous frame in this slot, reset fences & reset command pool
-    if (data.shouldWait) {
-        for (auto& fence : data.completionFences) {
-            if (!fence.wait(vk.device))
-                throw LSFG::vulkan_error(VK_TIMEOUT, "Fence wait timed out");
-            fence.reset(vk.device);
-        }
-        data.shouldWait = false;
+    for (size_t i = 0; i < data.fenceCount; i++) {
+        auto& fence = data.completionFences.at(i);
+        if (!fence.wait(vk.device))
+            throw LSFG::vulkan_error(VK_TIMEOUT, "Fence wait timed out");
+        fence.reset(vk.device);
     }
+    data.fenceCount = 0;
     data.commandPool.reset(vk.device);
 
     // 1. create mipmaps and process input image
@@ -173,15 +173,30 @@ void Context::present(Vulkan& vk,
         this->alpha.at(6 - i).Dispatch(data.cmdBuffer1, this->frameIdx);
     this->beta.Dispatch(data.cmdBuffer1, this->frameIdx);
 
+#ifdef __ANDROID__
+    if (count == 0) {
+        std::vector<VkImageMemoryBarrier2> releaseBarriers;
+        releaseBarriers.reserve(2);
+        add_external_release(releaseBarriers, vk, this->inImg_0, VK_ACCESS_2_SHADER_READ_BIT);
+        add_external_release(releaseBarriers, vk, this->inImg_1, VK_ACCESS_2_SHADER_READ_BIT);
+        emit_external_barriers(data.cmdBuffer1, releaseBarriers);
+    }
+#endif
+
     data.cmdBuffer1.end();
     std::vector<Core::Semaphore> waits = { data.inSemaphore };
     if (inSem < 0) waits.clear();
-    data.cmdBuffer1.submit(vk.device.getComputeQueue(), std::nullopt,
+    // a semaphore nobody waits for could not be signaled again, so only the passes that run get one
+    const std::vector<Core::Semaphore> passSemaphores(data.internalSemaphores.begin(),
+        data.internalSemaphores.begin() + static_cast<std::ptrdiff_t>(count));
+    data.cmdBuffer1.submit(vk.device.getComputeQueue(),
+        count == 0 ? std::make_optional(data.completionFences.at(0)) : std::nullopt,
         waits, std::nullopt,
-        data.internalSemaphores, std::nullopt);
+        passSemaphores, std::nullopt);
+    if (count == 0) data.fenceCount = 1;
 
     // 2. generate intermediary frames
-    for (size_t pass = 0; pass < vk.generationCount; pass++) {
+    for (size_t pass = 0; pass < count; pass++) {
         auto& internalSemaphore = data.internalSemaphores.at(pass);
         auto& outSemaphore = data.outSemaphores.at(pass);
         if (inSem >= 0) outSemaphore = Core::Semaphore(vk.device, outSem.empty() ? -1 : outSem.at(pass));
@@ -211,10 +226,10 @@ void Context::present(Vulkan& vk,
 #ifdef __ANDROID__
         {
             std::vector<VkImageMemoryBarrier2> releaseBarriers;
-            releaseBarriers.reserve(pass + 1 == vk.generationCount ? 3 : 1);
+            releaseBarriers.reserve(pass + 1 == count ? 3 : 1);
             add_external_release(releaseBarriers, vk, this->generate.getOutImages().at(pass),
                 VK_ACCESS_2_SHADER_WRITE_BIT);
-            if (pass + 1 == vk.generationCount) {
+            if (pass + 1 == count) {
                 add_external_release(releaseBarriers, vk, this->inImg_0, VK_ACCESS_2_SHADER_READ_BIT);
                 add_external_release(releaseBarriers, vk, this->inImg_1, VK_ACCESS_2_SHADER_READ_BIT);
             }
@@ -228,7 +243,7 @@ void Context::present(Vulkan& vk,
         buf2.submit(vk.device.getComputeQueue(), completionFence,
             { internalSemaphore }, std::nullopt,
             signals, std::nullopt);
-        data.shouldWait = true;
+        data.fenceCount = pass + 1;
     }
 
     this->frameIdx++;
@@ -240,7 +255,8 @@ bool Context::waitIdle(Vulkan& vk, uint64_t timeout) const {
 
     // every pass waits on a semaphore of cmdBuffer1, so its fences cover the whole job
     const auto& data = this->data.at((this->frameIdx - 1) % 8);
-    return Core::Fence::waitAll(vk.device, data.completionFences, timeout);
+    return Core::Fence::waitAll(vk.device, { data.completionFences.begin(),
+        data.completionFences.begin() + static_cast<std::ptrdiff_t>(data.fenceCount) }, timeout);
 }
 
 #ifdef __ANDROID__

@@ -48,6 +48,13 @@ namespace LSFG::Core {
             construct(device, data, usage);
         }
 
+        ///
+        /// Overwrite a part of the buffer. The GPU must not be using it.
+        ///
+        /// @throws LSFG::vulkan_error if the memory cannot be mapped or flushed.
+        ///
+        void write(const Core::Device& device, size_t offset, const void* data, size_t bytes) const;
+
         /// Get the Vulkan handle.
         [[nodiscard]] auto handle() const { return *this->buffer; }
         /// Get the size of the buffer.

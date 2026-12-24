@@ -10,6 +10,7 @@
 #include "common/exception.hpp"
 #include "common/utils.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <cstdlib>
@@ -74,7 +75,7 @@ int32_t LSFG_3_1P::createContext(
     return id;
 }
 
-void LSFG_3_1P::presentContext(int32_t id, int inSem, const std::vector<int>& outSem) {
+void LSFG_3_1P::presentContext(int32_t id, int inSem, const std::vector<int>& outSem, uint64_t count) {
     if (!instance.has_value() || !device.has_value())
         throw LSFG::vulkan_error(VK_ERROR_INITIALIZATION_FAILED, "LSFG not initialized");
 
@@ -82,7 +83,9 @@ void LSFG_3_1P::presentContext(int32_t id, int inSem, const std::vector<int>& ou
     if (it == contexts.end())
         throw LSFG::vulkan_error(VK_ERROR_UNKNOWN, "Context not found");
 
-    it->second.present(*device, inSem, outSem);
+    count = std::min(count, device->generationCount);
+    device->resources.placeFrames(device->device, device->generationCount, count);
+    it->second.present(*device, inSem, outSem, count);
 }
 
 void LSFG_3_1P::deleteContext(int32_t id) {

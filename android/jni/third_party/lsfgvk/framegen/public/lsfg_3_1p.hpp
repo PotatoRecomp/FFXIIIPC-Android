@@ -61,11 +61,13 @@ namespace LSFG_3_1P {
     /// @param id Unique identifier of the context to present.
     /// @param inSem Semaphore to wait on before starting the generation.
     /// @param outSem Semaphores to signal once each output image is ready.
+    /// @param count Frames to generate this time, at most the generationCount of initialize(). They are spread
+    ///        evenly between the inputs. 0 only prepares the input. The previous job must have finished.
     ///
     /// @throws LSFG::vulkan_error if the context cannot be presented.
     ///
     __attribute__((visibility("default")))
-    void presentContext(int32_t id, int inSem, const std::vector<int>& outSem);
+    void presentContext(int32_t id, int inSem, const std::vector<int>& outSem, uint64_t count = UINT64_MAX);
 
     ///
     /// Delete an LSFG context.

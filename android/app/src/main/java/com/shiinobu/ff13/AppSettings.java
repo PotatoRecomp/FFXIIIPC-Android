@@ -1692,6 +1692,10 @@ public final class AppSettings {
     public int lsfgMultiplier() { return prefs.getInt("lsfg_multiplier", 1); } // 1=Off, 2, 3, 4
     public void setLsfgMultiplier(int m) { prefs.edit().putInt("lsfg_multiplier", Math.max(1, Math.min(4, m))).commit(); }
 
+    /** 0 = always {@link #lsfgMultiplier()} frames, 60/90/120 = as many as this FPS needs. The multiplier stays above 1. */
+    public int lsfgTargetFps() { return lsfgMultiplier() > 1 ? prefs.getInt("lsfg_target_fps", 0) : 0; }
+    public void setLsfgTargetFps(int fps) { prefs.edit().putInt("lsfg_target_fps", Math.max(0, fps)).commit(); }
+
     public int lsfgFlowScale() { return prefs.getInt("lsfg_flow_scale", 35); } // 25..100
     public void setLsfgFlowScale(int f) { prefs.edit().putInt("lsfg_flow_scale", Math.max(25, Math.min(100, f))).commit(); }
 
@@ -1873,6 +1877,7 @@ public final class AppSettings {
 
             String dll = resolveLsfgDll(ctx);
             Os.setenv("FF13_LSFG_MULT", String.valueOf(lsfgMultiplier()), true);
+            Os.setenv("FF13_LSFG_TARGET", String.valueOf(lsfgTargetFps()), true);
             Os.setenv("FF13_LSFG_FLOW", String.valueOf(lsfgFlowScale()), true);
             Os.setenv("FF13_LSFG_MAX_H", String.valueOf(lsfgMaxHeight()), true);
             Os.setenv("FF13_LSFG_PERF", lsfgPerfMode() ? "1" : "0", true);

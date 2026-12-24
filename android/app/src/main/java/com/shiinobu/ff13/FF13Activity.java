@@ -31,6 +31,7 @@ public class FF13Activity extends SDLActivity {
     public static native String  nativeGetGpuDriverName();
     public static native void    nativeSetLsfgConfig(int mult, int flowScale, boolean perfMode, String dllPath);
     public static native void    nativeSetLsfgMaxHeight(int maxHeight);
+    public static native void    nativeSetLsfgTargetFps(int fps);
     public static native void    nativeSetLsfgBypassFmv(boolean enabled);
     public static native String  nativeValidateLsfgDll(String dllPath);
     public static native String  nativeGetLsfgStatus();
@@ -440,6 +441,7 @@ public class FF13Activity extends SDLActivity {
             nativeSetFsrConfig(settings.fsrMode(), settings.fsrSharpness());
             nativeSetLsfgBypassFmv(settings.lsfgBypassFmv());
             nativeSetLsfgMaxHeight(settings.lsfgMaxHeight());
+            nativeSetLsfgTargetFps(settings.lsfgTargetFps());
             nativeSetLsfgConfig(
                 settings.lsfgMultiplier(),
                 settings.lsfgFlowScale(),

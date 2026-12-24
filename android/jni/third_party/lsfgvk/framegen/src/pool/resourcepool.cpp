@@ -6,6 +6,7 @@
 #include <vulkan/vulkan_core.h>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 
 using namespace LSFG;
@@ -25,13 +26,14 @@ struct ConstantBuffer {
 
 Core::Buffer ResourcePool::getBuffer(
             const Core::Device& device,
-            float timestamp, bool firstIter, bool firstIterS) {
+            float timestamp, bool firstIter, bool firstIterS, bool fixed) {
     uint64_t hash = 0;
     const union { float f; uint32_t i; } u{
         .f = timestamp };
     hash |= u.i;
     hash |= static_cast<uint64_t>(firstIter) << 32;
     hash |= static_cast<uint64_t>(firstIterS) << 33;
+    hash |= static_cast<uint64_t>(fixed) << 34;
 
     auto it = buffers.find(hash);
     if (it != buffers.end())
@@ -51,6 +53,22 @@ Core::Buffer ResourcePool::getBuffer(
     Core::Buffer buffer(device, data, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
     buffers[hash] = buffer;
     return buffer;
+}
+
+void ResourcePool::placeFrames(const Core::Device& device, uint64_t generationCount, uint64_t count) {
+    if (count == 0 || count == (this->placedCount == 0 ? generationCount : this->placedCount))
+        return;
+
+    for (uint64_t pass = 0; pass < count; pass++) {
+        // getBuffer() keeps the timestamp a pass was created with in the low half of the key
+        const union { float f; uint32_t i; } created{
+            .f = static_cast<float>(pass + 1) / static_cast<float>(generationCount + 1) };
+        const float timestamp = static_cast<float>(pass + 1) / static_cast<float>(count + 1);
+        for (const auto& [hash, buffer] : this->buffers)
+            if (static_cast<uint32_t>(hash) == created.i && (hash >> 34) == 0)
+                buffer.write(device, offsetof(ConstantBuffer, timestamp), &timestamp, sizeof(timestamp));
+    }
+    this->placedCount = count;
 }
 
 Core::Sampler ResourcePool::getSampler(

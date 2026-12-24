@@ -69,6 +69,7 @@ static void ensure_dik_map_init(void) {
 extern const char *ff13_gpu_driver_get_name(void);
 extern void  ff13_lsfg_set_config(int multiplier, int flow_scale, int perf_mode, const char *dll_path);
 extern void  ff13_lsfg_set_max_height(int max_height);
+extern void  ff13_lsfg_set_target_fps(int fps);
 extern void  ff13_lsfg_set_bypass_fmv(int enabled);
 extern int   ff13_lsfg_validate_dll(const char *dll_path, char *err_buf, size_t err_sz);
 extern void  ff13_lsfg_get_status(char *buf, size_t buf_sz);
@@ -260,6 +261,12 @@ JNIEXPORT void JNICALL
 Java_com_shiinobu_ff13_FF13Activity_nativeSetLsfgBypassFmv(JNIEnv *env, jclass cls, jboolean enabled) {
     (void)env; (void)cls;
     ff13_lsfg_set_bypass_fmv(enabled ? 1 : 0);
+}
+
+JNIEXPORT void JNICALL
+Java_com_shiinobu_ff13_FF13Activity_nativeSetLsfgTargetFps(JNIEnv *env, jclass cls, jint fps) {
+    (void)env; (void)cls;
+    ff13_lsfg_set_target_fps((int)fps);
 }
 
 JNIEXPORT void JNICALL

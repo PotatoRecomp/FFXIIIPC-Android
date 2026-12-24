@@ -53,7 +53,7 @@ Beta::Beta(Vulkan& vk, std::array<std::array<Core::Image, 2>, 3> inImgs)
         this->firstDescriptorSet.at(i) = Core::DescriptorSet(vk.device, vk.descriptorPool, this->shaderModules.at(0));
     for (size_t i = 0; i < 4; i++)
         this->descriptorSets.at(i) = Core::DescriptorSet(vk.device, vk.descriptorPool, this->shaderModules.at(i + 1));
-    this->buffer = vk.resources.getBuffer(vk.device, 0.5F);
+    this->buffer = vk.resources.getBuffer(vk.device, 0.5F, false, false, true);
 
     // create internal images/outputs
     const VkExtent2D extent = this->inImgs.at(0).at(0).getExtent();

@@ -1166,7 +1166,8 @@ public class TouchOverlayView extends View {
             int fsrM = settings.fsrMode();
             if (fsrM == AppSettings.FSR_RCAS) mt.append(" \u00B7 RCAS");
             else if (fsrM == AppSettings.FSR_EASU_RCAS) mt.append(" \u00B7 FSR");
-            if (lsfgActive) mt.append(" \u00B7 LSFG ").append(settings.lsfgMultiplier()).append("x");
+            if (lsfgActive) mt.append(" \u00B7 LSFG ").append(settings.lsfgTargetFps() > 0
+                ? settings.lsfgTargetFps() + " FPS" : settings.lsfgMultiplier() + "x");
             metaTop = mt.toString();
 
             StringBuilder mb = new StringBuilder();

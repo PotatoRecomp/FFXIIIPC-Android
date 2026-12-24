@@ -153,6 +153,7 @@ public final class FF13Log {
               .append(" Async=").append(settings.dxvkAsync() ? 1 : 0)
               .append(" TBDR=").append(settings.dxvkTbdrOpt() ? 1 : 0)
               .append(" LSFG=").append(settings.lsfgMultiplier()).append("x")
+              .append(settings.lsfgTargetFps() > 0 ? "(auto" + settings.lsfgTargetFps() + ")" : "")
               .append(" Cheats=").append(CheatGate.get(ctx).summary())
               .append(" Cfg=").append(settings.shaderConfigSignature())
               .append(" | GPU: ").append(GpuDrivers.activeDriverSummary(ctx, settings));

@@ -434,6 +434,10 @@ final class LangId {
         "Imported Lossless.dll, %s KB", "Lossless.dll sudah diimpor, %s KB",
         "Lossless.dll import failed: %s", "Impor Lossless.dll gagal: %s",
         "Share FF13 Log", "Kirim Log FF13",
+        "Adaptive", "Adaptif",
+        "Target FPS", "Target FPS",
+        "Adds only as many frames as the target needs, up to 4x, and rests when the game reaches it alone.",
+            "Hanya menambah frame sebanyak yang dibutuhkan target, maksimal 4x, dan istirahat kalau game sudah mencapainya sendiri.",
         "Share Log failed: %s", "Gagal mengirim log: %s",
         "Restarting Final Fantasy XIII...", "Memulai ulang Final Fantasy XIII...",
 
