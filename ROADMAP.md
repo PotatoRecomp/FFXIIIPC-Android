@@ -424,7 +424,7 @@ Semua jumlah dan nama fungsi di bawah **diukur langsung** dari Import Directory 
   - [x] **Profil PGO yang tidak cocok kini menggagalkan build Android (`85d30b5`).**
 - [~] **M7.19 (Beta 28 — DIBAGIKAN KE TIM INTERNAL):**
   - [x] **SKIP di Edisi Lite cukup satu tap (`1d811ce`):** lolos di Redmi `2209116AG`, di batas 30 FPS dan tanpa batas.
-  - [~] **APK ARMv8.0 dan cek CPU (`e72e898`):** build dan pemeriksaan instruksi selesai, belum dites di Snapdragon 680/685.
+  - [x] **APK ARMv8.0 dan cek CPU (`e72e898`):** jalan di Snapdragon 680 (rianajah01, `29-38 FPS`), di sana Beta 26 crash. Pesan "butuh APK ARMv8.0" belum pernah dilihat di HP.
   - [~] **Peringatan LSFG di bawah 20 FPS (`3928826`):** belum dilihat di HP.
   - [~] **Shader objek yang tampil didahulukan di Stock-PowerVR (`c16dfa9`):** uji pemilihan jalur `5/5`, belum dites di HP PowerVR.
   - [~] **Batas waktu untuk semua tunggu LSFG (`2c2922d`):** tes tiruan `18/18`, LSFG 2x di Redmi `38 -> 76 FPS`. Belum dites di Mali-G52 yang macet.
@@ -433,21 +433,28 @@ Semua jumlah dan nama fungsi di bawah **diukur langsung** dari Import Directory 
   - [x] **Kajian thread D3D9 terpisah:** tidak dikerjakan. Perkiraan realistis `0` sampai `+6%` FPS dengan risiko tinggi.
   - [ ] Sisanya ada di "Rencana Berikutnya".
 
+- [~] **M7.20 (setelah Beta 28 — LOLOS DI REDMI, BELUM DITES DI MALI, PANVK, DAN POWERVR):**
+  - [~] **Paket shader satu bentuk untuk semua GPU:** pipeline rekaman HP Mali tidak pernah cocok di Adreno, PanVK, dan PowerVR karena slot clip plane menggeser mask. Seed `22.747 -> 18.403` entri; yang terpakai per HP dari `4.247-17.209` menjadi `12.679-13.396`. Uji kode asli di PC: `99,5-100%` pipeline tester sudah siap. Marker `Full-v13`. Redmi `2209116AG`: pipeline yang dibuat saat masuk area `81-92` (`254-351 ms`) -> `12-25` (`44-83 ms`), delta pre-compile `134 s`.
+  - [x] **Tidak macet lagi setelah GPU crash (fixed sementara):** antrean kirim DXVK tidak mengunci dirinya sendiri (`4/4` macet di kode lama, `175/175` lolos di kode baru), game dibuka ulang otomatis di menit pertama, sesudahnya muncul pesan. Redmi: `100/100` peluncuran normal, jadi buka ulang otomatisnya belum pernah terlihat di HP.
+  - [~] **PanVK umum memakai kebijakan memori hemat dan unggah HUD per rentang** (HP Rara: `640 MB` dipesan, `303 MB` terpakai).
+  - [x] **APK ARMv8.0 di HP baru menyarankan APK biasa** (uji `11/11`).
+
 ### Rencana Berikutnya
 
 **Setelah Beta 28, sesuai urutan pengerjaan:**
-1. [ ] **Hasil tes Beta 28 dari tim internal:** FPS di Mali (buffer HUD, state mubazir, rencana register, kunci DXVK), LSFG di Mali-G52, SKIP, APK ARMv8.0, dan karakter di PowerVR.
-2. [ ] **Beku saat boot:** GPU gagal (`VK_ERROR_DEVICE_LOST`), lalu antrean kirim DXVK mengunci dirinya sendiri. Lepas kuncinya dan mulai ulang game otomatis. Sebab GPU gagal belum diketahui. Selesai bila 100 peluncuran berturut-turut tidak ada yang macet.
+0. [x] **Tes M7.20 di Redmi setelah di-flash (Android 17):** pre-compile `134 s`, `sync_ms` `44-83`, FPS dasar baru `47,0-47,2` (480p Performa, CPU `2.304 MHz`), LSFG 2x `34-37` asli dan `69` di layar, `100/100` peluncuran.
+1. [~] **Hasil tes Beta 28 dari tim internal:** SKIP, LSFG di Mali-G52, dan karakter di PowerVR belum dicoba pelapornya. Yang sudah masuk: FPS di Mali (buffer HUD, state mubazir, rencana register, kunci DXVK), LSFG di Mali-G52, SKIP, APK ARMv8.0, dan karakter di PowerVR.
+2. [x] **Beku saat boot (fixed sementara, keputusan user 24 Desember):** kuncinya sudah dilepas dan game dibuka ulang otomatis (M7.20). Sebab GPU gagal (`VK_ERROR_DEVICE_LOST`) belum diketahui. Redmi 24 Desember: `100/100` peluncuran tidak macet, tapi GPU juga tidak pernah gagal di uji itu. Dibuka kembali hanya kalau ada laporan baru.
 3. [ ] **PGO dan ThinLTO untuk `libdxvk_d3d9.so`:** sekarang masih `-O2` biasa. Perkiraan `+1` sampai `+2%` FPS, belum diukur.
 4. [x] **Lisensi GPLv3, kode turunan `Skyrim_Android` ditulis ulang:** lifter, pembantu CPU, heap, mixer audio, generator jembatan D3D9, dan penemuan fungsi kini kode kita sendiri, hasilnya sama dengan kode lama. Semua komponen pihak ketiga tercatat di `LICENSES/THIRD-PARTY-NOTICES.md`.
 5. [x] **DXVK dan SDL2 dibangun dari sumber resminya:** perubahan untuk Android kini milik kita sendiri (`android/jni/dxvk_patches/android.patch`, `android/jni/dxvk/CMakeLists.txt`). `refs/Skyrim_Android/` tidak dipakai lagi saat build.
 
 **Masih ditelusuri:**
-- [ ] Pipeline masih dibuat di tengah game setelah pre-compile (Helio G99: `3.534` pipeline, `74 s` dalam sekitar 1 jam), dan hasil pre-compile tidak selalu dikenali cache driver.
+- [~] Pipeline masih dibuat di tengah game setelah pre-compile (Helio G99: `3.534` pipeline, `74 s` dalam sekitar 1 jam). Sebab utamanya ketemu di M7.20; sisanya diukur setelah tes di HP.
 - [ ] PanVK lebih patah-patah daripada driver bawaan di Mali-G52, meski FPS stabilnya setara.
 - [ ] Karakter berkedip saat gerakan cepat di Infinix X6882 (PanVK). Menunggu log Beta 26.
 
-**Ditunda sampai diminta user:** M7.4 (Track 4), LSFG adaptif dengan target 60/90/120 FPS, dan latar judul yang kadang hitam (acak, sekitar `1` dari `8` peluncuran di Redmi, hilang setelah game dibuka ulang; daftar dugaan yang sudah gugur ada di HANDOFF).
+**Ditunda sampai diminta user:** M7.4 (Track 4), LSFG adaptif dengan target 60/90/120 FPS, game yang diminimalkan lalu dibuka lewat ikon malah menampilkan launcher (catatan; buka lewat daftar aplikasi terakhir), dan latar judul yang kadang hitam (acak, sekitar `1` dari `8` peluncuran di Redmi, hilang setelah game dibuka ulang; daftar dugaan yang sudah gugur ada di HANDOFF).
 
 ---
 
@@ -511,3 +518,4 @@ Setiap item di bawah **dilarang ditebak** — wajib diisi setelah diukur di mile
 | `2026-12-23` | Sesi 29 | **Beta 27 (berjalan) — Rencana Register Antar Fungsi & Penjaga PGO** | Riset metode rekompiler lain (XRC), sebab gagalnya percobaan lifter sebelumnya ditemukan (profil PGO dibuang diam-diam), `abi_plan.py` + `lift_opt.py`, build pemeriksa `FF13_ABI_CHECK`, `difftest` memakai kelas lifter yang sama dengan game. | `difftest` `62/62`; build Android dan Windows `exit code 0`; Redmi `2209116AG` `43,3 -> 45,6 FPS`, 70 peluncuran per versi; laporan Beta 25–27 dari 4 HP dicatat, LSFG macet di Mali-G52 belum dikerjakan. |
 | `2026-12-23` | Sesi 30 | **Beta 28 — SKIP, APK ARMv8.0, Batas Waktu LSFG & Pencatat Beku** | SKIP satu tap lewat runtime, APK `-ArmV80` dan cek CPU, peringatan LSFG, shader objek tampil didahulukan di PowerVR, semua tunggu LSFG dibatasi, kunci device DXVK lebih ringan, pencatat `[freeze]`. Thread D3D9 dikaji dan tidak dikerjakan. Beku saat boot terbukti GPU crash (`VK_ERROR_DEVICE_LOST`), antrean kirim DXVK mengunci dirinya sendiri sesudahnya. Latar judul hitam ditelusuri tanpa hasil dan ditunda. | APK biasa `124.92 MB` dan ARMv8.0 `124.97 MB` (`code 28`, `exit code 0`); live di Redmi `2209116AG`: judul, lapangan, LSFG, minimalkan. Battle di build ini, Mali, PowerVR, dan HP ARMv8.0 belum diuji. |
 | `2026-12-23` | Sesi 31 | **Lisensi GPLv3 & Kode Turunan `Skyrim_Android` Ditulis Ulang** | Lifter (`lift_core.py`), pembantu CPU, heap, mixer audio, generator jembatan D3D9, dan penemuan fungsi kini kode sendiri. DXVK dan SDL2 dibangun dari sumber resminya. Atribusi DXVK, AMD FSR, dan XRC dilengkapi, teks lisensi ikut di APK. Riwayat git dibersihkan dari kode lama (`176` commit, tidak ada yang hilang). Dua bug lama ketemu: `free` ganda merusak heap, dan generator D3D9 usang. | Hasil lift `73/73` berkas sama persis, `difftest 62/62`, build Android dan Windows `exit code 0`. Redmi `2209116AG`: `45,9 -> 46,8` FPS. Belum diuji di Mali, PowerVR, HP ARMv8.0, dan battle. |
+| `2026-12-24` | Sesi 32 | **Laporan Beta 26–28, Paket Shader Satu Bentuk & Pemulihan GPU Crash** | Log 10 tester dibaca. Slot clip plane terbukti menggeser mask binding, jadi sebagian besar seed tidak pernah cocok di GPU non-ARM; aturan bersama di `ff13_pipeline_form.h`, alat `merge_shader_seed.py`, seed baru, marker `Full-v13`. Antrean kirim DXVK diperbaiki dan game dibuka ulang otomatis. Kebijakan memori hemat untuk PanVK umum. Saran APK biasa di HP baru. | Uji kode DXVK asli di PC `99,5-100%`; uji antrean `175/175`; penggantian seed `7/7`; kebijakan GPU `21/21`; build Android `exit code 0`. Redmi (Android 17): pipeline saat masuk area `81-92` -> `12-25`, `100/100` peluncuran, LSFG 2x dan minimise lolos. |
