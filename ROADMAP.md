@@ -433,7 +433,7 @@ Semua jumlah dan nama fungsi di bawah **diukur langsung** dari Import Directory 
   - [x] **Kajian thread D3D9 terpisah:** tidak dikerjakan. Perkiraan realistis `0` sampai `+6%` FPS dengan risiko tinggi.
   - [ ] Sisanya ada di "Rencana Berikutnya".
 
-- [~] **M7.20 (setelah Beta 28 — LOLOS DI REDMI, BELUM DITES DI MALI, PANVK, DAN POWERVR):**
+- [~] **M7.20 (Beta 29 — LOLOS DI REDMI, BELUM DITES DI MALI, PANVK, DAN POWERVR):**
   - [~] **Paket shader satu bentuk untuk semua GPU:** pipeline rekaman HP Mali tidak pernah cocok di Adreno, PanVK, dan PowerVR karena slot clip plane menggeser mask. Seed `22.747 -> 18.403` entri; yang terpakai per HP dari `4.247-17.209` menjadi `12.679-13.396`. Uji kode asli di PC: `99,5-100%` pipeline tester sudah siap. Marker `Full-v13`. Redmi `2209116AG`: pipeline yang dibuat saat masuk area `81-92` (`254-351 ms`) -> `12-25` (`44-83 ms`), delta pre-compile `134 s`.
   - [x] **Tidak macet lagi setelah GPU crash (fixed sementara):** antrean kirim DXVK tidak mengunci dirinya sendiri (`4/4` macet di kode lama, `175/175` lolos di kode baru), game dibuka ulang otomatis di menit pertama, sesudahnya muncul pesan. Redmi: `100/100` peluncuran normal, jadi buka ulang otomatisnya belum pernah terlihat di HP.
   - [~] **PanVK umum memakai kebijakan memori hemat dan unggah HUD per rentang** (HP Rara: `640 MB` dipesan, `303 MB` terpakai).
