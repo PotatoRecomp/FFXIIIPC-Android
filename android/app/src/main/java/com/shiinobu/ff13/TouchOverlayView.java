@@ -130,6 +130,10 @@ public class TouchOverlayView extends View {
     private boolean userPausedDummyFmv = false;
 
     // Live 2 Hz hardware telemetry state (zero double-smoothing; direct from native 500 ms window + 60-frame ring)
+    private static final int HUD_SAMPLES = 4; // of 500 ms
+    private final float[] hudSum = new float[7];
+    private float hudMaxFrameMs = 0f;
+    private int   hudSamples = 0;
     private int   dispFps = 0;
     private int   dispOnePctLow = 0;
     private float dispFrameMs = 0f;
@@ -268,14 +272,7 @@ public class TouchOverlayView extends View {
                 lastLsfgWarnShown = "";
             }
 
-            // Direct real 500 ms window stats — no second EMA smoothing lag
-            dispFps        = Math.max(0, Math.min(999, Math.round(telStats[0])));
-            dispFrameMs    = Math.max(0f, Math.min(999f, telStats[1]));
-            dispMaxFrameMs = Math.max(dispFrameMs, Math.min(999f, telStats[2]));
-            dispOnePctLow  = Math.max(0, Math.min(dispFps, Math.round(telStats[3])));
-            dispCpuPct     = (telStats[4] >= 0f) ? Math.max(0, Math.min(100, Math.round(telStats[4]))) : -1;
-            dispMainCpuPct = (telStats[5] >= 0f) ? Math.max(0, Math.min(100, Math.round(telStats[5]))) : -1;
-            dispLsfgFps    = Math.max(0, Math.min(999, Math.round(telStats[6])));
+            updateHudNumbers();
             ftHistCount    = Math.max(0, Math.min(FT_HIST_LEN, nFt));
 
             physicalPadActive = detectPhysicalGamepad();
@@ -283,6 +280,29 @@ public class TouchOverlayView extends View {
             handler.postDelayed(this, 500);
         }
     };
+
+    /** The numbers change every 2 seconds and are the mean of that time, so they can be read. The graph stays live. */
+    private void updateHudNumbers() {
+        for (int i = 0; i < hudSum.length; i++) hudSum[i] += telStats[i];
+        hudMaxFrameMs = Math.max(hudMaxFrameMs, telStats[2]);
+        hudSamples++;
+        // the first value, and LSFG going on or off, show at once
+        boolean changed = dispFps == 0 || (telStats[6] > 1f) != (dispLsfgFps > 1);
+        if (hudSamples < HUD_SAMPLES && !changed) return;
+
+        float n = changed ? 1f : hudSamples;
+        float[] v = changed ? telStats : hudSum;
+        dispFps        = Math.max(0, Math.min(999, Math.round(v[0] / n)));
+        dispFrameMs    = Math.max(0f, Math.min(999f, v[1] / n));
+        dispMaxFrameMs = Math.max(dispFrameMs, Math.min(999f, changed ? telStats[2] : hudMaxFrameMs));
+        dispOnePctLow  = Math.max(0, Math.min(dispFps, Math.round(v[3] / n)));
+        dispCpuPct     = (telStats[4] >= 0f) ? Math.max(0, Math.min(100, Math.round(v[4] / n))) : -1;
+        dispMainCpuPct = (telStats[5] >= 0f) ? Math.max(0, Math.min(100, Math.round(v[5] / n))) : -1;
+        dispLsfgFps    = Math.max(0, Math.min(999, Math.round(v[6] / n)));
+        java.util.Arrays.fill(hudSum, 0f);
+        hudMaxFrameMs = 0f;
+        hudSamples = 0;
+    }
 
     private void sampleRealRamPss() {
         // Real process Total PSS (includes Native + Dalvik + Graphics/Vulkan memtrack, matching dumpsys meminfo)
