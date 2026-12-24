@@ -33,6 +33,7 @@
 #include "dxvk_spec_const.h"
 #include "dxvk_state_cache.h"
 #include "ff13_gpu_profile.h"
+#include "ff13_pipeline_form.h"
 
 extern "C" int  ff13_dxvk_prefer_zero_stutter_async(void);
 extern "C" void ff13_dxvk_notify_pipeline_compiled(void);
@@ -1025,7 +1026,9 @@ extern "C" __attribute__((visibility("default"))) int ff13_dxvk_get_async_mode(v
     if (m_shaders.gs  != nullptr) key.gs = m_shaders.gs->getShaderKey();
     if (m_shaders.fs  != nullptr) key.fs = m_shaders.fs->getShaderKey();
 
-    m_pipeMgr->m_stateCache->addGraphicsPipeline(key, state, format);
+    DxvkGraphicsPipelineStateInfo stored = state;
+    removeClipPlaneBinding(stored.bsBindingMask, clipPlaneBinding(m_slotMapping));
+    m_pipeMgr->m_stateCache->addGraphicsPipeline(key, stored, format);
   }
 
 

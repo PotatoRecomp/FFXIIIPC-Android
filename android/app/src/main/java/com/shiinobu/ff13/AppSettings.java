@@ -544,6 +544,12 @@ public final class AppSettings {
      * Cache/Dxvk/app_process64.dxvk-cache without losing user-discovered pipelines.
      * Also deduplicates existing entries and writes a fast marker so subsequent boots are O(1).
      */
+    /**
+     * Form of the entries, see ff13_pipeline_form.h. Until Beta 28 they depended on the phone, so a file with another
+     * tag is replaced instead of merged. Nothing is compiled twice: the driver keeps its own VkPipelineCache.
+     */
+    private static final String SEED_FORM = "form2:";
+
     private static void seedDxvkStateCacheIfNeeded(Context ctx, File dxvkDir) {
         if (ctx == null || dxvkDir == null || !dxvkDir.isDirectory()) return;
         File dst = new File(dxvkDir, "app_process64.dxvk-cache");
@@ -555,14 +561,15 @@ public final class AppSettings {
             byte[] seed = buf.toByteArray();
             if (seed.length < 64) return;
 
-            String seedTag = seed.length + ":" + fnv1aBytesHex(seed);
+            String seedTag = SEED_FORM + seed.length + ":" + fnv1aBytesHex(seed);
             File marker = new File(dxvkDir, ".seed_merged_tag");
             if (dst.isFile() && dst.length() >= 12 && seedTag.equals(readFirstLine(marker))) {
                 return;
             }
 
             byte[] outBytes = null;
-            if (!dst.isFile() || dst.length() < 12) {
+            String oldTag = readFirstLine(marker);
+            if (!dst.isFile() || dst.length() < 12 || oldTag == null || !oldTag.startsWith(SEED_FORM)) {
                 outBytes = seed;
             } else {
                 byte[] existing = readFileBytesBounded(dst, 32 * 1024 * 1024);
@@ -1480,8 +1487,9 @@ public final class AppSettings {
      * Full-v11: fixed varying locations (dxso_util_fixed_slots.cpp). Older caches hold shaders the game
      * never asks for, so they are rebuilt from scratch.
      * Full-v12: 4,702 more seed pipelines (Ch.1-13 playthrough); a Full-v11 cache takes the delta run.
+     * Full-v13: seed in one form for all phones. Most of it never matched before, so the delta run is long once.
      */
-    static final String HYBRID_MARKER_BASE = "Full-v12";
+    static final String HYBRID_MARKER_BASE = "Full-v13";
     /** Oldest generation whose cache was built with the current shader code and can take a delta run. */
     static final int FIRST_DELTA_GENERATION = 11;
     /** Marker text of profiles that skip the upfront compile (rc=5) and keep no VkPipelineCache on disk. */

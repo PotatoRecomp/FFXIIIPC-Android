@@ -1,8 +1,17 @@
 diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
-index 7af7f51..bf8c974 100644
+index 7af7f51..f41d789 100644
 --- a/src/d3d9/d3d9_device.cpp
 +++ b/src/d3d9/d3d9_device.cpp
-@@ -3891,6 +3891,14 @@ namespace dxvk {
+@@ -23,6 +23,8 @@
+ 
+ #include "d3d9_initializer.h"
+ 
++#include "ff13_pipeline_form.h"
++
+ #include <algorithm>
+ #include <cfloat>
+ #ifdef MSC_VER
+@@ -3891,6 +3893,14 @@ namespace dxvk {
        enabled.extCustomBorderColor.customBorderColorWithoutFormat = VK_TRUE;
      }
  
@@ -17,7 +26,24 @@ index 7af7f51..bf8c974 100644
      return enabled;
    }
  
-@@ -6159,6 +6167,7 @@ namespace dxvk {
+@@ -5602,6 +5612,7 @@ namespace dxvk {
+         mode.alphaSrcFactor = NormalizeFactor(mode.alphaSrcFactor);
+         mode.alphaDstFactor = NormalizeFactor(mode.alphaDstFactor);
+ 
++        clearIgnoredBlendState(mode);
+         ctx->setBlendMode(i, mode);
+       }
+     });
+@@ -6044,7 +6055,7 @@ namespace dxvk {
+       const auto& programInfo = GetCommonShader(m_state.pixelShader)->GetInfo();
+ 
+       if (programInfo.majorVersion() >= 2)
+-        UpdateSamplerTypes(m_d3d9Options.forceSamplerTypeSpecConstants ? m_textureTypes : 0u, 0u, fetch4);
++        UpdateSamplerTypes(m_d3d9Options.forceSamplerTypeSpecConstants ? m_textureTypes & samplerTypeBits(psTextureMask) : 0u, 0u, fetch4);
+       else
+         UpdateSamplerTypes(m_textureTypes, programInfo.minorVersion() >= 4 ? 0u : projected, fetch4); // For implicit samplers...
+ 
+@@ -6159,6 +6170,7 @@ namespace dxvk {
  
          uint32_t attrMask = 0;
          uint32_t bindMask = 0;
@@ -25,7 +51,7 @@ index 7af7f51..bf8c974 100644
  
          const auto& isgn = cVertexShader != nullptr
            ? GetCommonShader(cVertexShader)->GetIsgn()
-@@ -6183,6 +6192,8 @@ namespace dxvk {
+@@ -6183,6 +6195,8 @@ namespace dxvk {
                attrib.format  = DecodeDecltype(D3DDECLTYPE(element.Type));
                attrib.offset  = element.Offset;
  
@@ -34,7 +60,7 @@ index 7af7f51..bf8c974 100644
                cIaState.streamsUsed |= 1u << attrib.binding;
                break;
              }
-@@ -6226,6 +6237,8 @@ namespace dxvk {
+@@ -6226,6 +6240,8 @@ namespace dxvk {
          uint32_t attrCount = CompactSparseList(attrList.data(), attrMask);
          uint32_t bindCount = CompactSparseList(bindList.data(), bindMask);
  

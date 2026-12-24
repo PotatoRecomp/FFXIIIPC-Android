@@ -3,6 +3,10 @@
 #include "dxvk_pipemanager.h"
 #include "dxvk_state_cache.h"
 #include "ff13_gpu_profile.h"
+#include "ff13_pipeline_form.h"
+
+#include "../d3d9/d3d9_spec_constants.h"
+#include "../dxso/dxso_util.h"
 
 #include <chrono>
 #include <cstdlib>
@@ -349,6 +353,136 @@ namespace dxvk {
   }
 
 
+  static uint8_t packLayout(VkImageLayout layout) {
+    switch (layout) {
+      case VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL: return 0x80;
+      case VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL: return 0x81;
+      default: return uint8_t(layout);
+    }
+  }
+
+
+  /** The bytes of an entry as they stand in the file. Returns its shader stages. */
+  static VkShaderStageFlags packEntry(
+    const DxvkStateCacheEntry&      entry,
+          DxvkStateCacheEntryData&  data) {
+    VkShaderStageFlags stageMask = 0;
+
+    // Write shader hashes
+    auto keys = &entry.shaders.vs;
+
+    for (uint32_t i = 0; i < 6; i++) {
+      if (!keys[i].eq(g_nullShaderKey)) {
+        stageMask |= VkShaderStageFlagBits(1 << i);
+        data.write(keys[i]);
+      }
+    }
+
+    if (stageMask & VK_SHADER_STAGE_COMPUTE_BIT) {
+      // Nothing else here to write out
+      data.write(entry.cpState.bsBindingMask);
+    } else {
+      // Pack render pass format
+      data.write(uint8_t(entry.format.sampleCount));
+      data.write(uint8_t(entry.format.depth.format));
+      data.write(packLayout(entry.format.depth.layout));
+
+      for (uint32_t i = 0; i < MaxNumRenderTargets; i++) {
+        data.write(uint8_t(entry.format.color[i].format));
+        data.write(packLayout(entry.format.color[i].layout));
+      }
+
+      // Write out common pipeline state
+      data.write(entry.gpState.bsBindingMask);
+      data.write(entry.gpState.ia);
+      data.write(entry.gpState.il);
+      data.write(entry.gpState.rs);
+      data.write(entry.gpState.ms);
+      data.write(entry.gpState.ds);
+      data.write(entry.gpState.om);
+      data.write(entry.gpState.dsFront);
+      data.write(entry.gpState.dsBack);
+
+      // Write out render target swizzles and blend info
+      for (uint32_t i = 0; i < MaxNumRenderTargets; i++)
+        data.write(entry.gpState.omSwizzle[i]);
+
+      for (uint32_t i = 0; i < MaxNumRenderTargets; i++)
+        data.write(entry.gpState.omBlend[i]);
+
+      // Write out input layout for defined attributes
+      for (uint32_t i = 0; i < entry.gpState.il.attributeCount(); i++)
+        data.write(entry.gpState.ilAttributes[i]);
+
+      for (uint32_t i = 0; i < entry.gpState.il.bindingCount(); i++)
+        data.write(entry.gpState.ilBindings[i]);
+    }
+
+    // Write out all non-zero spec constants
+    auto& sc = (stageMask & VK_SHADER_STAGE_COMPUTE_BIT)
+      ? entry.cpState.sc
+      : entry.gpState.sc;
+
+    uint32_t specConstantMask = 0;
+
+    for (uint32_t i = 0; i < MaxNumSpecConstants; i++)
+      specConstantMask |= sc.specConstants[i] ? (1 << i) : 0;
+
+    data.write(specConstantMask);
+
+    for (uint32_t i = 0; i < MaxNumSpecConstants; i++) {
+      if (specConstantMask & (1 << i))
+        data.write(sc.specConstants[i]);
+    }
+
+    return stageMask;
+  }
+
+
+  /* Cache files hold pipelines for both kinds of drivers, see ff13_pipeline_form.h. */
+  namespace {
+    bool g_samplerTypes = false;
+
+    // Needed again only when the file is rewritten: entries of the other kind, and which of m_entries had the mark.
+    std::vector<DxvkStateCacheEntry> g_otherDrivers;
+    std::vector<bool>                g_marked;
+
+    uint32_t& samplerTypesOf(DxvkGraphicsPipelineStateInfo& state) {
+      return state.sc.specConstants[D3D9SpecConstantId::SamplerType];
+    }
+
+    /** Brings an entry into the form the game asks for. False when this driver never asks for it. */
+    bool useCurrentForm(DxvkStateCacheEntry& entry, bool& marked) {
+      marked = false;
+
+      if (!entry.shaders.cs.eq(g_nullShaderKey))
+        return true;
+
+      clearIgnoredBlendState(entry.gpState);
+
+      uint32_t& types = samplerTypesOf(entry.gpState);
+      marked = types == SamplerTypesNotUsed;
+
+      if (marked ? g_samplerTypes : (types != 0u && !g_samplerTypes))
+        return false;
+
+      if (marked)
+        types = 0u;
+      return true;
+    }
+
+    /** The two bits of every sampler the pixel shader declares. */
+    uint32_t usedSamplerTypeBits(const DxvkDescriptorSlotMapping& slots) {
+      uint32_t used = 0u;
+      for (uint32_t i = 0; i < 16; i++) {
+        if (slots.getBindingId(computeResourceSlotId(DxsoProgramType::PixelShader, DxsoBindingType::Image, i)) < MaxNumActiveBindings)
+          used |= 1u << i;
+      }
+      return samplerTypeBits(used);
+    }
+  }
+
+
   bool DxvkStateCacheKey::eq(const DxvkStateCacheKey& key) const {
     return this->vs.eq(key.vs)
         && this->tcs.eq(key.tcs)
@@ -387,6 +521,8 @@ namespace dxvk {
       return;
     }
 
+    g_samplerTypes = usesSamplerTypeConstants(device->instance()->config());
+
     bool newFile = !readCacheFile();
     {
       std::lock_guard<std::mutex> wlk(g_ff13_written_mtx);
@@ -417,9 +553,19 @@ namespace dxvk {
 
       // Write all valid entries to the cache file in
       // case we're recovering a corrupted cache file
-      for (auto& e : m_entries)
+      for (size_t i = 0; i < m_entries.size(); i++) {
+        DxvkStateCacheEntry e = m_entries[i];
+        if (g_marked[i])
+          samplerTypesOf(e.gpState) = SamplerTypesNotUsed;
+        writeCacheEntry(file, e);
+      }
+
+      for (auto& e : g_otherDrivers)
         writeCacheEntry(file, e);
     }
+
+    g_otherDrivers = { };
+    g_marked = { };
 
     // Use half the available CPU cores for pipeline compilation
     uint32_t numCpuCores = dxvk::thread::hardware_concurrency();
@@ -702,16 +848,27 @@ namespace dxvk {
       auto pipeline = m_pipeManager->createGraphicsPipeline(item.gp);
       auto entries = m_entryMap.equal_range(key);
 
+      DxvkDescriptorSlotMapping slots;
+      if (item.gp.vs != nullptr) item.gp.vs->defineResourceSlots(slots);
+      if (item.gp.fs != nullptr) item.gp.fs->defineResourceSlots(slots);
+
+      const uint32_t clipPlanes = clipPlaneBinding(slots);
+      const uint32_t typeBits   = g_samplerTypes ? usedSamplerTypeBits(slots) : 0u;
+
       SpeculativeStateCacheScope specScope;
       for (auto e = entries.first; e != entries.second; e++) {
         if (m_stopThreads.load(std::memory_order_relaxed))
           break;
         const auto& entry = m_entries[e->second];
 
+        DxvkGraphicsPipelineStateInfo state = entry.gpState;
+        samplerTypesOf(state) &= typeBits;
+        addClipPlaneBinding(state.bsBindingMask, clipPlanes);
+
         auto rp = m_passManager->getRenderPass(entry.format);
         if (sc_in_precompile())
           sc_set_inflight(str::format("vs=", key.vs.toString(), " fs=", key.fs.toString()));
-        pipeline->compilePipeline(entry.gpState, rp);
+        pipeline->compilePipeline(state, rp);
         markEntryDone();
       }
       sc_set_inflight(std::string());
@@ -806,12 +963,24 @@ namespace dxvk {
       DxvkStateCacheEntry entry;
 
       if (readCacheEntry(curHeader.version, ifile, entry)) {
-        if (entry.hash != g_nullHash && !seenEntryHashes.insert(entry.hash).second) {
+        bool marked = false;
+        const bool usable = useCurrentForm(entry, marked);
+
+        DxvkStateCacheEntryData packed;
+        packEntry(entry, packed);
+        entry.hash = packed.computeHash();
+
+        if (!seenEntryHashes.insert(entry.hash).second) {
           numDuplicateEntries += 1;
+          continue;
+        }
+        if (!usable) {
+          g_otherDrivers.push_back(entry);
           continue;
         }
         size_t entryId = m_entries.size();
         m_entries.push_back(entry);
+        g_marked.push_back(marked);
 
         /* Map each unique (VS, FS, ...) shader combination into m_pipelineMap ONLY ONCE.
          * Previously mapping every entry inserted c copies of the same shader pair into
@@ -848,7 +1017,8 @@ namespace dxvk {
     Logger::info(str::format(
       "DXVK: Read ", m_entries.size(),
       " valid state cache entries",
-      numDuplicateEntries ? str::format(" (deduped ", numDuplicateEntries, " duplicates)") : std::string()));
+      numDuplicateEntries ? str::format(" (deduped ", numDuplicateEntries, " duplicates)") : std::string(),
+      g_otherDrivers.empty() ? std::string() : str::format(" (", g_otherDrivers.size(), " for other drivers)")));
 
     if (numInvalidEntries) {
       Logger::warn(str::format(
@@ -1058,74 +1228,7 @@ namespace dxvk {
           std::ostream&             stream, 
           DxvkStateCacheEntry&      entry) const {
     DxvkStateCacheEntryData data;
-    VkShaderStageFlags stageMask = 0;
-
-    // Write shader hashes
-    auto keys = &entry.shaders.vs;
-
-    for (uint32_t i = 0; i < 6; i++) {
-      if (!keys[i].eq(g_nullShaderKey)) {
-        stageMask |= VkShaderStageFlagBits(1 << i);
-        data.write(keys[i]);
-      }
-    }
-
-    if (stageMask & VK_SHADER_STAGE_COMPUTE_BIT) {
-      // Nothing else here to write out
-      data.write(entry.cpState.bsBindingMask);
-    } else {
-      // Pack render pass format
-      data.write(uint8_t(entry.format.sampleCount));
-      data.write(uint8_t(entry.format.depth.format));
-      data.write(packImageLayout(entry.format.depth.layout));
-
-      for (uint32_t i = 0; i < MaxNumRenderTargets; i++) {
-        data.write(uint8_t(entry.format.color[i].format));
-        data.write(packImageLayout(entry.format.color[i].layout));
-      }
-
-      // Write out common pipeline state
-      data.write(entry.gpState.bsBindingMask);
-      data.write(entry.gpState.ia);
-      data.write(entry.gpState.il);
-      data.write(entry.gpState.rs);
-      data.write(entry.gpState.ms);
-      data.write(entry.gpState.ds);
-      data.write(entry.gpState.om);
-      data.write(entry.gpState.dsFront);
-      data.write(entry.gpState.dsBack);
-
-      // Write out render target swizzles and blend info
-      for (uint32_t i = 0; i < MaxNumRenderTargets; i++)
-        data.write(entry.gpState.omSwizzle[i]);
-
-      for (uint32_t i = 0; i < MaxNumRenderTargets; i++)
-        data.write(entry.gpState.omBlend[i]);
-
-      // Write out input layout for defined attributes
-      for (uint32_t i = 0; i < entry.gpState.il.attributeCount(); i++)
-        data.write(entry.gpState.ilAttributes[i]);
-
-      for (uint32_t i = 0; i < entry.gpState.il.bindingCount(); i++)
-        data.write(entry.gpState.ilBindings[i]);
-    }
-
-    // Write out all non-zero spec constants
-    auto& sc = (stageMask & VK_SHADER_STAGE_COMPUTE_BIT)
-      ? entry.cpState.sc
-      : entry.gpState.sc;
-
-    uint32_t specConstantMask = 0;
-
-    for (uint32_t i = 0; i < MaxNumSpecConstants; i++)
-      specConstantMask |= sc.specConstants[i] ? (1 << i) : 0;
-
-    data.write(specConstantMask);
-
-    for (uint32_t i = 0; i < MaxNumSpecConstants; i++) {
-      if (specConstantMask & (1 << i))
-        data.write(sc.specConstants[i]);
-    }
+    const VkShaderStageFlags stageMask = packEntry(entry, data);
 
     // General layout: header -> hash -> data
     DxvkStateCacheEntryHeader header;
@@ -1397,7 +1500,8 @@ namespace dxvk {
         m_writerQueue.pop();
       }
 
-      if (!file) {
+      // Not "!file": a stream that was never opened has no error, and the first entry of every session was lost.
+      if (!file.is_open()) {
         file = std::ofstream(getCacheFileName().c_str(),
           std::ios_base::binary |
           std::ios_base::app);
@@ -1435,11 +1539,7 @@ namespace dxvk {
 
   uint8_t DxvkStateCache::packImageLayout(
           VkImageLayout             layout) {
-    switch (layout) {
-      case VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL: return 0x80;
-      case VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL: return 0x81;
-      default: return uint8_t(layout);
-    }
+    return packLayout(layout);
   }
 
 

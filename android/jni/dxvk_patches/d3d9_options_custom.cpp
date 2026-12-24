@@ -12,6 +12,7 @@
 #include "d3d9_caps.h"
 #include "d3d9_config.h"
 #include "ff13_gpu_profile.h"
+#include "ff13_pipeline_form.h"
 
 #ifdef __ANDROID__
 #include <android/log.h>
@@ -23,6 +24,28 @@ namespace dxvk {
 #ifdef __ANDROID__
   extern ff13::GpuProfileConfig g_dxvkGpuProfile;
 #endif
+
+  bool usesSamplerTypeConstants(const Config& config) {
+    bool result = config.getOption<bool>("d3d9.forceSamplerTypeSpecConstants", false);
+
+#ifdef __ANDROID__
+    const char* safePreset = std::getenv("FF13_MALI_SAFE_PRESET");
+    const char  safe       = safePreset ? safePreset[0] : 0;
+
+    if ((g_dxvkGpuProfile.maliLegacyStrictD3d9 && safe != '0')
+     || (g_dxvkGpuProfile.isProprietaryMali && safe == '1'))
+      result = true;
+    else if (g_dxvkGpuProfile.maliModernFastD3d9)
+      result = false;
+
+    // The Qualcomm compiler crashes on such shaders (QGLCCompileToIRShader).
+    if (g_dxvkGpuProfile.disableSamplerSpec)
+      result = false;
+#endif
+
+    return result;
+  }
+
 
   static int32_t parsePciId(const std::string& str) {
     if (str.size() != 4)
@@ -124,7 +147,6 @@ namespace dxvk {
       this->d3d9FloatEmulation            = true;
       this->lenientClear                  = false;
       this->invariantPosition             = true;
-      this->forceSamplerTypeSpecConstants = true;
       if (this->maxFrameLatency == 0 || this->maxFrameLatency > 2)
         this->maxFrameLatency = 2;
       Logger::info("D3D9Options: Mali-Legacy-Proprietary profile — applied G99-stable safe preset "
@@ -135,7 +157,6 @@ namespace dxvk {
     } else if (g_dxvkGpuProfile.maliModernFastD3d9) {
       /* Modern Valhall Gen 3-4 / 5th-Gen Mali (G610/G615/G710/G715/G720/Immortalis, Vulkan 1.3+,
        * shaderClipDistance=1): avoid Mali-G57 floatEmulation/strictPow/lenientClear=0 ALU & TBDR penalty. */
-      this->forceSamplerTypeSpecConstants = false;
       if (this->maxFrameLatency == 0 || this->maxFrameLatency > 2)
         this->maxFrameLatency = 2;
       Logger::info(str::format("D3D9Options: Mali-Modern-Proprietary profile — fast Valhall/5th-Gen path "
@@ -153,12 +174,13 @@ namespace dxvk {
      * libllvm-glnext.so / notllvm-glnext.so QGLCCompileToIRShader SIGSEGV at 0x30 when
      * d3d9.forceSamplerTypeSpecConstants=True). */
     if (g_dxvkGpuProfile.disableSamplerSpec && this->forceSamplerTypeSpecConstants) {
-      this->forceSamplerTypeSpecConstants = false;
       Logger::info(str::format("D3D9Options: ",
         g_dxvkGpuProfile.name ? g_dxvkGpuProfile.name : "Adreno",
         " profile — forced forceSamplerTypeSpecConstants=0 to prevent QGLCCompileToIRShader crash"));
     }
 #endif
+
+    this->forceSamplerTypeSpecConstants = usesSamplerTypeConstants(config);
   }
 
 }
