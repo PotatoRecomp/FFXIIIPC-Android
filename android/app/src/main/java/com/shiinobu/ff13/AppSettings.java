@@ -702,6 +702,7 @@ public final class AppSettings {
             + "\n"
             + "White_Data/  CLEAN Steam PC game assets (extract Base Lite + optional Movie Pack here).\n"
             + "Saves/       Save game data (SquareEnix/FinalFantasyXIII/save/*.dat). Safe across APK reinstalls.\n"
+            + "Saves_Backup/  Zip backups made by the launcher (Save Games).\n"
             + "Cache/       DXVK Vulkan shader cache (Dxvk/) and LSFG SPIR-V cache (Lsfg_Spv/). Safe to delete.\n"
             + "Config/      Auto-generated dxvk.conf and optional manual dxvk_override.conf.\n"
             + "Logs/        Unified newest-first ff13.log (Launcher, crashes, and native trace) for bug reports.\n"
@@ -712,6 +713,7 @@ public final class AppSettings {
             + "\n"
             + "White_Data/  Aset game PC Steam versi CLEAN (ekstrak Base Lite + opsional Movie Pack di sini).\n"
             + "Saves/       Data save game. Aman tidak terhapus saat uninstall/install ulang APK.\n"
+            + "Saves_Backup/  Cadangan save berupa zip, dibuat dari launcher (Save Game).\n"
             + "Cache/       Cache shader DXVK (Dxvk/) dan SPIR-V LSFG (Lsfg_Spv/). Aman dihapus kapan saja.\n"
             + "Config/      dxvk.conf otomatis dari Settings UI dan opsional dxvk_override.conf.\n"
             + "Logs/        Log terpadu ff13.log (terbaru di paling atas) untuk lapor bug / crash.\n"
@@ -1899,6 +1901,12 @@ public final class AppSettings {
         File inDl = new File("/sdcard/Download/Lossless.dll");
         if (inDl.isFile()) return inDl.getAbsolutePath();
         return "";
+    }
+
+    /** Next to the Saves folder, so backups survive a reinstall and a lost save. */
+    SaveStore saveStore(Context ctx) {
+        File saves = savesDir(ctx);
+        return new SaveStore(saves, new File(saves.getParentFile(), "Saves_Backup"));
     }
 
     public static String saveDir(Context ctx) {

@@ -2,6 +2,7 @@ package com.shiinobu.ff13;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -55,6 +56,7 @@ public class LauncherActivity extends Activity {
     private static final int REQ_PICK_DRIVER = 1002;
     private static final int REQ_PICK_LSFG   = 1003;
     private static final int REQ_PICK_FOLDER = 1004;
+    private static final int REQ_PICK_SAVE   = 1005;
 
     // DOAX3S card aesthetics tuned to FF XIII Cocoon dark-blue palette
     private static final int BG       = 0xFF0F1219;
@@ -334,6 +336,7 @@ public class LauncherActivity extends Activity {
 
         // 6. Card: Game Data & CLEAN Build Verification
         buildGameDataCard(pageList);
+        if (hasStoragePermission()) buildSavesCard(pageList);
 
         // 7..12. Unified Single-Gate Settings Cards (exact same controls & storage as In-Game Quick Menu)
         SettingsPanel.buildAllSections(this, pageList, settings, false, launcherSettingsCb, this::buildPage);
@@ -433,6 +436,151 @@ public class LauncherActivity extends Activity {
         });
         btnRow.addView(reverify, weight1(dp(8)));
         card.addView(btnRow, brLp);
+    }
+
+    private void buildSavesCard(LinearLayout parent) {
+        LinearLayout card = makeCard(parent, "Save Games", null);
+        List<SaveStore.Slot> slots = settings.saveStore(this).slots();
+        if (slots.isEmpty()) card.addView(text("No saves yet.", 12.5f, SUB, false));
+        for (SaveStore.Slot s : slots) {
+            TextView head = text(Lang.f("Slot %s", s.number()) + (s.playTime != null ? "  \u00B7  " + s.playTime : ""),
+                13f, TEXT, true);
+            head.setPadding(0, dp(6), 0, 0);
+            card.addView(head);
+            String body = s.chapter == null ? Lang.t("This file cannot be read as a save.")
+                : s.chapter + (s.place.isEmpty() ? "" : "\n" + s.place);
+            card.addView(text(body + "\n" + formatTime(s.modified), 12f, s.chapter == null ? WARN : SUB, false));
+        }
+
+        TextView backup = pillButton("Back Up", false);
+        backup.setOnClickListener(v -> saveAction("Backup", () -> {
+            File zip = settings.saveStore(this).backup("");
+            return zip == null ? Lang.t("No saves yet.") : Lang.f("Backed up to Saves_Backup/%s", zip.getName());
+        }));
+        TextView restore = pillButton("Restore", false);
+        restore.setOnClickListener(v -> openRestoreChooser());
+        TextView imp = pillButton("Import", false);
+        imp.setOnClickListener(v -> {
+            if (gameStillRunning()) return;
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("*/*");
+            startActivityForResult(i, REQ_PICK_SAVE);
+        });
+        TextView share = pillButton("Share", false);
+        share.setOnClickListener(v -> saveAction("Share", () -> {
+            File dir = FF13Log.emptyShareDir(this);
+            File zip = new SaveStore(settings.savesDir(this), dir).backup("");
+            if (zip == null) return Lang.t("No saves yet.");
+            FF13Log.shareZip(this, zip, "FF13 Saves", Lang.t("Share FF13 saves"));
+            return null;
+        }));
+        TextView[][] rows = { { backup, restore }, { imp, share } };
+        for (TextView[] r : rows) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams lp = matchWrap();
+            lp.topMargin = dp(r == rows[0] ? 10 : 8);
+            row.addView(r[0], weight1(0));
+            row.addView(r[1], weight1(dp(8)));
+            card.addView(row, lp);
+        }
+    }
+
+    private interface SaveAction { String run() throws Exception; }
+
+    /** Runs a save operation, shows its result and refreshes the list. */
+    private void saveAction(String name, SaveAction action) {
+        String result;
+        try {
+            result = action.run();
+            FF13Log.logEvent(this, settings, "SAVES", name + (result != null ? ": " + result : ""));
+        } catch (Exception e) {
+            FF13Log.logEvent(this, settings, "SAVES ERROR", name + ": " + e.getMessage());
+            result = Lang.f("Failed: %s", Lang.msg(e.getMessage()));
+        }
+        if (result != null) Toast.makeText(this, result, Toast.LENGTH_LONG).show();
+        buildPage();
+    }
+
+    private void openRestoreChooser() {
+        if (gameStillRunning()) return;
+        List<File> zips = settings.saveStore(this).backups();
+        if (zips.isEmpty()) {
+            Toast.makeText(this, Lang.t("No backups in Saves_Backup yet."), Toast.LENGTH_LONG).show();
+            return;
+        }
+        String[] labels = new String[zips.size()];
+        for (int i = 0; i < labels.length; i++) {
+            String n = zips.get(i).getName();
+            labels[i] = formatTime(zips.get(i).lastModified())
+                + (n.contains("-before-") ? "\n" + Lang.t("automatic, before a restore or import") : "");
+        }
+        new AlertDialog.Builder(this)
+            .setTitle(Lang.t("Restore which backup?"))
+            .setItems(labels, (dlg, which) -> new AlertDialog.Builder(this)
+                .setTitle(labels[which])
+                .setMessage(Lang.t("The slots in this backup replace the present ones. The present saves are backed up first."))
+                .setPositiveButton(Lang.t("Restore"), (d, w) -> {
+                    if (gameStillRunning()) return;
+                    saveAction("Restore " + zips.get(which).getName(), () ->
+                        Lang.f("Restored %s save(s)", settings.saveStore(this).restore(zips.get(which)).size()));
+                })
+                .setNegativeButton(Lang.t("Cancel"), null)
+                .show())
+            .setNegativeButton(Lang.t("Cancel"), null)
+            .show();
+    }
+
+    private void importSave(Uri uri) {
+        if (gameStillRunning()) return;
+        saveAction("Import", () -> {
+            File tmp = new File(getCacheDir(), "import-save.tmp");
+            try {
+                try (InputStream in = getContentResolver().openInputStream(uri);
+                     java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) {
+                    if (in == null) throw new java.io.IOException("Unable to open selected file");
+                    byte[] buf = new byte[65536];
+                    long total = 0;
+                    for (int n; (n = in.read(buf)) > 0; ) {
+                        total += n;
+                        if (total > 64L * 1024L * 1024L) throw new java.io.IOException("This file is too large for saves");
+                        out.write(buf, 0, n);
+                    }
+                }
+                return Lang.f("Imported %s save(s)", settings.saveStore(this).importFile(tmp, displayName(uri)).size());
+            } finally {
+                tmp.delete();
+            }
+        });
+    }
+
+    /** The game keeps its saves in memory and could write over a restored file. */
+    private boolean gameStillRunning() {
+        ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+        List<ActivityManager.RunningAppProcessInfo> all = am != null ? am.getRunningAppProcesses() : null;
+        if (all != null) {
+            for (ActivityManager.RunningAppProcessInfo p : all) {
+                if (!p.processName.endsWith(":game")) continue;
+                Toast.makeText(this, Lang.t("Close the game first."), Toast.LENGTH_LONG).show();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String formatTime(long ms) {
+        return new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(new java.util.Date(ms));
+    }
+
+    private String displayName(Uri uri) {
+        String name = "";
+        try (android.database.Cursor cur = getContentResolver().query(
+                uri, new String[] { android.provider.OpenableColumns.DISPLAY_NAME }, null, null, null)) {
+            if (cur != null && cur.moveToFirst() && cur.getString(0) != null) name = cur.getString(0);
+        } catch (Exception ignored) {}
+        if (name.isEmpty() && uri.getLastPathSegment() != null) name = new File(uri.getLastPathSegment()).getName();
+        return name;
     }
 
     private final SettingsPanel.HostCallbacks launcherSettingsCb = new SettingsPanel.HostCallbacks() {
@@ -674,18 +822,7 @@ public class LauncherActivity extends Activity {
         } else if (reqCode == REQ_PICK_DRIVER) {
             try (InputStream in = getContentResolver().openInputStream(uri)) {
                 if (in == null) throw new Exception("Unable to open selected file");
-                String pickedName = "";
-                try (android.database.Cursor cur = getContentResolver().query(
-                        uri, new String[] { android.provider.OpenableColumns.DISPLAY_NAME }, null, null, null)) {
-                    if (cur != null && cur.moveToFirst()) {
-                        String n = cur.getString(0);
-                        if (n != null) pickedName = n;
-                    }
-                } catch (Exception ignored) {}
-                if (pickedName.isEmpty() && uri.getLastPathSegment() != null) {
-                    pickedName = new File(uri.getLastPathSegment()).getName();
-                }
-                GpuDrivers.Driver d = GpuDrivers.install(this, in, pickedName);
+                GpuDrivers.Driver d = GpuDrivers.install(this, in, displayName(uri));
                 settings.setGpuDriverId(d.id);
                 FF13Log.logEvent(this, settings, "GPU DRIVER",
                     "Installed & selected [" + d.kindLabel() + "]: " + d.label());
@@ -696,6 +833,8 @@ public class LauncherActivity extends Activity {
                 FF13Log.logEvent(this, settings, "GPU DRIVER ERROR", "Install failed: " + e.getMessage());
                 Toast.makeText(this, Lang.f("Driver import failed: %s", Lang.msg(e.getMessage())), Toast.LENGTH_LONG).show();
             }
+        } else if (reqCode == REQ_PICK_SAVE) {
+            importSave(uri);
         } else if (reqCode == REQ_PICK_LSFG) {
             try (InputStream in = getContentResolver().openInputStream(uri)) {
                 if (in == null) throw new Exception("Unable to open selected file");

@@ -273,6 +273,26 @@ public final class FF13Log {
         }
     }
 
+    /** The folder LogShareProvider serves, without the files of the last share. */
+    static File emptyShareDir(Context ctx) {
+        File dir = LogShareProvider.dir(ctx);
+        File[] stale = dir.listFiles();
+        if (stale != null) {
+            for (File f : stale) f.delete();
+        }
+        return dir;
+    }
+
+    /** Opens the share sheet for a zip in the folder of {@link #emptyShareDir}. */
+    static void shareZip(Activity act, File zip, String subject, String title) {
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType("application/zip");
+        send.putExtra(Intent.EXTRA_STREAM, LogShareProvider.uriFor(zip));
+        send.putExtra(Intent.EXTRA_SUBJECT, subject);
+        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        act.startActivity(Intent.createChooser(send, title));
+    }
+
     /** Pack Logs/ff13.log, optional native tombstone, Config/dxvk.conf, and device info into a shareable zip. */
     public static void shareLogZip(Activity act, AppSettings settings) {
         if (act == null) return;
@@ -280,11 +300,7 @@ public final class FF13Log {
             File logDir = resolveLogDir(act, settings);
             mergePendingNativeSession(logDir);
 
-            File shareDir = LogShareProvider.dir(act);
-            File[] stale = shareDir.listFiles();
-            if (stale != null) {
-                for (File f : stale) f.delete();
-            }
+            File shareDir = emptyShareDir(act);
             String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
             String zipName = "ff13-log-" + stamp + ".zip";
             File zipFile = new File(shareDir, zipName);
@@ -320,13 +336,7 @@ public final class FF13Log {
                 }
             }
 
-            Uri uri = LogShareProvider.uriFor(zipFile);
-            Intent send = new Intent(Intent.ACTION_SEND);
-            send.setType("application/zip");
-            send.putExtra(Intent.EXTRA_STREAM, uri);
-            send.putExtra(Intent.EXTRA_SUBJECT, "FF13 Recomp Log (" + BetaGate.displayVersion() + ")");
-            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            act.startActivity(Intent.createChooser(send, Lang.t("Share FF13 Log")));
+            shareZip(act, zipFile, "FF13 Recomp Log (" + BetaGate.displayVersion() + ")", Lang.t("Share FF13 Log"));
         } catch (Exception e) {
             Toast.makeText(act, Lang.f("Share Log failed: %s", e.getMessage()), Toast.LENGTH_LONG).show();
         }
