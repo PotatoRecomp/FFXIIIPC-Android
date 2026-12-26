@@ -1746,6 +1746,9 @@ public final class AppSettings {
     public float touchCameraSens() { return prefs.getFloat("touch_camera_sens", 1.0f); }
     public void setTouchCameraSens(float v) { prefs.edit().putFloat("touch_camera_sens", Math.max(0.25f, Math.min(3.0f, v))).commit(); }
 
+    public boolean touchSnap() { return prefs.getBoolean("touch_snap", true); }
+    public void setTouchSnap(boolean v) { prefs.edit().putBoolean("touch_snap", v).commit(); }
+
     public boolean leftStickDynamic() { return prefs.getBoolean("left_stick_dynamic", false); }
     public void setLeftStickDynamic(boolean v) { prefs.edit().putBoolean("left_stick_dynamic", v).commit(); }
 

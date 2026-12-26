@@ -198,6 +198,8 @@ public class TouchOverlayView extends View {
     private float editOffsetX = 0f, editOffsetY = 0f;
     private float editPinchStartDist = 0f;
     private float editPinchStartScale = 1f;
+    private boolean snap = true;
+    private float guideX = Float.NaN, guideY = Float.NaN; // lines shown while a control sits on them
 
     private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -549,6 +551,42 @@ public class TouchOverlayView extends View {
     }
 
     public boolean isEditMode() { return editMode; }
+
+    public void setSnap(boolean on) { snap = on; }
+
+    /** The target nearest to v, or NaN when none is within reach. */
+    static float nearest(float v, float[] targets, int count, float reach) {
+        float best = Float.NaN;
+        for (int i = 0; i < count; i++) {
+            float d = Math.abs(targets[i] - v);
+            if (d <= reach) { reach = d; best = targets[i]; }
+        }
+        return best;
+    }
+
+    /** Moves a dragged control onto the middle of the screen, the line of another control, or the mirror image of one. */
+    private void dragTo(Control c, float x, float y, float w, float h) {
+        guideX = guideY = Float.NaN;
+        if (snap) {
+            float[] xs = new float[1 + 2 * controls.length], ys = new float[1 + controls.length];
+            int nx = 0, ny = 0;
+            xs[nx++] = w * 0.5f;
+            ys[ny++] = h * 0.5f;
+            for (Control o : controls) {
+                if (o == c || o.hidden) continue;
+                xs[nx++] = o.cx;
+                xs[nx++] = w - o.cx;
+                ys[ny++] = o.cy;
+            }
+            float reach = h * 0.018f;
+            guideX = nearest(x, xs, nx, reach);
+            guideY = nearest(y, ys, ny, reach);
+            if (!Float.isNaN(guideX)) x = guideX;
+            if (!Float.isNaN(guideY)) y = guideY;
+        }
+        c.nx = clamp(x / w, 0.03f, 0.97f);
+        c.ny = clamp(y / h, 0.05f, 0.95f);
+    }
 
     public String selectedKey() {
         return (selectedIdx >= 0 && selectedIdx < controls.length) ? controls[selectedIdx].key : "";
@@ -907,8 +945,7 @@ public class TouchOverlayView extends View {
                     } else if (editDragPtr >= 0) {
                         int p0 = ev.findPointerIndex(editDragPtr);
                         if (p0 >= 0) {
-                            c.nx = clamp((ev.getX(p0) + editOffsetX) / w, 0.03f, 0.97f);
-                            c.ny = clamp((ev.getY(p0) + editOffsetY) / h, 0.05f, 0.95f);
+                            dragTo(c, ev.getX(p0) + editOffsetX, ev.getY(p0) + editOffsetY, w, h);
                             recomputeGeometry(getWidth(), getHeight());
                             invalidate();
                         }
@@ -924,6 +961,7 @@ public class TouchOverlayView extends View {
             case MotionEvent.ACTION_CANCEL:
                 editDragPtr = -1;
                 editPinchPtr = -1;
+                guideX = guideY = Float.NaN;
                 if (listener != null) listener.onEditDragStateChanged(false);
                 invalidate();
                 return true;
@@ -1010,6 +1048,11 @@ public class TouchOverlayView extends View {
 
         float sw = Math.max(2.5f, h * 0.0038f);
         strokePaint.setStrokeWidth(sw);
+        if (editMode) {
+            strokePaint.setColor(0xC038D4FF);
+            if (!Float.isNaN(guideX)) canvas.drawLine(guideX, 0f, guideX, h, strokePaint);
+            if (!Float.isNaN(guideY)) canvas.drawLine(0f, guideY, getWidth(), guideY, strokePaint);
+        }
 
         // 2. Centered Settings icon (matching SKIP & PAUSE style; always reachable even when pad is hidden; PAD toggle hidden)
         if (!editMode) {

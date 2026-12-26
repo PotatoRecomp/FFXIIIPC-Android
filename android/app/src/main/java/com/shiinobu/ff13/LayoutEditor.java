@@ -44,6 +44,7 @@ public final class LayoutEditor {
     private final TextView opacityValue;
     private final TextView presetChip;
     private final TextView stickChip;
+    private final TextView snapChip;
     private final SeekBar sizeSeek;
     private final SeekBar opacitySeek;
 
@@ -160,6 +161,13 @@ public final class LayoutEditor {
         });
         r3.addView(stickChip, margins(dp(6), 0));
 
+        snapChip = makeChip("Snap: On", 0xFF283448, null);
+        snapChip.setOnClickListener(v -> {
+            settings.setTouchSnap(!settings.touchSnap());
+            showSnap();
+        });
+        r3.addView(snapChip, margins(dp(6), 0));
+
         TextView resetChip = makeChip("Reset", 0xFF3C2830, v -> touch.resetSelectedOrAll());
         r3.addView(resetChip, margins(dp(6), 0));
 
@@ -194,6 +202,7 @@ public final class LayoutEditor {
         for (int i = 0; i < PRESETS.length; i++) if (PRESETS[i].equals(curPreset)) presetIdx = i;
         presetChip.setText(Lang.f("Preset: %s", Lang.t(cap(PRESETS[presetIdx]))));
         stickChip.setText(Lang.t(backupDyn ? "L-Stick: Dynamic" : "L-Stick: Fixed"));
+        showSnap();
 
         syncSliders(touch.currentEditScale(), touch.getOpacity());
         touch.setEditMode(true);
@@ -211,6 +220,12 @@ public final class LayoutEditor {
     public void onDragStateChanged(boolean dragging) {
         if (!open) return;
         panel.setAlpha(dragging ? 0.35f : 1.0f);
+    }
+
+    private void showSnap() {
+        boolean on = settings.touchSnap();
+        snapChip.setText(Lang.t(on ? "Snap: On" : "Snap: Off"));
+        touch.setSnap(on);
     }
 
     private void refreshHideChip(String key, boolean hidden, boolean canHide) {

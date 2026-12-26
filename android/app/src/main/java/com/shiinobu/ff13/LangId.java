@@ -401,6 +401,8 @@ final class LangId {
         "Preset: %s", "Preset: %s",
         "L-Stick: Dynamic", "Stik Kiri: Dinamis",
         "L-Stick: Fixed", "Stik Kiri: Tetap",
+        "Snap: On", "Snap: Nyala",
+        "Snap: Off", "Snap: Mati",
 
         // ---- Overlay messages ----
         "Lite Edition \u00B7 Tap SKIP", "Edisi Lite \u00B7 Tekan SKIP",
