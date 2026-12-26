@@ -180,6 +180,10 @@ struct Voice {
     int stage;
     float *acc;
     int has_audio;
+
+    /* Reverb effect: only its share of the unprocessed sound is played, the room itself is not computed */
+    int reverb_off;
+    float reverb_wet;           /* WetDryMix, 0..100 */
 };
 
 static SourceBuffer *queued_buffer(Voice *v, int k) { return &v->queue[(v->first + k) % MAX_QUEUE]; }
@@ -407,7 +411,7 @@ static void next_frame(Voice *v, float *out) {
 
 /* How loud source channel s is in output channel d when the game set no matrix. */
 static float default_gain(int s, int d, int sources, int outputs) {
-    if (sources == 1) return 1.0f;
+    if (sources == 1) return d < 2 ? 1.0f : 0.0f;  /* front pair only, as measured with XAudio2 2.7 */
     if (outputs == 1) return 1.0f / (float)sources;
     if (outputs == 2 && sources > 2) {
         if (s == 2 || s == 3) return 0.707f;         /* centre and LFE go to both sides */
@@ -428,6 +432,7 @@ static void route_voice(Voice *v, const float *in, int frames) {
     for (int i = 0; i < n; ++i) dests[i] = v->send[i];
     if (!n && g_master && v != g_master) { dests[0] = g_master; n = 1; }
     int sc = v->in_ch;
+    const float volume = v->volume * (v->reverb_off ? 1.0f : 1.0f - 0.01f * v->reverb_wet);
     for (int i = 0; i < n; ++i) {
         Voice *d = dests[i];
         if (!d || d->dead || !d->acc) continue;
@@ -446,7 +451,7 @@ static void route_voice(Voice *v, const float *in, int frames) {
 
         for (int dc = 0; dc < dc_n; ++dc) {
             for (int s = 0; s < sc; ++s) {
-                float val = m[dc * sc + s] * (v->volume * v->chvol[s]);
+                float val = m[dc * sc + s] * (volume * v->chvol[s]);
                 if (val != 0.0f) {
                     nz_s[nnz] = s;
                     nz_d[nnz] = dc;
@@ -494,10 +499,10 @@ static void route_voice(Voice *v, const float *in, int frames) {
                 }
             }
         } else if (sc == 2 && dc_n == 2) {
-            float m00 = m[0] * v->volume * v->chvol[0];
-            float m01 = m[1] * v->volume * v->chvol[1];
-            float m10 = m[2] * v->volume * v->chvol[0];
-            float m11 = m[3] * v->volume * v->chvol[1];
+            float m00 = m[0] * volume * v->chvol[0];
+            float m01 = m[1] * volume * v->chvol[1];
+            float m10 = m[2] * volume * v->chvol[0];
+            float m11 = m[3] * volume * v->chvol[1];
             for (int f = 0; f < frames; ++f) {
                 float i0 = in[f * 2], i1 = in[f * 2 + 1];
                 acc[f * 2]     += m00 * i0 + m01 * i1;
@@ -984,10 +989,31 @@ SHIM(xv_SetOutputVoices) {
     RET(0u, 2);
 }
 SHIM(xv_SetEffectChain)          { RET(0u, 2); }
-SHIM(xv_EnableEffect)            { RET(0u, 3); }
-SHIM(xv_DisableEffect)           { RET(0u, 3); }
+SHIM(xv_EnableEffect)            { Voice *v = XV; if (v && ARG(1) == 0u) v->reverb_off = 0; RET(0u, 3); }
+SHIM(xv_DisableEffect)           { Voice *v = XV; if (v && ARG(1) == 0u) v->reverb_off = 1; RET(0u, 3); }
 SHIM(xv_GetEffectState)          { if (ARG(2)) M32(ARG(2)) = 1u; RET(0u, 3); }
-SHIM(xv_SetEffectParameters)     { RET(0u, 5); }
+/* The game plays most effects twice: directly, and through a mono submix voice with a reverb at 50 % WetDryMix and a
+ * room 50 dB down. What is left of that is half the sound, so WetDryMix is all that matters here. */
+#define REVERB_PARAMS_SIZE 52u  /* XAUDIO2FX_REVERB_PARAMETERS of XAudio2 2.7, packed */
+SHIM(xv_SetEffectParameters) {
+    Voice *v = XV;
+    const uint32_t p = ARG(2);
+    if (v && ARG(1) == 0u && ARG(3) == REVERB_PARAMS_SIZE && rt_mem_is_valid_ptr(p, REVERB_PARAMS_SIZE)) {
+        const float wet = MF32(p);
+        static uint32_t s_seen[2];
+        if (s_seen[0] != M32(p) || s_seen[1] != M32(p + 24u)) {
+            static uint32_t s_lines = 0;
+            if (++s_lines <= 16u) {
+                LOG("[xaudio2] reverb: wet %.0f%%, room %.0f dB, reflections %.0f dB, reverb %.0f dB, decay %.1f s",
+                    wet, MF32(p + 24u), MF32(p + 32u), MF32(p + 36u), MF32(p + 40u));
+            }
+            s_seen[0] = M32(p);
+            s_seen[1] = M32(p + 24u);
+        }
+        v->reverb_wet = wet >= 0.0f && wet <= 100.0f ? wet : 0.0f;
+    }
+    RET(0u, 5);
+}
 SHIM(xv_GetEffectParameters)     { if (ARG(2) && ARG(3)) memset(MEM + ARG(2), 0, ARG(3)); RET(0u, 4); }
 SHIM(xv_SetFilterParameters)     { RET(0u, 3); }
 SHIM(xv_GetFilterParameters)     { if (ARG(1)) { M32(ARG(1)) = 0u; MF32(ARG(1) + 4u) = 1.0f; MF32(ARG(1) + 8u) = 1.0f; } RET(0u, 2); }
