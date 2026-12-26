@@ -1745,6 +1745,9 @@ static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uin
                         persist_cnt, bufm_cnt, bc_cnt,
                         (unsigned long long)mrelocks, (unsigned long long)mlocks,
                         relock_us / 1000.0, relock_max_us / 1000.0);
+#ifdef __ANDROID__
+                    rt_log_cpu_clock();
+#endif
                 }
                 s_mem_win++;
             }

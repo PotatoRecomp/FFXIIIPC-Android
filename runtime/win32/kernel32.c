@@ -1184,6 +1184,20 @@ SHIM(GetSystemInfo) {
 /* ---- Big-core / LITTLE-core CPU affinity for Android big.LITTLE SoCs ---- */
 #ifdef __ANDROID__
 #include "android_cpu_topology.h"
+
+/* Clock of the core the caller runs on, and how far the system lets it go: a hot phone lowers that limit. */
+void rt_log_cpu_clock(void) {
+    static const char *const k_file[3] = { "scaling_cur_freq", "scaling_max_freq", "cpuinfo_max_freq" };
+    long mhz[3];
+    const int cpu = sched_getcpu();
+    if (cpu < 0) return;
+    for (int i = 0; i < 3; ++i) {
+        char path[96];
+        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpufreq/%s", cpu, k_file[i]);
+        mhz[i] = ff13_read_sysfs_long(path) / 1000;
+    }
+    LOG("[perf-cpu] main thread on cpu%d at %ld MHz, limit %ld of %ld MHz", cpu, mhz[0], mhz[1], mhz[2]);
+}
 static cpu_set_t g_big_cpus;
 static cpu_set_t g_little_cpus;
 static cpu_set_t g_all_cpus;

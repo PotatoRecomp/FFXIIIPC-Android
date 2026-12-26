@@ -333,6 +333,7 @@ void rt_k32_set_thermal_level(int level, int control_enabled, int temp_tenths, i
 /* ---- Frame pacer unlock & T1 wait telemetry / PGO flush ---- */
 void     rt_set_frame_pacer_unlock(int unlock);
 int      rt_get_frame_pacer_unlock(void);
+void     rt_log_cpu_clock(void); /* Android only */
 void     rt_perf_add_t1_wait_us(uint64_t wait_us);
 uint64_t rt_perf_take_t1_wait_us(void);
 void     rt_perf_format_t1_wait(char *buf, size_t bufsz, uint32_t frames);
