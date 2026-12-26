@@ -59,6 +59,8 @@ final class LangId {
         "Aspect Ratio", "Rasio Layar",
         "16:9 Fit", "16:9 Pas",
         "Fill / Stretch", "Penuh / Tarik",
+        "Widescreen Hor+ shows more of the world on the left and right of screens wider than 16:9, without stretching. It costs some FPS and needs a restart. Menus, HUD and movies stay 16:9 in the middle.",
+            "Widescreen Hor+ menampilkan dunia lebih luas di kiri dan kanan pada layar yang lebih lebar dari 16:9, tanpa gepeng. FPS turun sedikit dan game perlu dibuka ulang. Menu, HUD, dan movie tetap 16:9 di tengah.",
         "Performance Overlay", "Overlay Performa",
         "Live 2 Hz real hardware telemetry (no double-smoothing): real 500 ms FPS & 1% Low, real per-frame ms + 60-frame stutter graph, nanosecond CPU total / Main T1 load, real process PSS RAM (incl. GPU/Vulkan), and battery thermal.",
             "Data hardware asli yang diperbarui 2 kali per detik: FPS & 1% Low per 500 ms, waktu per frame (ms) + grafik stutter 60 frame, beban CPU total / thread utama (T1), RAM yang dipakai game (termasuk GPU/Vulkan), dan suhu baterai.",

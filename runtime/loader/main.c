@@ -8,6 +8,7 @@
 #include "rt.h"
 #include "ff13_cheats.h"
 #include "funcs_ff13.h"
+#include "../graphics/widescreen.h"
 #include <string.h>
 
 #ifdef _WIN32
@@ -29,6 +30,12 @@ static void dirname_of(const char *path, char *out, size_t outsz) {
     char *fslash = strrchr(out, '/');
     if (fslash && (!slash || fslash > slash)) slash = fslash;
     if (slash) *slash = '\0';
+}
+
+/* The number behind a flag of the game such as "-Width=", or 0. */
+static int guest_flag(const char *flag) {
+    const char *at = strstr(g_rt_cfg.guest_cmdline, flag);
+    return at ? atoi(at + strlen(flag)) : 0;
 }
 
 static void derive_game_root(const char *bin_dir, char *out, size_t outsz) {
@@ -216,6 +223,8 @@ int rt_main(int argc, char **argv) {
     LOG("[main] stop_at_d3d9  = %d, max_presents = %d", g_rt_cfg.stop_at_d3d9, g_rt_cfg.max_presents);
     rt_gfx_init_from_env();
     rt_cheat_init_from_env();
+    const char *wide = getenv("FF13_WIDE");
+    rt_wide_init(wide && atoi(wide), guest_flag("-Width="), guest_flag("-Height="));
 
     rt_mem_init();
 

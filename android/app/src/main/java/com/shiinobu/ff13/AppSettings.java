@@ -36,6 +36,7 @@ public final class AppSettings {
 
     public static final int ASPECT_16_9_FIT = 0;
     public static final int ASPECT_FILL     = 1;
+    public static final int ASPECT_HOR_PLUS = 2; // wider picture on screens wider than 16:9, needs a restart
 
     public static final int TOUCH_MODE_AUTO   = 0;
     public static final int TOUCH_MODE_ALWAYS = 1;
@@ -880,11 +881,12 @@ public final class AppSettings {
         public final int resW, resH, msaa, shadowRes, maxLat, compilerThreads, asyncMode, warmWorkers,
             bufPolicy, csBigPin, uiRange;
         public final String gpuDriverId;
-        public final boolean gpl, async, tbdr, fp16, vsync, lenientClear, floatEmu, adpf;
+        public final boolean horPlus, gpl, async, tbdr, fp16, vsync, lenientClear, floatEmu, adpf;
 
         RestartSnapshot(AppSettings s) {
             this.resW = s.resWidth();
             this.resH = s.resHeight();
+            this.horPlus = s.aspectMode() == ASPECT_HOR_PLUS;
             this.msaa = s.msaaSamples();
             this.shadowRes = s.shadowRes();
             this.gpuDriverId = s.gpuDriverId();
@@ -917,6 +919,7 @@ public final class AppSettings {
         if (base == null) return out;
         reloadIfChanged();
         if (resWidth() != base.resW || resHeight() != base.resH) out.add("Resolution");
+        if ((aspectMode() == ASPECT_HOR_PLUS) != base.horPlus) out.add("Widescreen Hor+");
         if (msaaSamples() != base.msaa) out.add("MSAA");
         if (shadowRes() != base.shadowRes) out.add("Shadow Map Size");
         if (!gpuDriverId().equals(base.gpuDriverId)) out.add("GPU Driver");

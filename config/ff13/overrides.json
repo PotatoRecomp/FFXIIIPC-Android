@@ -671,5 +671,212 @@
       "reason": "Seven accessories (rt_accessories.c): thiscall(dt) ret 4: runs once a frame while the main menu is up. [this + 0x84] is 0 inside a sub screen, [this + 0xA4] its index, 4 is Equipment.",
       "after_profile": true
     }
+  },
+  "site_patches": {
+    "0x00629E1D": {
+      "find": "xmm0_.u[0]",
+      "replace": "rt_wide_aspect_bits(xmm0_.u[0])",
+      "reason": "0x00629E00: the aspect the field camera takes from its record."
+    },
+    "0x006B865B": {
+      "find": "xmm0_.u[0]",
+      "replace": "rt_wide_project_x(xmm0_.f[0], MF32((uint32_t)(ebp + 0xFFFFFFECu)))",
+      "reason": "3D point to UI position 0x006B84E0: x on the wider canvas, relative to the 16:9 middle."
+    },
+    "0x007BEC5B": {
+      "find": "M32((uint32_t)(0x10CB154u))",
+      "replace": "rt_bits(g_rt_wide.aspect16)",
+      "reason": "Default camera aspect, 16/9 constant at 0x010CB154, in 0x007BEBC0."
+    },
+    "0x00844C75": {
+      "find": "MF32((uint32_t)(0x10CB154u))",
+      "replace": "g_rt_wide.aspect16",
+      "reason": "Default camera aspect, 16/9 constant at 0x010CB154, in 0x00844BF0."
+    },
+    "0x008FAC7F": {
+      "find": "(uint32_t)(eax)",
+      "replace": "(uint32_t)rt_wide_target_w(eax)",
+      "reason": "GUI filter (battle transition) 0x008FAB80: size of its render target, from the size of the screen."
+    },
+    "0x008FAC97": {
+      "find": "(uint32_t)(ecx)",
+      "replace": "(uint32_t)rt_wide_target_h(ecx)",
+      "reason": "GUI filter (battle transition) 0x008FAB80: size of its render target, from the size of the screen."
+    },
+    "0x008FACB6": {
+      "find": "(uint32_t)(edx)",
+      "replace": "(uint32_t)rt_wide_target_w(edx)",
+      "reason": "GUI filter (battle transition) 0x008FAB80: size of its render target, from the size of the screen."
+    },
+    "0x008FACCF": {
+      "find": "(uint32_t)(eax)",
+      "replace": "(uint32_t)rt_wide_target_h(eax)",
+      "reason": "GUI filter (battle transition) 0x008FAB80: size of its render target, from the size of the screen."
+    },
+    "0x008FACEC": {
+      "find": "(uint32_t)(ecx)",
+      "replace": "(uint32_t)rt_wide_target_w(ecx)",
+      "reason": "GUI filter (battle transition) 0x008FAB80: size of its render target, from the size of the screen."
+    },
+    "0x008FAD07": {
+      "find": "(uint32_t)(edx)",
+      "replace": "(uint32_t)rt_wide_target_h(edx)",
+      "reason": "GUI filter (battle transition) 0x008FAB80: size of its render target, from the size of the screen."
+    },
+    "0x008FAD26": {
+      "find": "(uint32_t)(eax)",
+      "replace": "(uint32_t)rt_wide_target_w(eax)",
+      "reason": "GUI filter (battle transition) 0x008FAB80: size of its render target, from the size of the screen."
+    },
+    "0x008FAD4A": {
+      "find": "(uint32_t)(ecx)",
+      "replace": "(uint32_t)rt_wide_target_h(ecx)",
+      "reason": "GUI filter (battle transition) 0x008FAB80: size of its render target, from the size of the screen."
+    },
+    "0x00905B93": {
+      "find": "(uint32_t)(eax)",
+      "replace": "(uint32_t)rt_wide_ui_half(eax, 640u)",
+      "reason": "UI camera 0x00905B80: half the UI width; the UI stays 1280 x 720."
+    },
+    "0x00905BA1": {
+      "find": "(uint32_t)(eax)",
+      "replace": "(uint32_t)rt_wide_ui_half(eax, 360u)",
+      "reason": "UI camera 0x00905B80: half the UI height."
+    },
+    "0x00905BC2": {
+      "find": "M32((uint32_t)(0x10AA950u))",
+      "replace": "rt_bits(g_rt_wide.stretch)",
+      "reason": "UI camera 0x00905B80: its distance, so the 1280 units cover the 16:9 middle of a wider screen."
+    },
+    "0x009461AF": {
+      "find": "(int32_t)eax",
+      "replace": "(int32_t)rt_wide_or(eax, 1280u)",
+      "reason": "UI layout 0x009460B0: laid out at 1280 x 720, not at the size of the screen."
+    },
+    "0x009461D0": {
+      "find": "(int32_t)eax",
+      "replace": "(int32_t)rt_wide_or(eax, 720u)",
+      "reason": "UI layout 0x009460B0: laid out at 1280 x 720, not at the size of the screen."
+    },
+    "0x0094C926": {
+      "find": "uint32_t v_ = eax",
+      "replace": "uint32_t v_ = rt_wide_clip_y(eax)",
+      "reason": "Enemy intel 0x0094C890, clip rectangle in UI pixels: height."
+    },
+    "0x0094C92C": {
+      "find": "uint32_t v_ = eax",
+      "replace": "uint32_t v_ = rt_wide_or(eax, g_rt_wide.width)",
+      "reason": "Enemy intel 0x0094C890, clip rectangle: width."
+    },
+    "0x0094C92D": {
+      "find": "uint32_t v_ = 0x1F0u",
+      "replace": "uint32_t v_ = rt_wide_clip_y(0x1F0u)",
+      "reason": "Enemy intel 0x0094C890, clip rectangle in UI pixels: y."
+    },
+    "0x00A054EF": {
+      "find": "xmm0_.u[0]",
+      "replace": "rt_wide_minimap_x(xmm0_.f[0])",
+      "reason": "Minimap 0x00A05290: x of its centre."
+    },
+    "0x00A0567C": {
+      "find": "ST(0) * (double)MF32((uint32_t)(esp + 0x20Cu))",
+      "replace": "rt_wide_or_d(ST(0) * (double)MF32((uint32_t)(esp + 0x20Cu)), 360.0)",
+      "reason": "Minimap 0x00A05290: half height of the UI."
+    },
+    "0x00A68E47": {
+      "find": "uint32_t v_ = ecx",
+      "replace": "uint32_t v_ = rt_wide_or(ecx, 0x2000u)",
+      "reason": "Clip rectangle 0x00A68B70: width."
+    },
+    "0x00A68EBA": {
+      "find": "uint32_t v_ = edx",
+      "replace": "uint32_t v_ = rt_wide_or(edx, 1u)",
+      "reason": "Clip rectangle 0x00A68B70: x."
+    },
+    "0x00CE2C83": {
+      "find": "M32((uint32_t)(0x114CF9Cu))",
+      "replace": "rt_bits(g_rt_wide.canvas * 0.5f)",
+      "reason": "Vfx BaseCamera defaults: centre x, half the width of the 2D canvas (640)."
+    },
+    "0x00CE2C8B": {
+      "find": "M32((uint32_t)(0x10CB154u))",
+      "replace": "rt_bits(g_rt_wide.aspect16)",
+      "reason": "Default camera aspect, 16/9 constant at 0x010CB154, in 0x00CE2C80 (Vfx BaseCamera defaults)."
+    },
+    "0x00CE2D0C": {
+      "find": "(uint32_t)0x500u",
+      "replace": "(uint32_t)(int32_t)g_rt_wide.canvas",
+      "reason": "Vfx BaseCamera defaults: width of the 2D canvas (1280)."
+    },
+    "0x00CE3663": {
+      "find": "M32((uint32_t)(0x10CB154u))",
+      "replace": "rt_bits(g_rt_wide.aspect16)",
+      "reason": "Default camera aspect, 16/9 constant at 0x010CB154, in 0x00CE35F0 (Vfx BaseCamera)."
+    },
+    "0x00E85212": {
+      "find": "(uint32_t)0x500u",
+      "replace": "(uint32_t)rt_wide_or(0x500u, g_rt_wide.width)",
+      "reason": "Graphics settings 0x00E851C0: default size 1280 x 720."
+    },
+    "0x00E8521C": {
+      "find": "(uint32_t)0x2D0u",
+      "replace": "(uint32_t)rt_wide_or(0x2D0u, g_rt_wide.height)",
+      "reason": "Graphics settings 0x00E851C0: default size 1280 x 720."
+    },
+    "0x00E8522E": {
+      "find": "xmm0_.u[0]",
+      "replace": "rt_wide_or(xmm0_.u[0], rt_bits(1.0f / g_rt_wide.aspect))",
+      "reason": "Graphics settings 0x00E851C0: height / width (0.5625)."
+    },
+    "0x00E85236": {
+      "find": "(uint32_t)0x500u",
+      "replace": "(uint32_t)rt_wide_or(0x500u, g_rt_wide.width)",
+      "reason": "Graphics settings 0x00E851C0: default size 1280 x 720."
+    },
+    "0x00E85240": {
+      "find": "(uint32_t)0x2D0u",
+      "replace": "(uint32_t)rt_wide_or(0x2D0u, g_rt_wide.height)",
+      "reason": "Graphics settings 0x00E851C0: default size 1280 x 720."
+    },
+    "0x00E85252": {
+      "find": "xmm0_.u[0]",
+      "replace": "rt_wide_or(xmm0_.u[0], rt_bits(1.0f / g_rt_wide.aspect))",
+      "reason": "Graphics settings 0x00E851C0: height / width (0.5625)."
+    },
+    "0x00EC1E70": {
+      "find": "TL32((uint32_t)(0x26E5168u))",
+      "replace": "rt_wide_or(TL32((uint32_t)(0x26E5168u)), 0u)",
+      "reason": "\"Was a size given?\" says no when only the width or only the height differs from 1280 x 720."
+    },
+    "0x00EC1E7C": {
+      "find": "TL32((uint32_t)(0x26E516Cu))",
+      "replace": "rt_wide_or(TL32((uint32_t)(0x26E516Cu)), 0u)",
+      "reason": "See 0x00EC1E70."
+    },
+    "0x00FEE4F8": {
+      "find": "xmm0_.u[0]",
+      "replace": "rt_wide_aspect_bits(xmm0_.u[0])",
+      "reason": "0x00FEE4E0: width / height of a size, used as the aspect of a view."
+    },
+    "0x01008E9D": {
+      "find": "xmm0_.u[0]",
+      "replace": "rt_bits(xmm0_.f[0] / g_rt_wide.stretch)",
+      "reason": "Movie quad 0x01008E00: left and right edge, 16:9 in the middle."
+    },
+    "0x01008EE8": {
+      "find": "xmm0_.u[0]",
+      "replace": "rt_bits(xmm0_.f[0] / g_rt_wide.stretch)",
+      "reason": "Movie quad 0x01008E00: left and right edge, 16:9 in the middle."
+    },
+    "0x01008F33": {
+      "find": "xmm0_.u[0]",
+      "replace": "rt_bits(xmm0_.f[0] / g_rt_wide.stretch)",
+      "reason": "Movie quad 0x01008E00: left and right edge, 16:9 in the middle."
+    },
+    "0x01008F7B": {
+      "find": "xmm0_.u[0]",
+      "replace": "rt_bits(xmm0_.f[0] / g_rt_wide.stretch)",
+      "reason": "Movie quad 0x01008E00: left and right edge, 16:9 in the middle."
+    }
   }
 }

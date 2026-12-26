@@ -2,6 +2,7 @@
 #pragma once
 
 #include "rt_table.h"
+#include "../graphics/widescreen.h"
 
 /* Code nobody wrote by hand: labels without a goto, flags without a reader, conditions in double parentheses. */
 #pragma clang diagnostic ignored "-Wunused-label"

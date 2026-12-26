@@ -237,10 +237,14 @@ public final class SettingsPanel {
                 refresh.run();
             });
 
-        sectionLabel(act, card, "Aspect Ratio", null, inGame, false, false);
-        addChipRow(act, card, new String[] { "16:9 Fit", "Fill / Stretch" }, s.aspectMode(), idx -> {
+        sectionLabel(act, card, "Aspect Ratio",
+            "Widescreen Hor+ shows more of the world on the left and right of screens wider than 16:9, without stretching. It costs some FPS and needs a restart. Menus, HUD and movies stay 16:9 in the middle.",
+            inGame, false, false);
+        addChipRow(act, card, new String[] { "16:9 Fit", "Fill / Stretch", "Widescreen Hor+" }, s.aspectMode(), idx -> {
+            boolean restart = (idx == AppSettings.ASPECT_HOR_PLUS) != (s.aspectMode() == AppSettings.ASPECT_HOR_PLUS);
             s.setAspectMode(idx);
-            notifyLive(cb);
+            if (restart) notifyRestart(act, inGame, cb, "Widescreen Hor+");
+            else notifyLive(cb);
             refresh.run();
         });
 

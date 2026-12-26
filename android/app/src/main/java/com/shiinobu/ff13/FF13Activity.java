@@ -68,6 +68,7 @@ public class FF13Activity extends SDLActivity {
     private LayoutEditor layoutEditor;
     private boolean menuPaused = false;
     private boolean inLayoutEditor = false;
+    private boolean horPlus = false; // this session renders wider than 16:9
 
     private AudioManager audioManager;
     private AudioFocusRequest audioFocusRequest;
@@ -131,6 +132,7 @@ public class FF13Activity extends SDLActivity {
         FF13Log.mergePendingNativeSession(FF13Log.resolveLogDir(this, settings));
         FF13Log.recordProcessExitReasons(this, settings);
         settings.applyEnvToProcess(this);
+        applyHorPlus();
         CheatGate.get(this).applyEnvToProcess();
         GpuDrivers.applyToGame(this, settings);
 
@@ -357,6 +359,35 @@ public class FF13Activity extends SDLActivity {
         } catch (UnsatisfiedLinkError ignored) {}
     }
 
+    /** Size of the game window in landscape. Android keeps it away from the front camera. */
+    private int[] windowSize() {
+        android.view.Display d = getWindowManager().getDefaultDisplay();
+        DisplayMetrics dm = new DisplayMetrics();
+        d.getRealMetrics(dm);
+        int camera = 0;
+        if (Build.VERSION.SDK_INT >= 29 && d.getCutout() != null) {
+            android.view.DisplayCutout c = d.getCutout();
+            camera = dm.widthPixels > dm.heightPixels
+                ? c.getSafeInsetLeft() + c.getSafeInsetRight() : c.getSafeInsetTop() + c.getSafeInsetBottom();
+        }
+        return new int[] { Math.max(dm.widthPixels, dm.heightPixels) - camera, Math.min(dm.widthPixels, dm.heightPixels) };
+    }
+
+    /** Widescreen Hor+: the game renders in the shape of its window. Screens that are not wider than 16:9 stay as they are. */
+    private void applyHorPlus() {
+        int[] win = windowSize();
+        horPlus = settings.aspectMode() == AppSettings.ASPECT_HOR_PLUS && win[0] * 9 > win[1] * 16 * 1.01f;
+        try {
+            android.system.Os.setenv("FF13_WIDE", horPlus ? "1" : "0", true);
+            if (!horPlus) return;
+            int width = Math.round((float) settings.resHeight() * win[0] / win[1] / 8f) * 8;
+            android.system.Os.setenv("FF13_WIDTH", String.valueOf(width), true);
+        } catch (android.system.ErrnoException e) {
+            horPlus = false;
+            android.util.Log.e("FF13Activity", "Hor+ not applied", e);
+        }
+    }
+
     private int lastSurfaceBufW = 0;
     private int lastSurfaceBufH = 0;
 
@@ -370,7 +401,15 @@ public class FF13Activity extends SDLActivity {
 
         int viewW, viewH;
         RelativeLayout.LayoutParams slp;
-        if (settings.aspectMode() == AppSettings.ASPECT_16_9_FIT) {
+        if (horPlus) { // until the restart, whatever is chosen now
+            int[] win = windowSize();
+            viewW = win[0];
+            viewH = win[1];
+            slp = new RelativeLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            );
+        } else if (settings.aspectMode() != AppSettings.ASPECT_FILL) {
             int fitW = Math.min(sw, Math.round(sh * 16f / 9f));
             int fitH = Math.min(sh, Math.round(sw * 9f / 16f));
             viewW = fitW;
