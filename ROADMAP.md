@@ -4,7 +4,7 @@
 > **Target Binary:** `D:\[[ Game Instal ]]\Final Fantasy XIII\white_data\prog\win\bin\ffxiiiimg.exe`  
 > **SHA-256:** `0E48F3F374A28958493BE97A77A76764E33854F92714FE7CFBB01E12D606EB75`  
 > **Arsitektur:** `PE32` (`x86` 32-bit), MSVC 9.0 (CRT static), Fixed `ImageBase = 0x00400000`, `EntryRVA = 0x00C13B3C` (`VA 0x01013B3C`), `BaseReloc = 0`, `TLS = []`  
-> **Terakhir Diperbarui:** `2026-12-23`
+> **Terakhir Diperbarui:** `2026-12-27`
 
 ---
 
@@ -449,6 +449,13 @@ Semua jumlah dan nama fungsi di bawah **diukur langsung** dari Import Directory 
   - [x] **Pengelola save di launcher** (M7.4).
   - [x] **ThinLTO dan PGO untuk `libdxvk_d3d9.so`:** tidak menaikkan FPS di Redmi (`47,12` lawan `47,13`, lalu `47,23` lawan `47,16`). Dikembalikan ke `-O2` biasa atas keputusan user.
   - [x] **Battle otomatis di Redmi:** `3/3` menang di Beta 29, `46,8-48,5 FPS`.
+  - [x] **Widescreen Hor+ (pilihan manual di Rasio Layar, permintaan user):** dunia lebih luas di layar lebih lebar dari 16:9, HUD dan menu tetap 16:9 di tengah. PC: lapangan, menu, battle, dan movie benar. Redmi: `45,3 FPS` (16:9 `52`), LSFG 2x `35 -> 74`. Mode 16:9 tidak melambat (`51,75` lawan `51,86`). Tepi menu masih memperlihatkan dunia game.
+  - [x] **Cheat Tujuh Aksesori (#R103):** slot 5-7 di halaman kedua layar Equipment. PC: bonusnya terhitung, bisa dipasang dari menu, dan dilepas saat cheat mati. Redmi: tombolnya jalan.
+  - [~] **Efek suara terlalu keras dibanding musik (momoka_113):** jalur gema `13 dB` terlalu keras, disamakan dengan XAudio2 asli. Terukur di PC, belum didengar tester.
+  - [x] **Snap di editor tombol (momoka_113)** dan **tombol setelan lebih besar (#R103):** dilihat langsung di Redmi.
+  - [x] **`[perf-cpu]` di log:** kecepatan CPU dan batasnya, untuk membuktikan HP panas.
+  - [~] **Patah-patah dengan driver Turnip (#R96, #R102):** pre-compile GPL menyiapkan bentuk shader yang tidak pernah dipakai game (`0` dari `12.679` pipeline). Semua profil Turnip kini memakai cache bawaan (Hybrid), dan pre-compile GPL lama tidak lagi dianggap siap. Aturan `17/17`. Redmi dengan Turnip R8: `288-298` pipeline per sesi, masing-masing `0,4 ms` (tester sebelumnya `7-25 ms`), `1-2` frame di atas `100 ms`, battle tanpa patah. Menunggu Adreno 7xx/8xx.
+  - [x] **APK ARMv8.0 Beta 30:** jalan di Redmi, satu battle menang di `29,5 FPS` (batas 30). Belum di HP ARMv8.0 sungguhan.
 
 ### Rencana Berikutnya
 
@@ -530,3 +537,4 @@ Setiap item di bawah **dilarang ditebak** — wajib diisi setelah diukur di mile
 | `2026-12-23` | Sesi 30 | **Beta 28 — SKIP, APK ARMv8.0, Batas Waktu LSFG & Pencatat Beku** | SKIP satu tap lewat runtime, APK `-ArmV80` dan cek CPU, peringatan LSFG, shader objek tampil didahulukan di PowerVR, semua tunggu LSFG dibatasi, kunci device DXVK lebih ringan, pencatat `[freeze]`. Thread D3D9 dikaji dan tidak dikerjakan. Beku saat boot terbukti GPU crash (`VK_ERROR_DEVICE_LOST`), antrean kirim DXVK mengunci dirinya sendiri sesudahnya. Latar judul hitam ditelusuri tanpa hasil dan ditunda. | APK biasa `124.92 MB` dan ARMv8.0 `124.97 MB` (`code 28`, `exit code 0`); live di Redmi `2209116AG`: judul, lapangan, LSFG, minimalkan. Battle di build ini, Mali, PowerVR, dan HP ARMv8.0 belum diuji. |
 | `2026-12-23` | Sesi 31 | **Lisensi GPLv3 & Kode Turunan `Skyrim_Android` Ditulis Ulang** | Lifter (`lift_core.py`), pembantu CPU, heap, mixer audio, generator jembatan D3D9, dan penemuan fungsi kini kode sendiri. DXVK dan SDL2 dibangun dari sumber resminya. Atribusi DXVK, AMD FSR, dan XRC dilengkapi, teks lisensi ikut di APK. Riwayat git dibersihkan dari kode lama (`176` commit, tidak ada yang hilang). Dua bug lama ketemu: `free` ganda merusak heap, dan generator D3D9 usang. | Hasil lift `73/73` berkas sama persis, `difftest 62/62`, build Android dan Windows `exit code 0`. Redmi `2209116AG`: `45,9 -> 46,8` FPS. Belum diuji di Mali, PowerVR, HP ARMv8.0, dan battle. |
 | `2026-12-24` | Sesi 32 | **Laporan Beta 26–28, Paket Shader Satu Bentuk & Pemulihan GPU Crash** | Log 10 tester dibaca. Slot clip plane terbukti menggeser mask binding, jadi sebagian besar seed tidak pernah cocok di GPU non-ARM; aturan bersama di `ff13_pipeline_form.h`, alat `merge_shader_seed.py`, seed baru, marker `Full-v13`. Antrean kirim DXVK diperbaiki dan game dibuka ulang otomatis. Kebijakan memori hemat untuk PanVK umum. Saran APK biasa di HP baru. | Uji kode DXVK asli di PC `99,5-100%`; uji antrean `175/175`; penggantian seed `7/7`; kebijakan GPU `21/21`; build Android `exit code 0`. Redmi (Android 17): pipeline saat masuk area `81-92` -> `12-25`, `100/100` peluncuran, LSFG 2x dan minimise lolos. |
+| `2026-12-27` | Sesi 33 | **Beta 30 (calon 1.0) — Laporan Beta 29 & Fitur Permintaan** | Widescreen Hor+ (pilihan manual), cheat Tujuh Aksesori, snap di editor tombol, tombol setelan lebih besar, jalur gema audio disamakan dengan XAudio2 asli, `[perf-cpu]`. `lift.py` mendukung `site_patches`. | `difftest 62/62`, build pemeriksa register `0` pelanggaran, build Windows dan Android (biasa dan ARMv8.0) `exit code 0`. Redmi: 16:9 `51,75` lawan `51,86 FPS`, Hor+ `45,3`. Battle dengan APK ARMv8.0 menang. Turnip R8 di Redmi lancar. |
