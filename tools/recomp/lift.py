@@ -121,8 +121,17 @@ def read_only_data(pe: PE32, iat_end: int) -> lift_opt.ReadOnly:
     raise ValueError(f"no section holds the import table end {iat_end:#x}")
 
 
-def make_lifter(guest: lift_core.GuestImage, host_overrides: set[int] = frozenset()):
-    """The game's lifter class. tools/verify/difftest.py tests the same class."""
+def load_site_patches(overrides: dict) -> dict[int, tuple[str, str]]:
+    """overrides.json, site_patches: at one instruction, a value in the C text is replaced by another expression.
+
+    Only expressions, never statements: the control flow stays the same, so the PGO profile of the function stays valid.
+    """
+    return {int(va, 16): (p["find"], p["replace"]) for va, p in overrides.get("site_patches", {}).items()}
+
+
+def make_lifter(guest: lift_core.GuestImage, host_overrides: set[int] = frozenset(),
+                site_patches: dict[int, tuple[str, str]] | None = None, patched: set[int] | None = None):
+    """The game's lifter class. tools/verify/difftest.py tests the same class. patched collects the used patches."""
     from capstone import x86 as cs_x86
 
     class FF13Lifter(lift_core.Lifter):
@@ -140,7 +149,15 @@ def make_lifter(guest: lift_core.GuestImage, host_overrides: set[int] = frozense
         def lift(self, i):
             if i.mnemonic == "pause":
                 return ["RT_PAUSE();"]
-            return super().lift(i)
+            lines = super().lift(i)
+            if site_patches and i.address in site_patches:
+                find, replace = site_patches[i.address]
+                if sum(line.count(find) for line in lines) != 1:
+                    raise ValueError(f"site patch {i.address:#x}: {find!r} is not there exactly once: {lines}")
+                lines = [line.replace(find, replace) for line in lines]
+                if patched is not None:
+                    patched.add(i.address)
+            return lines
 
         def emit(self):
             lines = super().emit()
@@ -278,14 +295,20 @@ def main() -> int:
     overrides_path = Path(args.config).parent / "overrides.json"
     host_override_vas: set[int] = set()
     wrap_override_vas: set[int] = set()
+    renamed_vas: set[int] = set()
+    site_patches: dict[int, tuple[str, str]] = {}
+    patched: set[int] = set()
     if overrides_path.is_file():
         ov = json.loads(overrides_path.read_text(encoding="utf-8"))
         for va_hex in ov.get("host_overrides", {}).keys():
             host_override_vas.add(int(va_hex, 16))
-        for va_hex in ov.get("wrap_overrides", {}).keys():
+        for va_hex, entry in ov.get("wrap_overrides", {}).items():
             wrap_override_vas.add(int(va_hex, 16))
+            if entry.get("after_profile"):
+                renamed_vas.add(int(va_hex, 16))
+        site_patches = load_site_patches(ov)
 
-    FF13Lifter = make_lifter(guest, host_override_vas)
+    FF13Lifter = make_lifter(guest, host_override_vas, site_patches, patched)
     total_in = len(funcs)
     print(f"Lifting {total_in} functions into {args.files} C chunks -> {out_dir}", flush=True)
 
@@ -328,6 +351,10 @@ def main() -> int:
         newly_rejected = next_rejected
         rnd += 1
 
+    if patched != set(site_patches):
+        print(f"ERROR: site patches never reached: {[hex(va) for va in sorted(set(site_patches) - patched)]}", file=sys.stderr)
+        return 3
+
     names = sorted(good)
     abi_stats = None
     if not args.plain:
@@ -358,7 +385,11 @@ def main() -> int:
     # Emit header, chunk C files, dispatch table, rejected JSON, and IAT table.
     lift_core.write_if_changed(
         str(out_dir / "funcs_ff13.h"),
-        '#pragma once\n#include "x86.h"\n' + "".join(f"void f_{fa:X}(CPU *c);\n" for fa in names),
+        '#pragma once\n#include "x86.h"\n'
+        # clang stops when a function no longer has the shape in the PGO profile. A wrapper that is newer than the
+        # profile would take the name of the function it wraps, so it gets its own.
+        + "".join(f"#define f_{fa:X} w_{fa:X}\n" for fa in sorted(renamed_vas & set(names)))
+        + "".join(f"void f_{fa:X}(CPU *c);\n" for fa in names),
     )
 
     lo, hi = names[0], names[-1] + 1
