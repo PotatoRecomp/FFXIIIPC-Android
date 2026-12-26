@@ -1408,7 +1408,8 @@ public final class SettingsPanel {
         LinearLayout row = new LinearLayout(ctx);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(ctx, 2), dp(ctx, 7), dp(ctx, 2), dp(ctx, 5));
+        row.setPadding(dp(ctx, 2), dp(ctx, 4), dp(ctx, 2), dp(ctx, 4));
+        row.setMinimumHeight(dp(ctx, 52)); // the whole row switches, so a finger does not have to hit the pill
 
         LinearLayout titleRow = new LinearLayout(ctx);
         titleRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -1434,8 +1435,8 @@ public final class SettingsPanel {
 
         final boolean[] state = new boolean[] { checked };
         LinearLayout pill = buildTogglePill(ctx, state[0]);
-        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(dp(ctx, 64), dp(ctx, 28));
-        plp.leftMargin = dp(ctx, 8);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(dp(ctx, 72), dp(ctx, 34));
+        plp.leftMargin = dp(ctx, 20); // away from the (i) button
         row.addView(pill, plp);
 
         View.OnClickListener flip = v -> {
