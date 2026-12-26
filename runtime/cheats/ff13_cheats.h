@@ -37,6 +37,7 @@ typedef struct {
     int game_speed_pct; /* 100..400 (100=1.00x, 125=1.25x, ..., 400=4.00x; FMV auto-bypass) */
     int quick_shift;    /* 0=Off, 1=Short first Paradigm Shift (0x010A519C form_change02) */
     int better_camera;  /* 0=Off, 1=Center field camera exploration offset (0x00636090) */
+    int seven_accessories; /* 0=Off, 1=Accessory slots 5..7 on a second page of the Equipment screen (rt_accessories.c) */
 } RtCheatOpts;
 
 /* Initialize Cheat Gate from FF13_CHEAT_* environment variables (safe to call once at boot). */
@@ -53,6 +54,13 @@ void rt_cheat_get_opts(RtCheatOpts *out);
 
 /* Fast check: 1 if Master Cheat Gate is currently active, 0 otherwise. */
 int rt_cheat_is_gate_active(void);
+
+/* 1 while the gate and the seven accessories are on (game thread). */
+int rt_cheat_seven_accessories(void);
+
+/* Page of the Equipment screen: 0 = slots 1..4, 1 = slots 5..7, -1 = the screen is not up or the cheat is off. */
+int  rt_accessories_page(void);
+void rt_accessories_switch_page(void);
 
 /* Write a compact single-line summary ("OFF" or "ON(God,OHK,Spd=2.00x,...)") into out. */
 void rt_cheat_format_summary(char *out, size_t out_sz);

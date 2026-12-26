@@ -128,6 +128,7 @@ add_library(main SHARED
     "${FF13_ROOT}/runtime/loader/xrc_crt_zlib_overrides.c"
     "${FF13_ROOT}/runtime/loader/xrc_bvh_simd_overrides.c"
     "${FF13_ROOT}/runtime/cheats/ff13_cheats.c"
+    "${FF13_ROOT}/runtime/cheats/rt_accessories.c"
     "${FF13_ROOT}/runtime/loader/main.c"
     "${FF13_ROOT}/runtime/loader/entry_android.c"
     "${FF13_ROOT}/runtime/platform/platform_sdl.c"

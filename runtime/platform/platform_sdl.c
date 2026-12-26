@@ -380,7 +380,7 @@ Java_com_shiinobu_ff13_FF13Activity_nativeSetCheatOpts(
         jboolean god_mode, jboolean one_hit_kill, jint damage_mult,
         jboolean max_stats, jboolean max_gil, jboolean max_cp,
         jint cp_mult, jint item_drops, jboolean inf_tp,
-        jint game_speed_pct, jboolean quick_shift, jboolean better_camera) {
+        jint game_speed_pct, jboolean quick_shift, jboolean better_camera, jboolean seven_accessories) {
     (void)env; (void)cls;
     RtCheatOpts o;
     o.master_enabled = master_enabled ? 1 : 0;
@@ -397,7 +397,20 @@ Java_com_shiinobu_ff13_FF13Activity_nativeSetCheatOpts(
     o.game_speed_pct = (int)game_speed_pct;
     o.quick_shift    = quick_shift ? 1 : 0;
     o.better_camera  = better_camera ? 1 : 0;
+    o.seven_accessories = seven_accessories ? 1 : 0;
     rt_cheat_set_opts(&o);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_shiinobu_ff13_FF13Activity_nativeAccessoryPage(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    return rt_accessories_page();
+}
+
+JNIEXPORT void JNICALL
+Java_com_shiinobu_ff13_FF13Activity_nativeSwitchAccessoryPage(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    rt_accessories_switch_page();
 }
 
 JNIEXPORT void JNICALL

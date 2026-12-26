@@ -1183,6 +1183,14 @@ public final class SettingsPanel {
                 notifyLive(cb);
                 refresh.run();
             });
+
+        addToggle(act, qolCard, "Seven Accessories",
+            "Opens all four accessory slots and adds three more for each character. In the Equipment menu, tap the button at the top (L3 on a gamepad) to switch between slots 1-4 and 5-7. Turning this off puts the extra accessories back into your items the next time you open the menu.",
+            true, false, false, cg.sevenAccessories(), v -> {
+                cg.setSevenAccessories(v);
+                notifyLive(cb);
+                refresh.run();
+            });
         if (!gateOn) setSectionEnabled(qolCard, false);
 
         // Reset All Cheats button card

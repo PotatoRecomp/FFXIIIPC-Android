@@ -55,7 +55,10 @@ public class FF13Activity extends SDLActivity {
                                                     boolean godMode, boolean oneHitKill, int damageMult,
                                                     boolean maxStats, boolean maxGil, boolean maxCp,
                                                     int cpMult, int itemDrops, boolean infTp,
-                                                    int gameSpeedPct, boolean quickShift, boolean betterCamera);
+                                                    int gameSpeedPct, boolean quickShift, boolean betterCamera,
+                                                    boolean sevenAccessories);
+    public static native int     nativeAccessoryPage();
+    public static native void    nativeSwitchAccessoryPage();
     public static native void    nativeDumpCheatStats(String reason);
     public static native void    nativeFlushLog();
 

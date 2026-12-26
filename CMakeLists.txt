@@ -87,6 +87,7 @@ set(FF13_RUNTIME_SOURCES
     runtime/loader/xrc_crt_zlib_overrides.c
     runtime/loader/xrc_bvh_simd_overrides.c
     runtime/cheats/ff13_cheats.c
+    runtime/cheats/rt_accessories.c
     runtime/loader/main.c
     runtime/win32/kernel32.c
     runtime/win32/user32.c

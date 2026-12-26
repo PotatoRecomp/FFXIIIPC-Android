@@ -635,6 +635,41 @@
     "0x00636090": {
       "symbol": "FieldCamera_SelectRecord_CheatGate",
       "reason": "Isolated Cheat Gate (runtime/cheats/ff13_cheats.c): records original fieldcamera.wdb word 3 angle offsets for reversible Better Camera centering."
+    },
+    "0x00B6BF60": {
+      "symbol": "Party_GetEquip",
+      "reason": "Seven accessories (rt_accessories.c): cdecl(out, char, slot): reads [record + 0xD88 + slot * 4]. Slot 0 is the weapon, 1..7 accessories, of which the game uses 4. The Equipment screen gets slots 5..7 while their page is up.",
+      "after_profile": true
+    },
+    "0x00B6BE30": {
+      "symbol": "Party_SetEquip",
+      "reason": "Seven accessories (rt_accessories.c): cdecl(char, slot, item): writes [record + 0xD88 + slot * 4]. See 0x00B6BF60.",
+      "after_profile": true
+    },
+    "0x00B6BDB0": {
+      "symbol": "Party_AccessorySlotCount",
+      "reason": "Seven accessories (rt_accessories.c): cdecl(char): 1 + the accessory nodes of the Crystarium, at most 4. With the cheat on, the Equipment screen gets all of them.",
+      "after_profile": true
+    },
+    "0x00B4E410": {
+      "symbol": "Equip_BuildPassives",
+      "reason": "Seven accessories (rt_accessories.c): thiscall: passives of 8 equipment ids at +0x104 into lists that hold 7. More accessories wrote past them.",
+      "after_profile": true
+    },
+    "0x009A9840": {
+      "symbol": "EquipScreen_PreviewCandidate",
+      "reason": "Seven accessories (rt_accessories.c): thiscall: stats with the candidate in the chosen slot, [[this + 0xA0] + 0xE4].",
+      "after_profile": true
+    },
+    "0x009AABB0": {
+      "symbol": "EquipScreen_ShowMember",
+      "reason": "Seven accessories (rt_accessories.c): thiscall(member) ret 4: fills the rows of the Equipment screen. Called again after a page switch.",
+      "after_profile": true
+    },
+    "0x009B5720": {
+      "symbol": "MainMenu_Update",
+      "reason": "Seven accessories (rt_accessories.c): thiscall(dt) ret 4: runs once a frame while the main menu is up. [this + 0x84] is 0 inside a sub screen, [this + 0xA4] its index, 4 is Equipment.",
+      "after_profile": true
     }
   }
 }

@@ -176,6 +176,8 @@ public class TouchOverlayView extends View {
     private final RectF padToggleRect = new RectF();
     private final RectF menuBtnRect = new RectF();
     private final RectF hintRect = new RectF();
+    private final RectF accessoryRect = new RectF();
+    private int accessoryPage = -1; // -1: the Equipment screen is not up
     private String lastLsfgWarnShown = "";
     private int binkDummyTicks = 0;
     private int shaderPending = 0;
@@ -254,6 +256,7 @@ public class TouchOverlayView extends View {
                 if (binkDummyTicks > 0) userPausedDummyFmv = false;
                 binkDummyTicks = 0;
             }
+            try { accessoryPage = FF13Activity.nativeAccessoryPage(); } catch (UnsatisfiedLinkError ignored) {}
             try { shaderPending = Math.max(0, FF13Activity.nativeGetShaderCompilePending()); }
             catch (UnsatisfiedLinkError ignored) { shaderPending = 0; }
 
@@ -757,6 +760,12 @@ public class TouchOverlayView extends View {
                     if (listener != null) listener.onOpenMenu();
                     return true;
                 }
+                if (accessoryPage >= 0 && accessoryRect.contains(x, y)) {
+                    try { FF13Activity.nativeSwitchAccessoryPage(); } catch (UnsatisfiedLinkError ignored) {}
+                    accessoryPage ^= 1;
+                    invalidate();
+                    return true;
+                }
                 if (binkDummyTicks >= 4 && hintRect.contains(x, y)) {
                     skipDummyFmv();
                     return true;
@@ -992,7 +1001,11 @@ public class TouchOverlayView extends View {
 
         // 1b. Subtle Lite Edition hint when a missing FMV falls back to dummy Bink2 handle for >= 2s (4 ticks @ 2 Hz)
         if (!editMode && binkDummyTicks >= 4) {
-            drawLiteFmvHint(canvas, getWidth(), h);
+            drawPill(canvas, Lang.t("Lite Edition \u00B7 Tap SKIP"), hintRect, h * 0.86f, h * 0.050f, h);
+        }
+        if (!editMode && accessoryPage >= 0) {
+            String slots = accessoryPage == 0 ? "Accessories 1-4  \u21C4" : "Accessories 5-7  \u21C4";
+            drawPill(canvas, Lang.t(slots), accessoryRect, h * 0.24f, h * 0.085f, h);
         }
 
         float sw = Math.max(2.5f, h * 0.0038f);
@@ -1028,22 +1041,19 @@ public class TouchOverlayView extends View {
         }
     }
 
-    private void drawLiteFmvHint(Canvas canvas, float w, float h) {
-        final String hint = Lang.t("Lite Edition \u00B7 Tap SKIP");
+    /** Text in a box in the middle of the screen; rect receives where it is. */
+    private void drawPill(Canvas canvas, String text, RectF rect, float topY, float pillH, float h) {
         subTextPaint.setColor(0xFFFFD88A);
-        float tw = subTextPaint.measureText(hint);
         float padX = h * 0.022f;
-        float pillH = h * 0.050f;
-        float pillW = tw + padX * 2f;
-        float leftX = (w - pillW) * 0.5f;
-        float topY = h * 0.86f;
+        float pillW = subTextPaint.measureText(text) + padX * 2f;
+        float leftX = (getWidth() - pillW) * 0.5f;
         float corner = h * 0.018f;
-        hintRect.set(leftX, topY, leftX + pillW, topY + pillH);
-        canvas.drawRoundRect(hintRect, corner, corner, hudBgPaint);
-        canvas.drawRoundRect(hintRect, corner, corner, hudBorderPaint);
+        rect.set(leftX, topY, leftX + pillW, topY + pillH);
+        canvas.drawRoundRect(rect, corner, corner, hudBgPaint);
+        canvas.drawRoundRect(rect, corner, corner, hudBorderPaint);
         float cy = topY + pillH * 0.5f;
         float baseY = cy - (subTextPaint.descent() + subTextPaint.ascent()) * 0.5f;
-        canvas.drawText(hint, leftX + padX, baseY, subTextPaint);
+        canvas.drawText(text, leftX + padX, baseY, subTextPaint);
     }
 
     private void drawPerformanceOverlay(Canvas canvas, float w, float h) {

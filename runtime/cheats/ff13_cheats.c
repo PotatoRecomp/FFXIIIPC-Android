@@ -251,6 +251,7 @@ static RtCheatOpts cheat_sanitize_opts(const RtCheatOpts *in) {
     o.game_speed_pct = ((o.game_speed_pct + 12) / 25) * 25;
     o.quick_shift    = o.quick_shift ? 1 : 0;
     o.better_camera  = o.better_camera ? 1 : 0;
+    o.seven_accessories = o.seven_accessories ? 1 : 0;
     return o;
 }
 
@@ -280,6 +281,7 @@ static void cheat_format_opts(const RtCheatOpts *o, char *out, size_t out_sz) {
     if (o->game_speed_pct > 100)  APPEND_TAG("Spd=%d.%02dx", o->game_speed_pct / 100, o->game_speed_pct % 100);
     if (o->quick_shift)           APPEND_TAG("QuickShift");
     if (o->better_camera)         APPEND_TAG("BetterCam");
+    if (o->seven_accessories)     APPEND_TAG("Acc7");
     if (o->trace_log)             APPEND_TAG("Trace");
 #undef APPEND_TAG
     if (pos == 0) {
@@ -710,6 +712,7 @@ void rt_cheat_init_from_env(void) {
     o.game_speed_pct = cheat_env_int("FF13_CHEAT_SPEED", 100);
     o.quick_shift    = cheat_env_int("FF13_CHEAT_QUICK_SHIFT", 0);
     o.better_camera  = cheat_env_int("FF13_CHEAT_BETTER_CAM", 0);
+    o.seven_accessories = cheat_env_int("FF13_CHEAT_ACCESSORIES", 0);
 
     RtCheatOpts clean = cheat_sanitize_opts(&o);
     g_cheat_pending = clean;
@@ -746,6 +749,10 @@ void rt_cheat_get_opts(RtCheatOpts *out) {
 
 int rt_cheat_is_gate_active(void) {
     return __atomic_load_n(&g_cheat_gate_fast, __ATOMIC_RELAXED);
+}
+
+int rt_cheat_seven_accessories(void) {
+    return g_cheat_active.master_enabled && g_cheat_active.seven_accessories;
 }
 
 void rt_cheat_format_summary(char *out, size_t out_sz) {

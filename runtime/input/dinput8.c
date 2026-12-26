@@ -4,6 +4,7 @@
  * backed by Win32 keyboard/mouse state on Windows x64 (and SDL2/Android gamepad in M4).
  */
 #include "rt.h"
+#include "ff13_cheats.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -153,6 +154,14 @@ static void sample_dik_keyboard(uint8_t out[256]) {
     }
 }
 
+/* The same, and the left stick click (left Shift) also turns the page of the seven accessories in the Equipment screen. */
+static void sample_keys(uint8_t out[256]) {
+    static uint8_t s_stick_click = 0;
+    sample_dik_keyboard(out);
+    if (out[0x2A] && !s_stick_click && rt_accessories_page() >= 0) rt_accessories_switch_page();
+    s_stick_click = out[0x2A];
+}
+
 /* ---- IDirectInputDevice8A (32 COM slots) ---- */
 SHIM(didev_qi) {
     uint32_t ppv = ARG(2);
@@ -204,7 +213,7 @@ SHIM(didev_get_device_state) {
     memset(MEM + dst, 0, cb);
     if (d->kind == DI_DEV_KEYBOARD) {
         uint8_t ks[256];
-        sample_dik_keyboard(ks);
+        sample_keys(ks);
         uint32_t n = cb < 256u ? cb : 256u;
         memcpy(MEM + dst, ks, n);
     } else if (d->kind == DI_DEV_MOUSE) {
@@ -262,7 +271,7 @@ SHIM(didev_get_device_data) {
     uint32_t count = 0u;
     if (d && d->kind == DI_DEV_KEYBOARD && elem_sz >= 16u) {
         uint8_t cur[256];
-        sample_dik_keyboard(cur);
+        sample_keys(cur);
         for (uint32_t k = 0; k < 256u && count < cap; ++k) {
             if (cur[k] == d->prev_keys[k]) continue;
             if (buf) {

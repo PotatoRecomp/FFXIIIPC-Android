@@ -206,6 +206,10 @@ public final class CheatGate {
     public boolean betterCamera() { return getBool("better_camera", false); }
     public void setBetterCamera(boolean v) { putBool("better_camera", v); }
 
+    /** Accessory slots 5 to 7 on a second page of the Equipment screen. */
+    public boolean sevenAccessories() { return getBool("seven_accessories", false); }
+    public void setSevenAccessories(boolean v) { putBool("seven_accessories", v); }
+
     public synchronized void resetAll() {
         props.clear();
         props.setProperty("master_enabled", "false");
@@ -222,6 +226,7 @@ public final class CheatGate {
         props.setProperty("game_speed_pct", "100");
         props.setProperty("quick_shift", "false");
         props.setProperty("better_camera", "false");
+        props.setProperty("seven_accessories", "false");
         saveToDiskLocked();
     }
 
@@ -245,6 +250,7 @@ public final class CheatGate {
         if (spd > 100)            appendTag(sb, String.format(java.util.Locale.US, "Spd=%d.%02dx", spd / 100, spd % 100));
         if (quickShift())         appendTag(sb, "QuickShift");
         if (betterCamera())       appendTag(sb, "BetterCam");
+        if (sevenAccessories())   appendTag(sb, "Acc7");
         if (traceLog())           appendTag(sb, "Trace");
         return sb.length() == 0 ? "ON(none)" : "ON(" + sb + ")";
     }
@@ -271,6 +277,7 @@ public final class CheatGate {
         setenvSafe("FF13_CHEAT_SPEED",       Integer.toString(gameSpeedPct()));
         setenvSafe("FF13_CHEAT_QUICK_SHIFT", quickShift() ? "1" : "0");
         setenvSafe("FF13_CHEAT_BETTER_CAM",  betterCamera() ? "1" : "0");
+        setenvSafe("FF13_CHEAT_ACCESSORIES", sevenAccessories() ? "1" : "0");
     }
 
     /** Push live Cheat Gate state through JNI into running :game runtime. */
@@ -291,7 +298,8 @@ public final class CheatGate {
                 infTp(),
                 gameSpeedPct(),
                 quickShift(),
-                betterCamera()
+                betterCamera(),
+                sevenAccessories()
             );
         } catch (UnsatisfiedLinkError ignored) {
         }
