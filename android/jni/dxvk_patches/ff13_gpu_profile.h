@@ -105,7 +105,10 @@ struct GpuProfileConfig {
   bool             isTurnip;
   bool             isQualcommProprietary;
   bool             disableRobustness2;    /* ARM proprietary VBO sub-alloc zero-clamping guard */
-  bool             allowGpl;              /* Allow VK_EXT_graphics_pipeline_library if fastLinking=1 */
+  /* Allow VK_EXT_graphics_pipeline_library if fastLinking=1. Off for Turnip: its pre-compile builds each shader with
+   * all specialization constants 0, which none of the 12,679 pipelines of the seed use, so every pipeline was compiled
+   * during the game (400-1,150 per session, 7-20 ms each) and never recorded. The Hybrid path uses the seed. */
+  bool             allowGpl;
   bool             preferEtc2OverBc;      /* Force hardware BC->ETC2/EAC over uncompressed SW BC */
   bool             maliLegacyStrictD3d9;  /* strictPow=1, floatEmu=1, lenientClear=0, invPos=1, samplerSpec=1 */
   bool             maliModernFastD3d9;    /* Fast Mali Valhall/5th-Gen: lenientClear=1, floatEmu=0, strictPow=0 */
@@ -402,7 +405,7 @@ inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
         out.id                     = GPU_PROFILE_CUSTOM_TURNIP_KIMCHI;
         out.name                   = "Custom-Turnip-Kimchi";
         out.isTurnip               = true;
-        out.allowGpl               = true;
+        out.allowGpl               = false; /* see allowGpl */
         out.useMesaShaderCache     = true;
         return out;
 
@@ -410,7 +413,7 @@ inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
         out.id                     = GPU_PROFILE_CUSTOM_TURNIP_KIMCHI_GMEM;
         out.name                   = "Custom-Turnip-Kimchi-GMEM";
         out.isTurnip               = true;
-        out.allowGpl               = true;
+        out.allowGpl               = false; /* see allowGpl */
         out.useMesaShaderCache     = true;
         out.tuDebugHardcoded       = true;
         return out;
@@ -419,7 +422,7 @@ inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
         out.id                     = GPU_PROFILE_CUSTOM_TURNIP_KIMCHI_SYSMEM;
         out.name                   = "Custom-Turnip-Kimchi-SYSMEM";
         out.isTurnip               = true;
-        out.allowGpl               = true;
+        out.allowGpl               = false; /* see allowGpl */
         out.useMesaShaderCache     = true;
         out.tuDebugHardcoded       = true;
         return out;
@@ -428,7 +431,7 @@ inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
         out.id                     = GPU_PROFILE_CUSTOM_TURNIP_MRPURPLE;
         out.name                   = "Custom-Turnip-MrPurple";
         out.isTurnip               = true;
-        out.allowGpl               = true;
+        out.allowGpl               = false; /* see allowGpl */
         out.useMesaShaderCache     = true;
         return out;
 
@@ -436,7 +439,7 @@ inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
         out.id                     = GPU_PROFILE_CUSTOM_TURNIP_WEABCHAN;
         out.name                   = "Custom-Turnip-WeabChan";
         out.isTurnip               = true;
-        out.allowGpl               = true;
+        out.allowGpl               = false; /* see allowGpl */
         out.useMesaShaderCache     = true;
         out.tuDebugHardcoded       = str_contains_ci(in.customMetaName, "experimental");
         return out;
@@ -445,7 +448,7 @@ inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
         out.id                     = GPU_PROFILE_CUSTOM_TURNIP_WHITEBELYASH;
         out.name                   = "Custom-Turnip-Whitebelyash";
         out.isTurnip               = true;
-        out.allowGpl               = true;
+        out.allowGpl               = false; /* see allowGpl */
         out.useMesaShaderCache     = true;
         return out;
 
@@ -453,7 +456,7 @@ inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
         out.id                     = GPU_PROFILE_CUSTOM_TURNIP_NIHUI;
         out.name                   = "Custom-Turnip-Nihui";
         out.isTurnip               = true;
-        out.allowGpl               = true;
+        out.allowGpl               = false; /* see allowGpl */
         out.useMesaShaderCache     = true;
         return out;
 
@@ -461,7 +464,7 @@ inline GpuProfileConfig classify_gpu_profile(const GpuProfileInput& in) {
         out.id                     = GPU_PROFILE_CUSTOM_TURNIP_GENERIC;
         out.name                   = "Custom-Turnip-Generic";
         out.isTurnip               = true;
-        out.allowGpl               = true;
+        out.allowGpl               = false; /* see allowGpl */
         out.useMesaShaderCache     = true;
         return out;
 

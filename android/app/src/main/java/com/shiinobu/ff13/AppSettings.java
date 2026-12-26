@@ -1515,6 +1515,12 @@ public final class AppSettings {
         return HYBRID_MARKER_BASE + "[" + shaderConfigSignature() + "]";
     }
 
+    /** False where the game never uses GPL, whatever a pre-compile of an older version left behind (ff13_gpu_profile.h). */
+    private boolean usesGpl(Context ctx) {
+        GpuDrivers.Driver drv = GpuDrivers.find(ctx, gpuDriverId());
+        return dxvkGpl() && (drv == null || !drv.isTurnip());
+    }
+
     private boolean matchesGplMarker(Context ctx, String line) {
         return markerMatches(ctx, line, GPL_MARKER_BASE) || markerMatches(ctx, line, HYBRID_MARKER_BASE)
             || markerMatches(ctx, line, LEGACY_HYBRID_MARKER_BASE);
@@ -1577,7 +1583,7 @@ public final class AppSettings {
         File cacheBin = vkPipelineCacheFile(ctx);
         if (!cacheBin.isFile() || cacheBin.length() < 64L) return true;
         File done = gplPrecompileMarkerFile(ctx);
-        if (done.isFile() && matchesGplMarker(ctx, readFirstLine(done))) return false;
+        if (usesGpl(ctx) && done.isFile() && matchesGplMarker(ctx, readFirstLine(done))) return false;
         File hyb = gplHybridMarkerFile(ctx);
         if (hyb.isFile() && matchesHybridMarker(ctx, readFirstLine(hyb))) return false;
         return true;
@@ -1586,7 +1592,7 @@ public final class AppSettings {
     /** Marker line of the last pre-compile for this driver, or "" when there is none. */
     public String precompileDetail(Context ctx) {
         File done = gplPrecompileMarkerFile(ctx);
-        return readFirstLine(done.isFile() ? done : gplHybridMarkerFile(ctx));
+        return readFirstLine(usesGpl(ctx) && done.isFile() ? done : gplHybridMarkerFile(ctx));
     }
 
     public String gplPrecompileStatusLabel(Context ctx) {
@@ -1598,7 +1604,7 @@ public final class AppSettings {
         File cacheBin = vkPipelineCacheFile(ctx);
         boolean hasCache = cacheBin.isFile() && cacheBin.length() >= 64L;
         File done = gplPrecompileMarkerFile(ctx);
-        if (hasCache && done.isFile()) {
+        if (hasCache && usesGpl(ctx) && done.isFile()) {
             String line = readFirstLine(done);
             if (matchesGplMarker(ctx, line)) {
                 return Lang.t("Ready") + ovNote;

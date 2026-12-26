@@ -5,7 +5,7 @@
  * the same shader got different SPIR-V in each and the pre-built VkPipelineCache entries never matched
  * (Redmi Adreno 618: 0 of 47 shaders identical). A fixed table makes the SPIR-V the same everywhere.
  *
- * Hybrid path only. GPL Fast-Link (Turnip) keeps the upstream order: its existing caches stay valid, and
+ * Hybrid path only. GPL Fast-Link keeps the upstream order: its existing caches stay valid, and
  * on the same phone the fixed table made the first z016u entry worse (4,968 ms of compiles vs 224 ms).
  *
  * Changing the table changes every Hybrid shader: bump HYBRID_MARKER_BASE in AppSettings.java.

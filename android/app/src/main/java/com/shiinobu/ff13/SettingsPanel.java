@@ -711,7 +711,7 @@ public final class SettingsPanel {
         });
 
         addToggle(act, advBody, "Vulkan GPL Fast-Link",
-            "Uses VK_EXT_graphics_pipeline_library on Vulkan 1.3 / Turnip for stutter-free shader linking; automatically uses Hybrid Cache on Stock Vulkan 1.1/1.2.",
+            "Links shaders with VK_EXT_graphics_pipeline_library where the stock driver supports it. Turnip and all other drivers use the built-in shader cache, whatever is chosen here.",
             inGame, true, true, s.dxvkGpl(), v -> {
                 s.setDxvkGpl(v); notifyRestart(act, inGame, cb, "Vulkan GPL"); refresh.run();
             });
