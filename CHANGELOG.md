@@ -84,6 +84,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 - **PowerVR Characters Waited Behind Old Shaders ([dxvk_graphics_async.cpp](android/jni/dxvk_patches/dxvk_graphics_async.cpp), [ff13_gpu_profile.h](android/jni/dxvk_patches/ff13_gpu_profile.h)):** the async pipeline queue takes jobs that a draw asked for within the last `250 ms` first. `asyncVisibleFirst` is on for `Stock-PowerVR` only (policy test `5/5`). Not verified on a PowerVR phone.
 
 ### Changed
+- **README for players ([README.md](README.md)):** status, a benchmark of 24 phones, a short feature table, installation, mods, saves and how to report a problem. The build steps now work without the release key and the PGO profile, which are not in the repository. The internal notes (rules, roadmap, handoff) are local files now.
 - **Shorter Launcher, Separate Menus ([LauncherPanel.java](android/app/src/main/java/com/shiinobu/ff13/LauncherPanel.java), [SettingsPanel.java](android/app/src/main/java/com/shiinobu/ff13/SettingsPanel.java), [SavesPanel.java](android/app/src/main/java/com/shiinobu/ff13/SavesPanel.java)):** the two menus no longer show the same settings twice.
   - **Launcher:** about one and a half screens instead of seven. One card for the quality, every technical topic (game data, resolution, driver, frame pacing, `Lossless.dll`, file mods, shaders and DXVK) is one line with its present state and opens on a tap.
   - **In the game:** eight tabs for what is changed while playing. Resolution, MSAA, driver, frame pacing, DXVK, caches, log and reset are in the launcher only.
@@ -165,7 +166,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
   - `29/29` tests on a PC with a real save, among them cut zips and zips with foreign paths. Live on Redmi `2209116AG`: backup, restore, import and the share sheet work, content and date of the save stay the same, and a restore is refused while the game runs.
 - **Project License: GPLv3 ([LICENSE](LICENSE), [README.md](README.md), [LICENSES/README.md](LICENSES/README.md)):** `ff13-recomp` is now licensed under the GNU General Public License v3.0 (`GPL-3.0-only`). Third-party components keep their own licenses.
   - `LICENSES/` now names every component with its author and license, including DXVK, AMD FSR and XRC, whose texts were missing. The APK carries the texts in `assets/licenses/`.
-- **APK Signing Rule ([RULES.md](RULES.md), [.gitignore](.gitignore)):** Release APKs must be signed with our own release key, never with the debug key, and the build may not fall back to it. Beta keeps its current key so testers can update. The release key does not exist yet and `build_android.ps1` does not support it yet, so no Release APK may be published until then. `*.keystore` and `*.jks` are git-ignored.
+- **APK Signing Rule (`RULES.md`, [.gitignore](.gitignore)):** Release APKs must be signed with our own release key, never with the debug key, and the build may not fall back to it. Beta keeps its current key so testers can update. The release key does not exist yet and `build_android.ps1` does not support it yet, so no Release APK may be published until then. `*.keystore` and `*.jks` are git-ignored.
 - **APK for ARMv8.0 Phones ([build_android.ps1](tools/build/build_android.ps1), [CpuCheck.java](android/app/src/main/java/com/shiinobu/ff13/CpuCheck.java)):** `-ArmV80` builds `ff13-beta28-armv80-android-arm64.apk`. The normal APK needs ARMv8.2 and stopped with `SIGILL` (`CASALB`) on Snapdragon 680 and 685.
   - Confirmed on Snapdragon 680 (OPPO CPH2631): Beta 26 crashed, this APK runs at `29-38 FPS`.
   - All libraries scanned: newer instructions remain only in the runtime-checked `__aarch64_*` helpers. The normal APK uses them in more than `1,000` functions.
@@ -1203,14 +1204,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 ### Changed
 - Moved and renamed `docs/architecture.md` to root [ARCHITECTURE.md](ARCHITECTURE.md).
 - Temporarily added `/docs/` to [.gitignore](.gitignore) and untracked local research notes from Git while keeping them on disk.
-- Updated [RULES.md](RULES.md), [ROADMAP.md](ROADMAP.md), and [HANDOFF.md](HANDOFF.md) to reflect root `ARCHITECTURE.md`, `CHANGELOG.md`, `LICENSES/`, and git-ignored `docs/`.
+- Updated `RULES.md`, `ROADMAP.md`, and `HANDOFF.md` to reflect root `ARCHITECTURE.md`, `CHANGELOG.md`, `LICENSES/`, and git-ignored `docs/`.
 
 ---
 
 ## [M1-Standards] — 2026-12-17
 
 ### Added
-- Root [RULES.md](RULES.md) establishing mandatory directory, ground-truth, coding, verification, legal, and Git `Co-Authored-By:` trailer rules.
+- Root `RULES.md` establishing mandatory directory, ground-truth, coding, verification, legal, and Git `Co-Authored-By:` trailer rules.
 - `tools/paths.py` as the single source of truth for repository paths and verified target binary SHA-256.
 - `config/ff13/overrides.json` template for bring-up overrides and directory READMEs (`config/`, `tools/`, `tools/build/`, local `generated/`, local `build/`).
 

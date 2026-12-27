@@ -1,212 +1,213 @@
-# Final Fantasy XIII Static Recompilation (`ff13-recomp`)
+# Final Fantasy XIII for Android
 
-An unofficial native static recompilation port of **Final Fantasy XIII (PC)** (`ffxiiiimg.exe`) to 64-bit C/C++ for **Android ARM64** and **Windows x64**.
+An unofficial port of *Final Fantasy XIII* (PC, English) to Android (arm64).
 
-The game's x86-32 machine code (`ffxiiiimg.exe` and `bink2w32.dll`) is lifted ahead of time into portable C and compiled natively with Clang, paired with a custom HLE runtime for Win32, Direct3D 9 / D3DX9, XAudio2, DirectInput8, and Bink2. No dynamic CPU emulator or JIT runs at runtime.
+The game's x86 code is recompiled to C ahead of time on a PC and built into a native app. A runtime stands in for the parts of Windows the game needs, and [DXVK](https://github.com/doitsujin/dxvk) draws its Direct3D 9 graphics on Vulkan. Nothing is emulated on the phone.
+
+Port made by xu@shiinobu and coded by Claude and Antigravity.
 
 > [!NOTE]
-> This repository contains **no game assets, no game binaries, and no recompiled game code**. You must supply your own legally acquired PC installation of *Final Fantasy XIII*.
+> This repository contains no game assets and no game code. You need your own legally acquired PC copy of the game.
 >
-> This is an unofficial fan project and is not affiliated with or endorsed by Square Enix. *Final Fantasy XIII*, its characters, assets, and trademarks belong to Square Enix.
+> This is an unofficial fan project, not affiliated with or endorsed by Square Enix. Final Fantasy XIII, its characters and its logo belong to Square Enix.
 
-**Contents:** [Features](#features) · [Verified Performance](#verified-performance) · [Known Issues](#known-issues) · [Supported Game Data](#supported-game-data) · [Android Setup](#android-setup) · [Beta Channel](#beta-channel) · [Building from Source](#building-from-source) · [Documentation](#documentation) · [Credits & Licenses](#credits--licenses)
+**Contents:** [Status](#status) · [Benchmark](#benchmark) · [Features](#features) · [Getting started](#getting-started) · [Mods](#mods) · [Coming from the Beta](#coming-from-the-beta) · [Saves](#saves) · [Reporting a problem](#reporting-a-problem) · [Building](#building) · [Credits](#credits) · [License](#license)
 
----
+## Status
+
+**1.0** (December 2026) is the first release. Download it from [Releases](../../releases/latest).
+
+The game plays with sound, movies, saving and loading. Not every chapter has been played through yet.
+
+> [!WARNING]
+> **PowerVR GPUs** (for example Dimensity 7025): some phones play, others close at the start with an older GPU driver.
+>
+> **Cheats and mods** can change your save for good. Back it up first.
+
+### Known issues
+
+- Google Play Protect stops the installation, because the app targets an older Android version. Tap **More details**, then **Install anyway**.
+- PowerVR: parts of a character can appear a moment late in a new area while its shaders compile.
+- Turnip drivers can stutter in new areas on recent Snapdragon phones. The phone's own driver is smoother there.
+- Frame generation: characters can blur or flicker in fast moves when the real frame rate is low.
+- Widescreen: the main menu background, the battle results and the area names stay 16:9.
+- The title screen sometimes has a black background. Restart the game to bring the picture back.
+- After you minimise the game, go back through the recent apps. The app icon opens the launcher instead.
+- A long session on a hot phone can slow down.
+
+## Benchmark
+
+Real frame rate in 3D scenes, measured by the app in 155 play sessions on 24 phones (16 hours, Beta 18 to 30). Generated frames are not counted. "Slowest moments" is the frame rate that 5% of the frames stay at or below. Areas, settings and heat differ, so read it as a guide.
+
+All sessions with a chart: [FF13 benchmark](https://claude.ai/artifact/4jbhLp6L3me9xBkqkFj6Mn).
+
+**Without a cap, or with a cap of 60:**
+
+| Phone | Chip / GPU | Average | Slowest moments | Resolution | Version |
+|---|---|---|---|---|---|
+| POCO F8 Pro | Snapdragon 8 Elite / Adreno 830 | **58 fps** | 49 fps | 1080p | Beta 29 |
+| realme RMX3371 | Snapdragon 870 / Adreno 650 | **56 fps** | 49 fps | 720p | Beta 29 |
+| Xiaomi 15 | Snapdragon 8 Elite / Adreno 830 | **53 fps** | 45 fps | 1080p | Beta 29 |
+| Xiaomi 15T Pro | Dimensity 9400+ / Mali-G925 MC12 | **52 fps** | 40 fps | 720p | Beta 26 |
+| POCO X8 Pro | Dimensity 8500 / Mali-G720 | **52 fps** | 37 fps | 540p | Beta 22 to 25 |
+| POCO F6 | Snapdragon 8s Gen 3 / Adreno 735 | **44 fps** | 30 fps | 720p to 1080p | Beta 26 to 29 |
+| Infinix X6837 | Helio G99 / Mali-G57 MC2 | **40 fps** | 28 fps | 540p | Beta 22 to 28 |
+| Infinix X6876 | Dimensity 7300 / Mali-G615 MC2 | **37 fps** | 29 fps | 576p to 1080p | Beta 22 to 30 |
+| OPPO CPH2631 | Snapdragon 680 / Adreno 610 | **32 fps** | 22 fps | 240p to 360p | Beta 28 |
+| Infinix X6885 | Helio G99 / Mali-G57 MC2 | **32 fps** | 24 fps | 540p | Beta 22 |
+| Xiaomi M2003J15SC | MediaTek MT6768 / Mali-G52 | **30 fps** | 21 fps | 480p to 540p | Beta 26 to 29 |
+| Infinix X6815D | MediaTek MT6877 / Mali-G68 MC4 | **29 fps** | 25 fps | 576p | Beta 22 |
+| Redmi 14C | MediaTek MT6768 / Mali-G52 MC2 | **28 fps** | 18 fps | 480p to 540p | Beta 26 |
+| Xiaomi 2409FPCC4G | Dimensity 7025 / PowerVR BXM-8-256 | **27 fps** | 16 fps | 480p to 540p | Beta 26 to 30 |
+| itel A666LN | Unisoc T606 / Mali-G57 | **27 fps** | 19 fps | 480p | Beta 22 to 24 |
+| realme RMX3195 | Helio G85 / Mali-G52 MC2 | **24 fps** | 14 fps | 480p | Beta 29 |
+| Infinix X6725 | Unisoc UMS9230 / Mali-G57 | **23 fps** | 15 fps | 480p to 720p | Beta 24 to 28 |
+| realme RMX3710 | MediaTek MT6768 / Mali-G52 MC2 | **17 fps** | 11 fps | 540p | Beta 22 to 26 |
+
+**With a lower cap, frame generation or an older build:**
+
+| Phone | Chip / GPU | Average | Measured with | Resolution | Version |
+|---|---|---|---|---|---|
+| LG G7 | Snapdragon 845 / Adreno 630 | 36 fps | 40 FPS cap | 540p | Beta 29 |
+| Redmi Note 12 Pro | Snapdragon 732G / Adreno 618 | 30 fps | 30 FPS cap | 540p | 1.0 |
+| Infinix X6886 | MediaTek MT6789 / Mali-G57 MC2 | 28 fps | 30 FPS cap | 540p | Beta 29 |
+| POCO X6 Pro | Dimensity 8300 / Mali-G615 | 27 fps | no cap, an older build | 576p | Beta 20 |
+| Infinix X6827 | Helio G96 / Mali-G57 MC2 | 26 fps | 30 FPS cap | 480p to 540p | Beta 26 |
+| Infinix X6882 | Helio G99 / Mali-G57 MC2 | 17 fps | frame generation 4× | 480p | Beta 18 to 29 |
+
+Your phone is not here, or runs differently? Play for about 10 minutes and send a log (see [Reporting a problem](#reporting-a-problem)).
 
 ## Features
 
-- **Ahead-of-Time Static Recompilation:** Recompiles `61,928` functions from `ffxiiiimg.exe` and `659` functions from `bink2w32.dll` into native x64 and ARM64 machine code with `-O2`, full-program PGO, ThinLTO, and 130+ bit-exact NEON / SSE2 / BVH / CRT / zlib hot-function overrides. A whole-program register plan (`tools/recomp/abi_plan.py`) copies guest registers around calls only where their value is still used.
-- **Vulkan Graphics on Android (DXVK-Native + Zero-Record GPL & Low-RAM Hybrid Pre-Compiler):** Translates D3D9 to Vulkan via a unified Vulkan `1.1–1.3` loader with per-GPU-profile runtime policies (`Stock-Adreno`, `Stock-Mali-Legacy`, `Stock-Mali-Modern`, `Stock-PowerVR`, custom `Turnip`, and `PanVK`), dynamic **`VK_EXT_graphics_pipeline_library` (GPL)** 4-library fast-linking on Vulkan 1.3 / custom Turnip drivers, and automatic low-RAM **Hybrid Fallback** (`~168 MB` compile peak PSS via streaming state-cache shader filtering + merged **`18,403`-entry `ff13_seed.dxvk-cache`** across Ch.1–13 & `Performance`/`UltraRaw` presets, in one form that fits every GPU) on Stock Vulkan 1.1/1.2, PanVK, or proprietary Mali drivers (with on-demand async bypass for `Stock-PowerVR`, where pipelines of visible objects compile first). Compiles all `14,237+` built-in Square Enix SM3.0 shaders from the user's own `White_Data/` once per driver via an isolated `:precompile` setup screen with UUID-validated persistent `vk_pipeline_cache_<hash>.bin` (dirty-tracked & throttled async saves + `onPause`/exit flushes), shader-only config signature hashing, and per-driver `MESA_SHADER_CACHE_DIR`, paired with 1:1 `SurfaceView` swapchain sizing, null-surface `CreateAndroidSurfaceKHR` guards, mobile TBDR optimization (`VK_KHR_load_store_op_none` + `D24S8` stencil fast-clear), D3D9 state/constant deduplication that stops redundant state at the sender, HUD uploads limited to new vertices (`Stock-Mali-Legacy`, `Stock-Adreno-6xx`), fixed shader varying locations so pre-compiled pipelines match the game, zero-leak `D3DXGetShaderConstantTable` + COM sub-object cleanup, `[perf]`/`[perf-lock]`/`[perf-wait]`/`[perf-pipe]`/`[perf-mem]` telemetry, safe dynamic VB/IB promotion, flicker-free async VFX compilation, opt-in hardened FP16 pixel shaders, live Draw Distance v2 (`near_dist_sq` prop culling), `MSAA=0` alpha-test preservation (`ATOC`/`A2M1` guard), proprietary-only Mali safe defaults + `shaderClipDistance=0` and VS `texldl` SPIR-V guards, and clean `CheckDeviceFormat`-gated hardware `BC1–BC5 -> ETC2/EAC` transcoding.
-- **Custom GPU Drivers, Upscaling & Frame Generation:** Built-in `libadrenotools` Turnip/PanVK driver loader with 20-second crash guard and live capability badges (`[Vk 1.3 · GPL · BC · AHB]` / `[Vk 1.1 · Hybrid · ETC2 · AHB]`), mobile `mediump` AMD FidelityFX FSR 1.0 (`EASU` + `RCAS` with `<=720p` intermediate), clean binary `Shadows ON/OFF` toggle, big-core guest worker pinning (`>= 4`-big SoCs) + bounded-fairness `H_MUTEX` barging (`1..3`-big SoCs) + native NDK ADPF hints, and optional async Vulkan 1.1–1.3 Lossless Frame Generation (LSFG using a user-supplied `Lossless.dll`, with SPIR-V 1.3 fallback, clamped `>= 1×1` pyramids, slab suballocator, zero-leak per-slot `VkCommandPool` recycling, smooth continuous MAILBOX pacing, decoupled `432p/480p/540p/Native` compute resolution, crisp full-res native frame presentation, Canvas-drawn HUD arrow, automatic FMV bypass, an adaptive mode with a 60/90/120 FPS target, never more than 120 FPS on screen, a time limit on every GPU wait, and a warning when the game itself runs below 20 FPS).
-- **Native Bink2 (`KB2i`) Video, Clean Audio & PC-Accurate Timing:** Plays `.win32.wmp` FMVs at 60 FPS with 5.1 / stereo XAudio2 audio (lock-free MS-ADPCM + soft-knee limiter over AAudio/SDL2 on Android, WinMM on Windows), skips FMVs with one tap on **SKIP** if the optional movie pack is omitted, and exposes a Windows-standard 10 MHz process-epoch `QueryPerformanceCounter` clock to prevent timer-overflow character blinking on long-uptime Android devices.
-- **Unified Single-Gate Android Launcher & In-Game Quick Menu:**
-  - Saves tab in the in-game menu: lists the slots, backs up to `Saves_Backup/`, restores, imports and shares saves.
-  - Single atomic cross-process settings store (`ff13_settings.properties`) with two menus in English and Indonesian. The launcher has Auto-Optimize, four quality presets and everything technical (resolution, GPU driver, frame pacing and an experimental frameskip, shaders and DXVK, file mods), folded into one line per topic. The in-game Quick Menu has what is changed while playing (`Display`, `Effects`, `LSFG`, `Audio`, `Controls`, `Cheats`, `Mods`, `Saves`) and warns when something needs a restart.
-  - Isolated in-game Cheat Gate (`runtime/cheats/` + `CheatGate.java` / `ff13_cheats.properties`, default `OFF`) with 13 reversible live cheats (God Mode, One-Hit Kill, Damage Multiplier, Max Battle Stats, Infinite TP, Max Gil/CP, CP Multiplier, 100% Drops, Game Speed with FMV bypass, Quick Paradigm Shift, Better Camera, Seven Accessories) and dedicated `Logs/cheats.log` tracing.
-  - Mods Gate (`runtime/mods/` + `ModsGate.java`, default `OFF`): one switch for the whole `Mods/` folder. File mods hold only the changed files, the game archives stay untouched. Unprotected trainers and Cheat Engine tables in `Mods/Exe` are read, never run, and each cheat gets its own live switch; their x86 code changes run through an interpreter. Some of them change the save for good, so make a backup first.
-  - Touch gamepad with a layout editor and remapping. Each button shows the keyboard key it stands for, like the prompts of the game.
-  - Portrait launcher with automatic CLEAN SHA-256 verification, folder picker, graphics/driver configuration, and one-tap diagnostic log sharing (`Logs/ff13.log`, `Logs/lsfg.log`, `Logs/cheats.log`, DXVK logs, `.dxvk-cache`, ARM64 crash backtraces/tombstones, and thread call stacks when the picture stops for 5 seconds).
-  - Full 16-button + dual-stick touch gamepad with interactive Layout Editor and physical controller auto-hide.
-  - 2-column landscape in-game Quick Menu with automatic native game pause, atomic frame-boundary live effect toggles (crash-guarded `RadialBlur`), `Restart`, and clean `Exit Game`.
-  - Top-center Performance Overlay (`Off`, `Minimal`, `Compact`, `Full + Graph` with frametime sparkline).
-
----
-
-## Verified Performance
-
-All figures below were measured on real hardware using the `-O2 + PGO + ThinLTO` build (zero synthetic benchmarks). Each row names its build or setup; older rows were not measured again on newer betas, and the `1024×576` resolution was removed in Beta 26.
-
-| Platform & Test Setup | Scene | Measured Result |
-|---|---|---|
-| **Windows x64** (`1280×720`, Native D3D9) | Full 3,400-frame run (Boot → Title → Chapter 1 → ATB Battle) | **58.9 FPS avg** (`~60 FPS` steady, `57.7 s` total) |
-| **Android ARM64** (Snapdragon 732G / Adreno 618, `2209116AG`, Android 13) | Bink2 `KB2i` `1280×736` FMVs + 5.1 audio | **59.6–60.5 FPS** |
-| **Android ARM64** (Snapdragon 732G / Turnip T30, `240p Ultra Raw`, Pacer Unlocked) | Chapter 1 3D Cutscenes & Mid-Battle Cinematics | **32.0–44.4 FPS** (`0` character blink-out) |
-| **Android ARM64** (Snapdragon 732G / Turnip T30, `240p Ultra Raw`, Pacer Unlocked) | Full-HUD 3D ATB Battle (`224–264 draws/frame`) | **27.4–32.0 FPS** (`30.4 FPS` avg, `1.08 GB` PSS, `37–39°C`) |
-| **Android ARM64** (Snapdragon 732G / Turnip `1.3.363` GPL, `1280×720` Native, LSFG Off) | Mandatory 1× Full Pre-Compile (`14,237` SM3.0 shaders) & 3D Combat | **`14,237/14,237` (`0` fail) in `111 s`** (`74.59 MB` cache); **29 FPS** (`34 ms`, `CPU 17%`, `35°C`, `2,750+` GPL fast-links, `fallbacks=0`) |
-| **Android ARM64** (Snapdragon 732G / Turnip `1.3.363` GPL, `1280×720` Default Visuals) | Hanging Edge 3D (`Shadow=1024`, all effects ON) | **24.1 FPS** native (**25.3 FPS** Half-Rate Shadows); **39.3–39.7 fps** with LSFG 2x (`480p/432p` compute + crisp `720p` native frames, `+41–45%` vs full-res LSFG) |
-| **Android ARM64** (Snapdragon 732G / Turnip `1.3.363` GPL, `576p FSR Q` `1024×576` Default Visuals) | Hanging Edge 3D (`Shadow=1024`, all effects ON) | **30.3–31.6 FPS** native (`FSR Off` / `mediump EASU+RCAS`, `slow>51ms=0`); **45.4–47.0 fps** with `FSR EASU+RCAS` + LSFG 2x (`480p/35%`) |
-| **Android ARM64** (Snapdragon 732G / System Stock Vulkan `1.1.128`, Hybrid Beta 11–13) | Mandatory 1× Full Hybrid Pre-Warm (`6,709`-entry seed) & Hanging Edge 3D (`1024×576`) | **`6,709/6,709` pipelines (`44.3 MB`, `167.6 MB` compile peak PSS, `100.00%` seed coverage) in `108 s`**; **38–41 FPS** native (`Full`/`ULow` Draw Distance v2), **37–40 FPS** clean FP16 v2, LSFG 2x `432p/25%` (`0` `error -2`, **`0 MB/s` leak across 13+ min / 27,420 frames**, steady `3.5–4.7 ms` pacing & `0` freeze on live `2x ↔ Off` toggle) |
-| **Android ARM64** (Snapdragon 732G / Turnip T30, `240p Ultra Raw`, Pacer Unlocked) | Hanging Edge 3D Field Exploration (`218 draws/frame`) | **29.7–31.4 FPS** (vs `19.3–19.7 FPS` with Pacer locked) |
-| **Android ARM64** (Snapdragon 732G / System Stock Vulkan `1.1.128`, `854×480`, no FPS cap, Beta 28 game code) | 3D field at a save point, alternating runs | **45.6 FPS**, `43.3 FPS` before the register plan (`+5.2%`, 6 old against 5 new runs, CPU cycles per frame `-8.9%`) |
-| **Android ARM64** (Xiaomi 15T Pro, `720p`, Beta 26 tester log) | 26-minute session | **52 FPS avg** |
-| **Android ARM64** (Dimensity 7300 / Mali-G615 MC2, `Infinix X6876`, Stock Vulkan Beta 21–22) | `1024×576` Default/Balanced & `1920×1080` Balanced (13,440+ frames) | **43.8–45.7 FPS avg** @576p (`0% <20 FPS`); **42.6 FPS avg** @1080p (`min 36.1`, battle `41.5–47.9 FPS`) |
-| **Android ARM64** (Helio G99 / Mali-G57 MC2, `Infinix X6885`/`X6837`, Stock Vulkan Beta 22) | `960×540` Performance (`370 draws/frame`) & 21-min multi-zone run (`49,560` frames) | **33.4–42.0 FPS avg** (`mtx` wait `-96%` `3.58 -> 0.12 ms`, `sync_pipes` `-62%/window`, `0` crashes) |
-
----
-
-## Known Issues
-
-- **Freeze at start-up (rare):** the GPU driver can fail in the first frames, and DXVK then locks itself up. Close the game and open it again.
-- **Black title background (about 1 in 8 launches on one Adreno 618 phone):** only the menu text is visible. Restarting the game brings the picture back.
-- **Play Protect blocks the installation:** the app targets an older Android version. Tap **More details**, then **Install anyway**.
-- **Not verified yet in 1.0:** Mali and PowerVR phones, the ARMv8.0 APK on an ARMv8.0 phone, battles, and long sessions.
-
-Details and measurements are in [CHANGELOG.md](CHANGELOG.md).
-
----
-
-## Supported Game Data
-
-Only the **CLEAN PC (US/English)** unpacked build of *Final Fantasy XIII* is supported. Do **not** use the SteamStub-encrypted `untouched.exe` or third-party proxy DLLs (such as `d3d9.dll`).
-
-The launcher and runtime verify your game files against these exact SHA-256 hashes:
-
-| Required File | Verified SHA-256 |
+| Area | What it has |
 |---|---|
-| `White_Data/prog/win/bin/ffxiiiimg.exe` | `0E48F3F374A28958493BE97A77A76764E33854F92714FE7CFBB01E12D606EB75` |
-| `White_Data/prog/win/bin/bink2w32.dll` | `6FCA2816B77584A5CFC96F567C0B808890CDEB85CBB390810CE26FA7CB531E66` |
+| **Launcher** | Checks your game files, picks settings for your phone, and has four quality presets. English and Indonesian. |
+| **In-game menu** | Tap the gear. The game pauses, and most changes apply at once. |
+| **Graphics** | 240p to 1080p, FSR upscaling, MSAA, optional widescreen, draw distance, and a switch for each effect (shadows, bloom, depth of field, blur, light shafts, particles, fog). |
+| **Performance** | FPS cap or no cap, shaders prepared before play, thermal control, experimental frameskip, performance overlay. |
+| **Frame generation** | 2×, 3×, 4× or adaptive, with `Lossless.dll` from your own copy of Lossless Scaling. |
+| **GPU drivers** | Import Turnip or PanVK drivers. If one crashes the game, the app goes back to the phone's own driver. |
+| **Controls** | Touch buttons that also show the keyboard key the game asks for, a layout editor, button remapping, and gamepads. |
+| **Cheats** | 13 cheats, off by default: God Mode, One-Hit Kill, damage and CP multipliers, maximum Gil, seven accessories and more. |
+| **Mods** | File mods, trainers and Cheat Engine tables behind one switch (see [Mods](#mods)). |
+| **Saves** | Back up, restore, import and share (see [Saves](#saves)). |
 
-- **Lite setup (~8.6 GB uncompressed):** Copy `White_Data/prog/`, `White_Data/sys/`, and `White_Data/zone/` without `White_Data/movie/`. A missing pre-rendered FMV shows an empty screen until you tap **SKIP** once. All 3D real-time cutscenes and gameplay remain intact.
-- **Full setup (~29 GB uncompressed):** Include `White_Data/movie/` (`*.win32.wmp`) for complete 60 FPS Bink2 FMV playback.
+## Getting started
 
----
+**Requirements:** Android 9 or newer, arm64, Vulkan 1.1. 6 GB of RAM is recommended. The game takes about 8.6 GB, or 29 GB with all movies.
 
-## Android Setup
+1. Download the APK for your phone from [Releases](../../releases/latest) and install it. Do not use APKs from anywhere else.
 
-### Requirements
-- **CPU / OS:** ARM64 (`arm64-v8a`), Android 9+ (API 28+), Vulkan 1.1+
-- **Which APK:** the normal APK needs an ARMv8.2 CPU. Phones with an ARMv8.0 CPU, such as Snapdragon 680 and 685, need the APK with `armv80` in its name. The normal APK checks the CPU and says so.
-- **RAM:** 6 GB or more recommended
+   | APK | For |
+   |---|---|
+   | `ff13-recomp-<version>-android-arm64.apk` | Most phones |
+   | `ff13-recomp-<version>-armv80-android-arm64.apk` | Older CPUs (ARMv8.0), such as Snapdragon 680 and 685 |
 
-### Workspace Directory Layout
+   Not sure? Install the first one. It tells you when your phone needs the other.
+2. Open the app and allow access to all files. It creates the folder `FFXIIIPC` on your phone.
+3. Copy the folder `white_data` of your PC game into `FFXIIIPC`. The movies in `white_data/movie` are optional: without them, tap **SKIP** when a movie would play.
+4. Wait for the green **CLEAN Verified** in the launcher, then tap **Play**.
+5. The first start prepares the shaders, which takes about 2 to 7 minutes. Later starts are quick.
 
-On first launch, the app initializes its workspace on internal storage (with `.nomedia` files in `Mods/` and `Texture/` so Android Gallery does not scan game assets):
+**Game files:** only the unmodified English (US) PC version works. The launcher checks these files:
 
-```text
-/sdcard/FFXIIIPC/             (or /sdcard/FF13-Recomp-Beta/ for Beta builds)
-├── White_Data/               ← Place your CLEAN game data here (lowercase white_data/ also works)
-│   ├── prog/win/bin/         ← ffxiiiimg.exe & bink2w32.dll
-│   ├── sys/                  ← System & language archives
-│   ├── zone/                 ← Chapter / zone archives
-│   └── movie/                ← Optional .win32.wmp FMV pack
-├── Saves/                    ← Game save files (SquareEnix/FinalFantasyXIII/save/)
-├── Saves_Backup/             ← Zip backups from the in-game menu (Saves)
-├── Cache/
-│   ├── Dxvk/                 ← Persistent Vulkan shader & state cache
-│   └── Lsfg_Spv/             ← Cached SPIR-V shaders (when using Lossless.dll)
-├── Config/                   ← App settings & custom touch layouts
-├── Logs/
-│   └── ff13.log              ← Unified newest-first runtime & crash log
-├── Mods/                     ← One folder per mod with only the changed files (switch on in Settings, Mods)
-│   └── Exe/                  ← Trainers and Cheat Engine tables (.exe, .CT); read, never run
-└── Texture/                  ← Texture packs (future/user overrides)
-```
+| File | SHA-256 |
+|---|---|
+| `prog/win/bin/ffxiiiimg.exe` | `0E48F3F374A28958493BE97A77A76764E33854F92714FE7CFBB01E12D606EB75` |
+| `prog/win/bin/bink2w32.dll` | `6FCA2816B77584A5CFC96F567C0B808890CDEB85CBB390810CE26FA7CB531E66` |
 
-1. Install the APK for your CPU (`com.shiinobu.ff13` or `com.shiinobu.ff13.beta`).
-2. Grant All Files Access when prompted by the launcher.
-3. Copy your CLEAN `White_Data` folder into `/sdcard/FFXIIIPC/White_Data/` (or pick any custom folder via **Browse** in the launcher).
-4. Wait for the **CLEAN Verified** badge, adjust graphics/driver settings if desired, and tap **Play** (the app performs a mandatory 1× Full shader pre-compile per active GPU driver before launching the game; PowerVR phones compile while playing instead).
+A longer guide, in English and Indonesian: [FF13 Android guide](https://claude.ai/artifact/8eJDqKu2dju1Yfkt688pT4).
 
----
+Install a new version over the old one to keep your settings. Your game files and saves stay in `FFXIIIPC`.
 
-## Beta Channel
+## Mods
 
-Release and Beta builds use separate Android package IDs and workspaces so they can be installed side by side without sharing saves or caches:
+Turn on **Mods** in the launcher or the in-game menu first. It is off by default.
 
-| Channel | Package ID | Workspace Path |
-|---|---|---|
-| **Release** | `com.shiinobu.ff13` | `/sdcard/FFXIIIPC/` |
-| **Beta** | `com.shiinobu.ff13.beta` | `/sdcard/FF13-Recomp-Beta/` |
+- **File mods:** one folder per mod in `FFXIIIPC/Mods/`, with only the changed files under their path in `white_data`. Your game files stay untouched. Each mod has a switch, and the upper one wins when two change the same file. Restart the game after a change.
+- **Trainers and Cheat Engine tables:** put `.exe` or `.CT` files into `FFXIIIPC/Mods/Exe/`. They are read, never run, and each cheat gets its own switch. Protected trainers and Lua scripts do not work.
 
-Coming from the Beta, tap **Auto-Detect** in the release: it finds the folder of the Beta, so the game and the saves need no copy. Settings and imported GPU drivers have to be set again. Keep the folder when you uninstall the Beta.
+## Coming from the Beta
 
-Beta builds check channel status online against [`shiinobu/ff13-beta-android`](https://github.com/shiinobu/ff13-beta-android).
+The release is its own app, next to FF13 Beta:
 
----
+1. Install the release and tap **Auto-Detect** in the launcher. It finds the folder of the Beta, so you do not have to copy the game or your saves again.
+2. Set your settings again, and import your GPU driver again if you used one.
+3. Then uninstall FF13 Beta. Keep the folder `FF13-Recomp-Beta`: your game and saves are in it.
 
-## Building from Source
+## Saves
 
-Build the newest commit. Commits before `5116248` lack some files on purpose (see "Git History Without the Old Code" in [CHANGELOG.md](CHANGELOG.md)) and do not build.
+Saves are in `FFXIIIPC/Saves`, or in `Saves` next to your game files when you picked another folder. In the in-game menu, tab **Saves**:
 
-### Prerequisites (Windows Build Host)
-- Your own legal PC copy of *Final Fantasy XIII* (`FF13_EXE` pointing to `white_data/prog/win/bin/ffxiiiimg.exe`)
-- Python 3.10+ with `capstone` (`pip install capstone`)
-- Visual Studio 2022 Build Tools with Clang-CL (`clang-cl` x86 & x64), CMake, and Ninja
-- For Android APKs: the official sources of DXVK-Native and SDL2
-  ```bash
-  git clone --depth 1 --branch native-1.9.2b https://github.com/Joshua-Ashton/dxvk-native refs/dxvk-native
-  git clone --depth 1 --branch release-2.30.9 https://github.com/libsdl-org/SDL refs/SDL2
-  ```
-- For Android APKs: Android SDK (`platforms/android-34`, `build-tools/34.0.0`), Android NDK 28+, and JDK 17
+- **Back Up** writes a `.zip` to `FFXIIIPC/Saves_Backup`. Copy it to a PC or a cloud drive to keep it safe.
+- **Restore** and **Import** replace the save on the phone and restart the game.
+- **Share** sends a save to another app.
 
-### 1. Recompile Game Binaries (`ffxiiiimg.exe` & `bink2w32.dll`)
+## Reporting a problem
+
+At the bottom of the launcher, tap **View / Share Log**, then **Share Log**. It puts the logs and your device info in one zip. Send it with your phone model and what you were doing to either:
+
+- a new [GitHub issue](../../issues), or
+- the Telegram channel: [t.me/indonesiarecompcomunity](https://t.me/indonesiarecompcomunity), or
+- the Telegram bug-report bot: [@PotatoRecompsBot](https://t.me/PotatoRecompsBot), or
+- the Discord server: [discord.gg/QUMGWeJDbr](https://discord.gg/QUMGWeJDbr)
+
+A screenshot or a video helps with anything you can see on screen.
+
+## Building
+
+For developers, on Windows. You need:
+
+- your own PC copy of the game
+- Python 3.10 or newer with `capstone`
+- Visual Studio 2022 Build Tools with `clang-cl`, CMake and Ninja
+- Android SDK 34, NDK 28 and JDK 17
 
 ```powershell
-$env:FF13_EXE = "D:\path\to\Final Fantasy XIII\white_data\prog\win\bin\ffxiiiimg.exe"
+# Sources of DXVK-Native and SDL2
+git clone --depth 1 --branch native-1.9.2b https://github.com/Joshua-Ashton/dxvk-native refs/dxvk-native
+git clone --depth 1 --branch release-2.30.9 https://github.com/libsdl-org/SDL refs/SDL2
 
+# x86 -> C (generated/)
+$env:FF13_EXE = "D:\path\to\white_data\prog\win\bin\ffxiiiimg.exe"
 python tools/recomp/pe_analyze.py
 python tools/recomp/discover.py
 python tools/recomp/lift.py
 python tools/recomp/lift_bink2.py
 python tools/verify/difftest.py
-```
 
-### 2. Build Windows x64 Executable
+# Android APK (build/android/). Add -ArmV80 for older CPUs.
+powershell -ExecutionPolicy Bypass -File tools/build/build_android.ps1 -Beta -BetaNumber 30
 
-```powershell
-# Standard build -> build/win/ff13_host.exe
+# Windows build for testing (build/win/ff13_host.exe)
 powershell -ExecutionPolicy Bypass -File tools/build/build_win.ps1
-
-# Run windowed 720p (saves isolated under generated/data/saves)
-.\build\win\ff13_host.exe -FullScreenMode=Disable -Width=1280 -Height=720
 ```
 
-### 3. Build Android ARM64 APK
+Your own APK is a Beta build: a release build needs the project's signing key. The released APKs are also optimised with a recorded profile (PGO and ThinLTO) that is not in this repository, so your build can be slower.
 
-```powershell
-# Release APK -> build/android/ff13-recomp-1.0-android-arm64.apk (add -ArmV80 for ARMv8.0 phones)
-# It asks for the password of your own release key. Create the key once with tools/build/new_release_key.ps1.
-powershell -ExecutionPolicy Bypass -File tools/build/build_android.ps1 -LiftedOpt -O2 -ThinLto -PgoProfile "build\android\ff13_android.profdata" -LiftedJobs 4
+| Path | Contents |
+|---|---|
+| `android/` | Android app: launcher, in-game menu, touch controls, DXVK changes, FSR and frame generation |
+| `runtime/` | Windows, Direct3D 9, sound, input and movie runtime, cheats and mods |
+| `tools/` | Recompiler, checks and build scripts |
+| `config/` | Game configuration |
 
-# Beta APK -> build/android/ff13-beta1-android-arm64.apk
-powershell -ExecutionPolicy Bypass -File tools/build/build_android.ps1 -LiftedOpt -O2 -LiftedJobs 4 -Beta -BetaNumber 1
+How the pieces fit together: [ARCHITECTURE.md](ARCHITECTURE.md). Every change with its measurements: [CHANGELOG.md](CHANGELOG.md).
 
-# Maximum performance build (Full-Program PGO + ThinLTO)
-powershell -ExecutionPolicy Bypass -File tools/build/build_android.ps1 -LiftedOpt -O2 -ThinLto -PgoProfile "build\android\ff13_android.profdata" -LiftedJobs 4 -Beta -BetaNumber 1
+## Credits
 
-# The same Beta for ARMv8.0 phones -> build/android/ff13-beta1-armv80-android-arm64.apk
-powershell -ExecutionPolicy Bypass -File tools/build/build_android.ps1 -LiftedOpt -O2 -ThinLto -PgoProfile "build\android\ff13_android.profdata" -LiftedJobs 4 -Beta -BetaNumber 1 -ArmV80
-```
+- **[DXVK](https://github.com/doitsujin/dxvk)** and **[DXVK-Native](https://github.com/Joshua-Ashton/dxvk-native)**: Direct3D 9 on Vulkan.
+- **[SDL2](https://github.com/libsdl-org/SDL)**: window, input and sound on Android.
+- **[XRC](https://github.com/ps4star/XRC)** by ps4star: parts of the runtime, and knowledge about how the game works.
+- **[libadrenotools](https://github.com/bylaws/libadrenotools)**: custom GPU drivers.
+- **[lsfg-vk-android](https://github.com/FrankBarretta/lsfg-vk-android)**: frame generation.
+- **[FidelityFX FSR](https://github.com/GPUOpen-Effects/FidelityFX-FSR)** by AMD: upscaling.
+- **[Capstone](https://www.capstone-engine.org/)**: disassembler used by the recompiler.
+- `Skyrim_Android` by Toby Tomkinson and `pcrecomp` by sp00nz: used as references.
+- The testers, whose logs and videos found the bugs and filled the list of phones above.
 
-The Android build stops with an error when the lifted code no longer matches the PGO profile.
+Full third-party license details: [LICENSES/THIRD-PARTY-NOTICES.md](LICENSES/THIRD-PARTY-NOTICES.md).
 
----
+## License
 
-## Documentation
-
-- [ARCHITECTURE.md](ARCHITECTURE.md) — Technical architecture, locked design decisions (D1–D5), memory/threading/HLE layout, and cross-platform contracts
-- [CHANGELOG.md](CHANGELOG.md) — Chronological history of all changes and verified measurements
-- [ROADMAP.md](ROADMAP.md) — Milestone progress, HLE surface inventory, and verification log
-- [RULES.md](RULES.md) — Repository standards, verification discipline, and contributor guidelines
-
----
-
-## Credits & Licenses
-
-`ff13-recomp` is licensed under the **GNU General Public License v3.0** (`GPL-3.0-only`). See [LICENSE](LICENSE).
-
-Copyright (C) 2026 shiinobu
-
-The GPL covers the code written for this project. *Final Fantasy XIII*, its artwork and everything extracted or recompiled from it belong to Square Enix and are not covered.
-
-`ff13-recomp` builds on the work of others: [DXVK](https://github.com/doitsujin/dxvk) and [DXVK-Native](https://github.com/Joshua-Ashton/dxvk-native), [SDL2](https://github.com/libsdl-org/SDL), [libadrenotools](https://github.com/bylaws/libadrenotools), [lsfg-vk-android](https://github.com/FrankBarretta/lsfg-vk-android), AMD [FidelityFX FSR](https://github.com/GPUOpen-Effects/FidelityFX-FSR), [XRC](https://github.com/ps4star/XRC) and [Capstone](https://www.capstone-engine.org/). `Skyrim_Android` by Toby Tomkinson and `pcrecomp` by sp00nz served as references. Authors, licenses and details are in [LICENSES/THIRD-PARTY-NOTICES.md](LICENSES/THIRD-PARTY-NOTICES.md).
+GNU General Public License v3.0, see [LICENSE](LICENSE). This covers the port's own code only. The game, its code and its assets belong to Square Enix and are not part of this repository.
