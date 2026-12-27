@@ -218,6 +218,7 @@ public class FF13Activity extends SDLActivity {
     }
 
     /** Early enough that no progress is lost. */
+    private static final int REQ_PICK_SAVE = 2001;
     private static final long GPU_LOST_AUTO_RESTART_MS = 60_000L;
     /** A second failure within this time is shown to the player instead of restarting in a loop. */
     private static final long GPU_LOST_REPEAT_MS = 10 * 60_000L;
@@ -510,14 +511,18 @@ public class FF13Activity extends SDLActivity {
         if (touchOverlay != null) touchOverlay.clearTouchState();
         inLayoutEditor = false;
         setMenuPaused(true);
-        android.app.Dialog dlg = SettingsDialog.show(this, settings, true, launchSnapshot, new SettingsDialog.Callbacks() {
+        android.app.Dialog dlg = SettingsDialog.show(this, settings, launchSnapshot, new SettingsDialog.Callbacks() {
             @Override public void onSettingsChanged() {
                 applySurfaceAspectMode();
                 applyLiveNativeSettings();
                 if (touchOverlay != null) touchOverlay.reloadFromSettings();
             }
-            @Override public void onRequestPickDriverZip() {}
-            @Override public void onRequestPickLsfgDll() {}
+            @Override public void onRequestImportSave() {
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("*/*");
+                startActivityForResult(i, REQ_PICK_SAVE);
+            }
             @Override public void onOpenLayoutEditor() {
                 inLayoutEditor = true;
                 if (layoutEditor != null) layoutEditor.open();
@@ -538,6 +543,13 @@ public class FF13Activity extends SDLActivity {
                 }
             });
         }
+    }
+
+    @Override
+    protected void onActivityResult(int reqCode, int resCode, Intent data) {
+        super.onActivityResult(reqCode, resCode, data);
+        if (reqCode != REQ_PICK_SAVE || resCode != RESULT_OK || data == null || data.getData() == null) return;
+        SavesPanel.importSave(this, settings, data.getData(), this::restartGame);
     }
 
     @Override

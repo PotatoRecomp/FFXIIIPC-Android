@@ -15,9 +15,6 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -32,8 +29,7 @@ import java.util.List;
 public final class SettingsDialog {
     public interface Callbacks {
         void onSettingsChanged();
-        void onRequestPickDriverZip();
-        void onRequestPickLsfgDll();
+        void onRequestImportSave();
         void onOpenLayoutEditor();
         void onRestartGame();
         void onExitGame();
@@ -50,12 +46,8 @@ public final class SettingsDialog {
 
     private SettingsDialog() {}
 
-    public static Dialog show(Activity act, AppSettings settings, boolean inGame, Callbacks cb) {
-        return show(act, settings, inGame, settings.captureRestartSnapshot(), cb);
-    }
-
-    public static Dialog show(Activity act, AppSettings settings, boolean inGame,
-                              AppSettings.RestartSnapshot launchSnapshot, Callbacks cb) {
+    /** The in-game menu. {@code launchSnapshot}: the restart-only settings this game was started with. */
+    public static Dialog show(Activity act, AppSettings settings, AppSettings.RestartSnapshot launchSnapshot, Callbacks cb) {
         settings.reloadIfChanged();
         Dialog dlg = new Dialog(act);
         dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -75,8 +67,7 @@ public final class SettingsDialog {
         final List<Runnable> relabel = new ArrayList<>();
 
         TextView title = SettingsPanel.text(act, "", 16f, TEXT, true);
-        relabel.add(() -> title.setText(inGame ? Lang.t("FF13 Quick Menu")
-            : Lang.f("FF13 Settings (%s)", BetaGate.displayVersion())));
+        relabel.add(() -> title.setText(Lang.t("FF13 Quick Menu")));
         header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView cheatBadge = SettingsPanel.text(act, "CHEATS ON", 11f, WARN, true);
@@ -85,16 +76,14 @@ public final class SettingsDialog {
         LinearLayout.LayoutParams cblp = SettingsPanel.wrap();
         cblp.rightMargin = dp(act, 8);
         relabel.add(() -> cheatBadge.setText(Lang.t("CHEATS ON")));
-        cheatBadge.setVisibility(inGame && CheatGate.get(act).masterEnabled() ? View.VISIBLE : View.GONE);
+        cheatBadge.setVisibility(CheatGate.get(act).masterEnabled() ? View.VISIBLE : View.GONE);
         header.addView(cheatBadge, cblp);
 
-        if (inGame) {
-            TextView badge = SettingsPanel.text(act, "\u25CF  GAME PAUSED", 11.5f, WARN, true);
-            badge.setPadding(dp(act, 10), dp(act, 4), dp(act, 10), dp(act, 4));
-            badge.setBackground(SettingsPanel.roundBox(act, 0xFF282218, 10, WARN));
-            header.addView(badge, SettingsPanel.wrap());
-            relabel.add(() -> badge.setText(Lang.t("\u25CF  GAME PAUSED")));
-        }
+        TextView badge = SettingsPanel.text(act, "\u25CF  GAME PAUSED", 11.5f, WARN, true);
+        badge.setPadding(dp(act, 10), dp(act, 4), dp(act, 10), dp(act, 4));
+        badge.setBackground(SettingsPanel.roundBox(act, 0xFF282218, 10, WARN));
+        header.addView(badge, SettingsPanel.wrap());
+        relabel.add(() -> badge.setText(Lang.t("\u25CF  GAME PAUSED")));
         outer.addView(header, SettingsPanel.matchWrap());
         outer.addView(divider(act));
 
@@ -132,8 +121,8 @@ public final class SettingsDialog {
         outer.addView(bannerDivider);
 
         Runnable updateRestartBanner = () -> {
-            cheatBadge.setVisibility(inGame && CheatGate.get(act).masterEnabled() ? View.VISIBLE : View.GONE);
-            if (!inGame || launchSnapshot == null) {
+            cheatBadge.setVisibility(CheatGate.get(act).masterEnabled() ? View.VISIBLE : View.GONE);
+            if (launchSnapshot == null) {
                 restartBanner.setVisibility(View.GONE);
                 bannerDivider.setVisibility(View.GONE);
                 return;
@@ -158,7 +147,8 @@ public final class SettingsDialog {
         sideScroll.setBackgroundColor(SIDEBAR);
         LinearLayout sideList = new LinearLayout(act);
         sideList.setOrientation(LinearLayout.VERTICAL);
-        sideList.setPadding(dp(act, 8), dp(act, 8), dp(act, 8), dp(act, 8));
+        sideList.setPadding(dp(act, 8), dp(act, 6), dp(act, 8), dp(act, 6));
+        sideScroll.setFillViewport(true); // the tabs share the height, so all of them show without scrolling
         sideScroll.addView(sideList);
         mid.addView(sideScroll, new LinearLayout.LayoutParams(dp(act, 148), ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -182,7 +172,7 @@ public final class SettingsDialog {
         footer.setGravity(Gravity.CENTER_VERTICAL);
         footer.setPadding(dp(act, 14), dp(act, 9), dp(act, 14), dp(act, 10));
 
-        if (inGame && cb != null) {
+        if (cb != null) {
             TextView layoutBtn = SettingsPanel.pillBtn(act, "Edit Layout", false, 0);
             layoutBtn.setOnClickListener(v -> {
                 cb.onOpenLayoutEditor();
@@ -216,11 +206,11 @@ public final class SettingsDialog {
         View spacer = new View(act);
         footer.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
 
-        TextView closeBtn = SettingsPanel.pillBtn(act, inGame ? "Resume" : "Done", true, 0);
+        TextView closeBtn = SettingsPanel.pillBtn(act, "Resume", true, 0);
         closeBtn.setPadding(dp(act, 22), dp(act, 9), dp(act, 22), dp(act, 9));
         closeBtn.setOnClickListener(v -> {
             if (cb != null) cb.onSettingsChanged();
-            if (inGame && launchSnapshot != null && cb != null) {
+            if (launchSnapshot != null && cb != null) {
                 List<String> changed = settings.changedRestartLabels(launchSnapshot);
                 if (ModsGate.get(act).restartNeeded()) changed.add("File Mods");
                 if (!changed.isEmpty()) {
@@ -240,22 +230,11 @@ public final class SettingsDialog {
             dlg.dismiss();
         });
         footer.addView(closeBtn, SettingsPanel.wrap());
-        relabel.add(() -> closeBtn.setText(Lang.t(inGame ? "Resume" : "Done")));
+        relabel.add(() -> closeBtn.setText(Lang.t("Resume")));
         outer.addView(footer, SettingsPanel.matchWrap());
 
-        // Wire single-gate section switching (Cheats tab is in-game only; System is always last)
-        final int[] visibleSections = inGame
-            ? new int[] {
-                SettingsPanel.SEC_DISPLAY, SettingsPanel.SEC_GRAPHICS, SettingsPanel.SEC_PERFORMANCE,
-                SettingsPanel.SEC_LSFG, SettingsPanel.SEC_AUDIO, SettingsPanel.SEC_CONTROLS,
-                SettingsPanel.SEC_CHEATS, SettingsPanel.SEC_MODS, SettingsPanel.SEC_SYSTEM
-              }
-            : new int[] {
-                SettingsPanel.SEC_DISPLAY, SettingsPanel.SEC_GRAPHICS, SettingsPanel.SEC_PERFORMANCE,
-                SettingsPanel.SEC_LSFG, SettingsPanel.SEC_AUDIO, SettingsPanel.SEC_CONTROLS,
-                SettingsPanel.SEC_MODS, SettingsPanel.SEC_SYSTEM
-              };
-        TextView[] sideBtns = new TextView[visibleSections.length];
+        final int tabs = SettingsPanel.SECTION_TITLES.length;
+        TextView[] sideBtns = new TextView[tabs];
         final int[] activePos = new int[] { 0 };
         final Runnable[] rebuildAll = new Runnable[1];
 
@@ -264,19 +243,13 @@ public final class SettingsDialog {
                 if (cb != null) cb.onSettingsChanged();
                 updateRestartBanner.run();
             }
-            @Override public void onRestartSettingChanged(String label) {
-                updateRestartBanner.run();
+            @Override public void onRequestImportSave() {
+                if (cb != null) cb.onRequestImportSave();
             }
-            @Override public void onRequestSwitchDriver() {}
-            @Override public void onRequestPickDriverZip() {
-                if (cb != null) cb.onRequestPickDriverZip();
-            }
-            @Override public void onRequestPrecompileFull() {}
-            @Override public void onRequestPickLsfgDll() {
-                if (cb != null) cb.onRequestPickLsfgDll();
-            }
-            @Override public void onCacheCleared() {
-                updateRestartBanner.run();
+            @Override public void onRestartGame() {
+                if (cb == null) return;
+                dlg.dismiss();
+                cb.onRestartGame();
             }
             @Override public void onLanguageChanged() {
                 rebuildAll[0].run();
@@ -293,7 +266,7 @@ public final class SettingsDialog {
                     sideBtns[i].setTypeface(sel ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
                 }
                 body.removeAllViews();
-                SettingsPanel.buildSection(act, body, visibleSections[activePos[0]], settings, inGame, hostCb, this);
+                SettingsPanel.buildSection(act, body, activePos[0], settings, hostCb, this);
                 updateRestartBanner.run();
                 if (savedY > 0) {
                     bodyScroll.post(() -> bodyScroll.scrollTo(0, savedY));
@@ -301,10 +274,11 @@ public final class SettingsDialog {
             }
         };
 
-        for (int i = 0; i < visibleSections.length; i++) {
+        for (int i = 0; i < tabs; i++) {
             final int pos = i;
-            TextView tv = SettingsPanel.text(act, SettingsPanel.SECTION_TITLES[visibleSections[i]], 12.5f, TEXT, false);
-            tv.setPadding(dp(act, 12), dp(act, 5), dp(act, 10), dp(act, 5));
+            TextView tv = SettingsPanel.text(act, SettingsPanel.SECTION_TITLES[i], 12.5f, TEXT, false);
+            tv.setPadding(dp(act, 12), dp(act, 3), dp(act, 10), dp(act, 3));
+            tv.setGravity(Gravity.CENTER_VERTICAL);
             tv.setSingleLine(true);
             tv.setOnClickListener(v -> {
                 activePos[0] = pos;
@@ -312,10 +286,11 @@ public final class SettingsDialog {
                 rebuildCurrent.run();
             });
             LinearLayout.LayoutParams lp = SettingsPanel.matchWrap();
+            lp.weight = 1f;
             if (i > 0) lp.topMargin = dp(act, 1);
             sideList.addView(tv, lp);
             sideBtns[i] = tv;
-            relabel.add(() -> tv.setText(Lang.t(SettingsPanel.SECTION_TITLES[visibleSections[pos]])));
+            relabel.add(() -> tv.setText(Lang.t(SettingsPanel.SECTION_TITLES[pos])));
         }
 
         rebuildAll[0] = () -> {
@@ -331,7 +306,7 @@ public final class SettingsDialog {
             int sw = act.getResources().getDisplayMetrics().widthPixels;
             int sh = act.getResources().getDisplayMetrics().heightPixels;
             int w = Math.round(sw * 0.92f);
-            int h = Math.round(sh * 0.88f);
+            int h = Math.round(sh * 0.92f);
             dlg.getWindow().setLayout(w, h);
         }
         return dlg;
@@ -344,34 +319,6 @@ public final class SettingsDialog {
             sb.append(Lang.t(items.get(i)));
         }
         return sb.toString();
-    }
-
-    /** Copy user-picked Lossless.dll into app-private files/lsfg/Lossless.dll (shared with LauncherActivity). */
-    public static File importLsfgDll(Context ctx, InputStream in) throws Exception {
-        File dir = new File(ctx.getFilesDir(), "lsfg");
-        dir.mkdirs();
-        File dst = new File(dir, "Lossless.dll");
-        File tmp = new File(dir, "Lossless.dll.tmp");
-        try (FileOutputStream out = new FileOutputStream(tmp)) {
-            byte[] buf = new byte[65536];
-            int n;
-            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-        }
-        if (tmp.length() < 65536) {
-            tmp.delete();
-            throw new Exception("File too small to be Lossless.dll");
-        }
-        if (dst.exists()) dst.delete();
-        if (!tmp.renameTo(dst)) {
-            try (FileInputStream fin = new FileInputStream(tmp);
-                 FileOutputStream fout = new FileOutputStream(dst)) {
-                byte[] buf = new byte[65536];
-                int n;
-                while ((n = fin.read(buf)) > 0) fout.write(buf, 0, n);
-            }
-            tmp.delete();
-        }
-        return dst;
     }
 
     private static View divider(Context ctx) {
