@@ -141,6 +141,10 @@ final class LangId {
         "ULow", "Min",
 
         // ---- Performance: pacing ----
+        "Frameskip (experimental)", "Frameskip (percobaan)",
+        "Frameskip %s", "Frameskip %s",
+        "Leaves out pictures while the game goes on. It does not make the game smoother.\nAuto: only below 15 FPS, where the game runs in slow motion. It keeps the real speed of the game, with about as many pictures as before. Above 15 FPS it does nothing.\n1 or 2: leaves out 1 or 2 pictures after each one. With a cap of 30 FPS you see 15 or 10 per second, and the phone works a little less.\nIt needs Unlock Engine Frame Pacer. Movies are never skipped.",
+            "Melewati sebagian gambar, sedangkan game tetap jalan. Ini tidak membuat game lebih mulus.\nAuto: hanya di bawah 15 FPS, saat game bergerak lambat. Kecepatan game jadi normal, dan jumlah gambar kira-kira tetap. Di atas 15 FPS tidak berpengaruh.\n1 atau 2: melewati 1 atau 2 gambar setelah tiap gambar. Dengan batas 30 FPS, yang terlihat 15 atau 10 per detik, dan kerja HP sedikit lebih ringan.\nPerlu Buka Frame Pacer Engine. Video tidak pernah dilewati.",
         "Frame Pacing & Heat", "Frame Pacing & Panas",
         "Unlock Engine Frame Pacer", "Buka Frame Pacer Engine",
         "Breaks Crystal Tools 30/20/15 FPS quantization trap (+54-60% smoother FPS on mobile SoCs). Keep ON.",

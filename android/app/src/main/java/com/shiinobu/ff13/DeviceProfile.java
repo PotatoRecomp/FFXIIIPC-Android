@@ -179,6 +179,7 @@ public final class DeviceProfile {
         s.applyGfxPreset(recGfxPreset);
         s.setUnlockFramePacer(true);
         s.setFpsCap(recFpsCap);
+        s.setFrameSkip(0);
         s.setThermalControl(false);
         s.setAdpfEnabled(true);
         s.setAudioPerfMode(0);
@@ -251,7 +252,7 @@ public final class DeviceProfile {
     /** True when current core performance/DXVK settings match this profile's auto-tuned target. */
     public boolean isOptimalActive(Context ctx, AppSettings s) {
         if (s == null) return false;
-        if (!s.unlockFramePacer()) return false;
+        if (!s.unlockFramePacer() || s.frameSkip() != 0) return false;
         if (new File(s.configDir(), "dxvk_override.conf").isFile()) return false;
         return s.dxvkTbdrOpt() && s.dxvkAsync() && !s.dxvkVsync()
             && s.adpfEnabled() == AppSettings.adpfSupported()

@@ -31,6 +31,15 @@ final class LauncherPanel {
 
     private static final String[] TIER_NAMES = { "Lite", "Fast", "Medium", "High" };
 
+    /** Off, automatic, and the number of pictures left out after each one. */
+    private static final String[] FRAME_SKIP_NAMES = { "Off", "Auto", "1", "2" };
+    private static final int[] FRAME_SKIP_MODES = { 0, AppSettings.FRAME_SKIP_AUTO, 1, 2 };
+
+    private static int frameSkipIndex(AppSettings s) {
+        for (int i = 0; i < FRAME_SKIP_MODES.length; i++) if (FRAME_SKIP_MODES[i] == s.frameSkip()) return i;
+        return 0;
+    }
+
     /** Topics opened by the player. They stay open when the page is built again. */
     private static final Set<String> sOpen = new HashSet<>();
 
@@ -100,7 +109,9 @@ final class LauncherPanel {
             box -> buildDriver(act, box, prof, host));
 
         new Fold(act, page, "pacing", "Frame Pacing & Heat",
-            AppSettings.fpsCapLabel(s.fpsCap()) + (s.unlockFramePacer() ? "" : " \u00B7 " + Lang.t("frame pacer locked")),
+            AppSettings.fpsCapLabel(s.fpsCap())
+                + (s.frameSkip() != 0 ? " \u00B7 " + Lang.f("Frameskip %s", Lang.t(FRAME_SKIP_NAMES[frameSkipIndex(s)])) : "")
+                + (s.unlockFramePacer() ? "" : " \u00B7 " + Lang.t("frame pacer locked")),
             s.unlockFramePacer() ? SUB : WARN,
             box -> buildPacing(act, box, s, refresh));
 
@@ -255,6 +266,16 @@ final class LauncherPanel {
     // ---- Frame Pacing & Heat ----
     private static void buildPacing(Activity act, LinearLayout box, AppSettings s, Runnable refresh) {
         addFpsCap(act, box, s, refresh);
+        sectionLabel(act, box, "Frameskip (experimental)",
+            "Leaves out pictures while the game goes on. It does not make the game smoother.\n"
+            + "Auto: only below 15 FPS, where the game runs in slow motion. It keeps the real speed of the game, with about as many "
+            + "pictures as before. Above 15 FPS it does nothing.\n"
+            + "1 or 2: leaves out 1 or 2 pictures after each one. With a cap of 30 FPS you see 15 or 10 per second, and the phone "
+            + "works a little less.\nIt needs Unlock Engine Frame Pacer. Movies are never skipped.");
+        addChipRow(act, box, FRAME_SKIP_NAMES, frameSkipIndex(s), idx -> {
+            s.setFrameSkip(FRAME_SKIP_MODES[idx]);
+            refresh.run();
+        });
         addToggle(act, box, "Unlock Engine Frame Pacer",
             "Breaks Crystal Tools 30/20/15 FPS quantization trap (+54-60% smoother FPS on mobile SoCs). Keep ON.",
             s.unlockFramePacer(), v -> {

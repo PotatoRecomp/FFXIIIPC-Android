@@ -148,6 +148,7 @@ public final class FF13Log {
               .append(" | Render: ").append(settings.resWidth()).append("x").append(settings.resHeight())
               .append(" MSAA=").append(settings.msaaSamples())
               .append(" FpsCap=").append(settings.fpsCap())
+              .append(" FrameSkip=").append(settings.frameSkip())
               .append(" Preset=").append(settings.activeGfxPresetName())
               .append(" PacerUnlock=").append(settings.unlockFramePacer() ? 1 : 0)
               .append(" Async=").append(settings.dxvkAsync() ? 1 : 0)

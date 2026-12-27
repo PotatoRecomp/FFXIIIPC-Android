@@ -882,7 +882,7 @@ public final class AppSettings {
     /** Snapshot of all restart-only settings captured when :game launches. */
     public static final class RestartSnapshot {
         public final int resW, resH, msaa, shadowRes, maxLat, compilerThreads, asyncMode, warmWorkers,
-            bufPolicy, csBigPin, uiRange;
+            bufPolicy, csBigPin, uiRange, frameSkip;
         public final String gpuDriverId;
         public final boolean horPlus, gpl, async, tbdr, fp16, vsync, lenientClear, floatEmu, adpf;
 
@@ -908,6 +908,7 @@ public final class AppSettings {
             this.uiRange = s.uiRangeUploadOverride();
             this.csBigPin = s.csBigCorePinOverride();
             this.adpf = s.adpfEnabled();
+            this.frameSkip = s.frameSkip();
         }
     }
 
@@ -941,6 +942,7 @@ public final class AppSettings {
         if (uiRangeUploadOverride() != base.uiRange) out.add("HUD Buffer Upload");
         if (csBigCorePinOverride() != base.csBigPin) out.add("Render Thread Big-Core Pin");
         if (adpfEnabled() != base.adpf) out.add("ADPF");
+        if (frameSkip() != base.frameSkip) out.add("Frameskip");
         return out;
     }
 
@@ -1057,6 +1059,11 @@ public final class AppSettings {
 
     public int fpsCap() { return prefs.getInt("fps_cap", 0); }
     public void setFpsCap(int cap) { prefs.edit().putInt("fps_cap", cap).commit(); }
+    /** Frameskip (experimental): 0 off, 1 or 2 pictures left out after each one, 3 automatic. See runtime/loader/frame_skip.h. */
+    public static final int FRAME_SKIP_AUTO = 3;
+    public int frameSkip() { return Math.max(0, Math.min(FRAME_SKIP_AUTO, prefs.getInt("frame_skip", 0))); }
+    public void setFrameSkip(int mode) { prefs.edit().putInt("frame_skip", mode).commit(); }
+
     public int fpsCapIndex() {
         int c = fpsCap();
         for (int i = 0; i < FPS_CAPS.length; i++) if (FPS_CAPS[i] == c) return i;
@@ -1848,6 +1855,7 @@ public final class AppSettings {
             Os.setenv("FF13_GFX_DRAWDIST", String.valueOf(gfxDrawDistance()), true);
             Os.setenv("FF13_AUDIO_PERF", String.valueOf(audioPerfMode()), true);
             Os.setenv("FF13_FPS_CAP", String.valueOf(fpsCap()), true);
+            Os.setenv("FF13_FRAMESKIP", String.valueOf(frameSkip()), true);
             Os.setenv("FF13_UNLOCK_PACER", unlockFramePacer() ? "1" : "0", true);
             Os.setenv("FF13_AUDIO_VOLUME", String.valueOf(effectiveAudioVolume()), true);
             Os.setenv("FF13_DXVK_MAX_LATENCY", String.valueOf(dxvkMaxLatency()), true);
