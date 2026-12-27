@@ -81,7 +81,7 @@ Your phone is not here, or runs differently? Play for about 10 minutes and send 
 
 | Area | What it has |
 |---|---|
-| **Launcher** | Checks your game files, picks settings for your phone, and has four quality presets. English and Indonesian. |
+| **Launcher** | Checks your game files, picks settings for your phone, and has four quality presets. It tells you about new versions and installs them. English and Indonesian. |
 | **In-game menu** | Tap the gear. The game pauses, and most changes apply at once. |
 | **Graphics** | 240p to 1080p, FSR upscaling, MSAA, optional widescreen, draw distance, and a switch for each effect (shadows, bloom, depth of field, blur, light shafts, particles, fog). |
 | **Performance** | FPS cap or no cap, shaders prepared before play, thermal control, experimental frameskip, performance overlay. |
@@ -118,7 +118,7 @@ Your phone is not here, or runs differently? Play for about 10 minutes and send 
 
 A longer guide, in English and Indonesian: [FF13 Android guide](https://claude.ai/artifact/8eJDqKu2dju1Yfkt688pT4).
 
-Install a new version over the old one to keep your settings. Your game files and saves stay in `FFXIIIPC`.
+The launcher tells you when a new version is out and can install it. You can also install a new APK over the old one yourself. Both keep your settings. Your game files and saves stay in `FFXIIIPC`.
 
 ## Mods
 
