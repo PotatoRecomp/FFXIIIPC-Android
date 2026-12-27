@@ -143,6 +143,7 @@ add_library(main SHARED
     "${FF13_ROOT}/runtime/middleware/sgw.c"
     "${FF13_ROOT}/runtime/graphics/d3d9_bridge.cpp"
     "${FF13_ROOT}/runtime/graphics/widescreen.c"
+    "${FF13_ROOT}/runtime/graphics/wide_draw.c"
     "${FF13_ROOT}/runtime/graphics/d3d9_bridge_gen.cpp"
     "${FF13_ROOT}/runtime/graphics/d3dx9.cpp"
     "${FF13_ROOT}/runtime/input/dinput8.c"

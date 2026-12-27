@@ -11,6 +11,10 @@
 //   - D3DLOCKED_RECT:               x86=8 B,    x64=16 B   (void* pBits)
 //   - D3DLOCKED_BOX:                x86=12 B,   x64=16 B   (void* pBits)
 #include "d3d9_bridge.h"
+#include "wide_draw.h"
+extern "C" {
+#include "widescreen.h"
+}
 
 #include <algorithm>
 #include <atomic>
@@ -2288,6 +2292,20 @@ static bool is_ff13_720p_fullscreen_quad(const float *v) {
     return true;
 }
 
+/* Widescreen Hor+: a movie covers only the 16:9 middle, and the world the game stopped drawing over stays visible next
+ * to it. Black, as beside every 16:9 picture. */
+static void wide_black_beside_movie(IDirect3DDevice9 *dev, const float *quad) {
+    D3DVIEWPORT9 vp{};
+    if (FAILED(dev->GetViewport(&vp))) return;
+    const LONG side = (LONG)rt_wide_movie_side(quad, vp.Width);
+    if (side <= 0) return;
+    const LONG left = (LONG)vp.X, top = (LONG)vp.Y, right = left + (LONG)vp.Width, bottom = top + (LONG)vp.Height;
+    const D3DRECT bars[2] = { { left, top, left + side, bottom }, { right - side, top, right, bottom } };
+    const HRESULT hr = dev->Clear(2, bars, D3DCLEAR_TARGET, D3DCOLOR_ARGB(255, 0, 0, 0), 1.0f, 0);
+    static std::atomic<int> s_logged{0};
+    if (!s_logged.exchange(1)) LOG("[wide] black beside movies: %ld pixels on each side, hr=0x%08X", (long)side, (unsigned)hr);
+}
+
 void B_IDirect3DDevice9_DrawPrimitiveUP(CPU *c) {
     IDirect3DDevice9 *self = (IDirect3DDevice9 *)com_host(ARG(0));
     d3d9_note_dev_method(83, "DrawPrimitiveUP");
@@ -2298,6 +2316,8 @@ void B_IDirect3DDevice9_DrawPrimitiveUP(CPU *c) {
     const UINT stride = ARG(4);
     const void *data  = GHOST_PTR(ARG(3));
     float fixed_quad[20];
+    if (g_rt_wide.on && type == D3DPT_TRIANGLEFAN && count == 2u && stride == 20u && data)
+        wide_black_beside_movie(self, (const float *)data);
     if (type == D3DPT_TRIANGLEFAN && count == 2u && stride == 20u && data && quad_half_pixel_fix_enabled()) {
         const uint32_t w = g_backbuffer_w.load(std::memory_order_relaxed);
         const uint32_t h = g_backbuffer_h.load(std::memory_order_relaxed);
@@ -4256,10 +4276,25 @@ static void ui_batch_upload_all(B *b, uint32_t mirror_g, uint32_t caller, size_t
                caller, total, (uint32_t)hr);
 }
 
+/* Widescreen Hor+: the batch f_8E3C30 is about to draw, still in guest memory. */
+static void wide_ui_batch(CPU *c) {
+    if (M32(c->r[4]) != 0x008E3C60u) return;
+    const uint32_t self = M32(c->r[5] - 0x0Cu);
+    UiBatch ui;
+    if (!ui_batch_read(self, ARG(0), &ui) || ui.end <= ui.start) return;
+    const uint32_t bytes = ui.end - ui.start, first = M32(self + 0x1Cu) + ui.start;
+    if (M32(self + 0x18u) != FF13_UI_VERTEX_SIZE || M32(self + 0x0Cu) != (uint32_t)D3DPT_TRIANGLELIST ||
+        !rt_mem_is_valid_ptr(first, bytes)) return;
+    for (int i = 0; i < 4; ++i)
+        if (!g_d3d_cache.vs_cf_valid[i]) return;
+    (void)rt_wide_ui_batch(&g_d3d_cache.vs_cf[0][0], MEM + first, bytes / FF13_UI_VERTEX_SIZE);
+}
+
 template <class B>
 static void buffer_unlock_impl(CPU *c) {
     auto *b = (B *)com_host(ARG(0));
     if (!b) { RET((uint32_t)D3DERR_INVALIDCALL, 1); }
+    if (std::is_same<B, IDirect3DVertexBuffer9>::value && g_rt_wide.on) wide_ui_batch(c);
     UiBatch ui;
     uint32_t ui_full = 0u;
     if (ui_range_upload_enabled()) (void)ui_batch_at_unlock(c, &ui);

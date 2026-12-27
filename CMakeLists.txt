@@ -100,6 +100,7 @@ set(FF13_RUNTIME_SOURCES
     runtime/middleware/sgw.c
     runtime/graphics/d3d9_bridge.cpp
     runtime/graphics/widescreen.c
+    runtime/graphics/wide_draw.c
     runtime/graphics/d3d9_bridge_gen.cpp
     runtime/graphics/d3dx9.cpp
     runtime/graphics/ff13_shader_scanner.cpp
