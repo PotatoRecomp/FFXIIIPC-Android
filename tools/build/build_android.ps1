@@ -13,7 +13,7 @@ param(
     [int]$BetaNumber = 1,
     [string]$BetaLabel = "",
     [string]$BetaTrack = "",
-    [string]$VersionName = "1.0.0",
+    [string]$VersionName = "1.0",
     [int]$VersionCode = 1,
     [switch]$NativeOnly,
     [switch]$Clean
@@ -57,10 +57,30 @@ $PgoSuffix = if ($PgoGenerate) { "-pgorec" } else { "" }
 $ApkFileName = if ($Beta) {
     if ($TrackLower -ne "") { "ff13-$TrackLower-beta$BetaNumber$PgoSuffix$ArmSuffix-android-arm64.apk" } else { "ff13-beta$BetaNumber$PgoSuffix$ArmSuffix-android-arm64.apk" }
 } else {
-    "ff13-recomp$PgoSuffix$ArmSuffix-android-arm64.apk"
+    "ff13-recomp-$VersionName$PgoSuffix$ArmSuffix-android-arm64.apk"
 }
 
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+
+# A Release APK is signed with the release key only (RULES.md, section 7). Without it the build stops here.
+# The key is made once with new_release_key.ps1. The password comes from FF13_RELEASE_PASSWORD or from a prompt.
+$IsRelease = -not $Beta -and -not $PgoGenerate -and -not $NativeOnly
+$ReleaseCertSha256 = "25320ad2582aa4a40104082a20f2aa69b5807b2ffb0954529014241bd54ef419" # public, the same value as in RULES.md
+if ($IsRelease) {
+    $ReleaseKey = if ($env:FF13_RELEASE_KEYSTORE) { $env:FF13_RELEASE_KEYSTORE } else { Join-Path $env:USERPROFILE ".ff13-release\ff13-release.keystore" }
+    if (-not (Test-Path $ReleaseKey)) { throw "No release key at $ReleaseKey. Create it with tools\build\new_release_key.ps1, or use -Beta." }
+    $ReleaseKey = (Resolve-Path $ReleaseKey).Path
+    if ($ReleaseKey.StartsWith($Root + "\", [System.StringComparison]::OrdinalIgnoreCase)) { throw "The release key must stay outside the repository." }
+    if (-not $env:FF13_RELEASE_PASSWORD) {
+        $ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR((Read-Host "Password of the release key" -AsSecureString))
+        try { $env:FF13_RELEASE_PASSWORD = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr) }
+    }
+    $ReleasePassword = $env:FF13_RELEASE_PASSWORD
+    keytool -list -keystore $ReleaseKey -alias ff13-release -storepass:env FF13_RELEASE_PASSWORD | Out-Null
+    $KeyOpens = $LASTEXITCODE -eq 0
+    Remove-Item Env:FF13_RELEASE_PASSWORD # not for the compilers
+    if (-not $KeyOpens) { throw "The release key cannot be opened: wrong password, or no key named ff13-release in it." }
+}
 $SdkRoot = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { Join-Path $env:LOCALAPPDATA "Android\Sdk" }
 $NdkDir = Join-Path $SdkRoot "ndk\$NdkVersion"
 if (-not (Test-Path $NdkDir)) {
@@ -260,9 +280,9 @@ if (Test-Path $AlignedApk) { Remove-Item -Force $AlignedApk }
 & $ZipAlign -f -p 4 $UnalignedApk $AlignedApk
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-# Create local debug keystore if absent
+# Beta and PGO recorder builds keep the local debug key, so testers can update.
 $Keystore = Join-Path $ApkOutDir "debug.keystore"
-if (-not (Test-Path $Keystore)) {
+if (-not $IsRelease -and -not (Test-Path $Keystore)) {
     keytool -genkeypair -v -keystore $Keystore -storepass android -keypass android `
         -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 `
         -dname "CN=FF13Recomp Debug,O=FF13Recomp,C=US"
@@ -270,12 +290,31 @@ if (-not (Test-Path $Keystore)) {
 }
 
 $FinalApk = Join-Path $ApkOutDir $ApkFileName
-& $ApkSigner sign --ks $Keystore --ks-pass pass:android --key-pass pass:android `
-    --ks-key-alias androiddebugkey --out $FinalApk $AlignedApk
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+if ($IsRelease) {
+    if (Test-Path $FinalApk) { Remove-Item -Force $FinalApk }
+    $env:FF13_RELEASE_PASSWORD = $ReleasePassword
+    & $ApkSigner sign --ks $ReleaseKey --ks-pass env:FF13_RELEASE_PASSWORD --key-pass env:FF13_RELEASE_PASSWORD `
+        --ks-key-alias ff13-release --out $FinalApk $AlignedApk
+    $SignResult = $LASTEXITCODE
+    Remove-Item Env:FF13_RELEASE_PASSWORD
+    if ($SignResult -ne 0) { exit $SignResult }
+} else {
+    & $ApkSigner sign --ks $Keystore --ks-pass pass:android --key-pass pass:android `
+        --ks-key-alias androiddebugkey --out $FinalApk $AlignedApk
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
 
 & $ApkSigner verify --verbose $FinalApk
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+if ($IsRelease) {
+    $Certs = & $ApkSigner verify --print-certs $FinalApk
+    $Sha = ($Certs | Select-String "certificate SHA-256 digest: ([0-9a-f]{64})").Matches[0].Groups[1].Value
+    Write-Host "[build_android] Release certificate SHA-256: $Sha"
+    if ($Sha -ne $ReleaseCertSha256) {
+        Remove-Item -Force $FinalApk
+        throw "Signed with another key than the published one. The APK was deleted."
+    }
+}
 
 $SzMB = [math]::Round((Get-Item $FinalApk).Length / 1MB, 2)
 Write-Host "[build_android] APK build & signature verified: $FinalApk ($SzMB MB)"

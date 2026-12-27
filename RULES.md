@@ -128,11 +128,12 @@ Every file must live in its designated folder. Do not dump scripts, configs, log
 
 1. **Release APKs use our own key.** Every Release APK (`com.shiinobu.ff13`, built without `-Beta`) **MUST** be signed with the project's own release key. The debug key (`build/android/debug.keystore`, alias `androiddebugkey`) is forbidden for Release: its password is public in `build_android.ps1`, so anyone who gets the file can sign a fake update.
 2. **No fallback.** A Release build must stop with an error when the release key or its password is missing. It must never fall back to the debug key.
-   - **Current state:** `build_android.ps1` still signs every APK with the debug key. No Release APK may be published until it supports the release key.
-3. **Keep the key secret.** The release keystore and its passwords stay outside the repository. Never put them in Git, scripts, logs, documents, or chat. The build reads the password from the environment or a prompt.
+   - `build_android.ps1` without `-Beta` checks the key before it compiles anything, and stops when the key is missing or the password is wrong.
+   - The repository owner creates the key once with `tools/build/new_release_key.ps1`. Default place: `%USERPROFILE%\.ff13-release\ff13-release.keystore`, alias `ff13-release`. `FF13_RELEASE_KEYSTORE` names another place.
+3. **Keep the key secret.** The release keystore and its passwords stay outside the repository. Never put them in Git, scripts, logs, documents, or chat. The build reads the password from `FF13_RELEASE_PASSWORD` or from a prompt.
 4. **Back it up.** Keep at least two copies in different places. Android refuses an update signed with another key, so a lost key means every player has to uninstall first.
 5. **One key for good.** Do not change the release key after the first public release.
 6. **Check before publishing.** Run `apksigner verify --print-certs` and compare the certificate SHA-256 with the value recorded here:
-   - Release key: `UNKNOWN` (not created yet)
+   - Release key: `25320ad2582aa4a40104082a20f2aa69b5807b2ffb0954529014241bd54ef419` (created 2026-12-27). `$ReleaseCertSha256` in `build_android.ps1` holds the same value: a Release APK with another certificate is deleted.
    - Beta key: `f9e0da2e7bfef1a4f63475bbb9bbdadceaeb88c202c88df1856101246a4cb000`
 7. **Beta keeps its current key.** Beta APKs (`com.shiinobu.ff13.beta`) stay on the existing key so testers can update without uninstalling. Only the repository owner may change this. Back this key up too: it lives in `build/`, which is disposable.
