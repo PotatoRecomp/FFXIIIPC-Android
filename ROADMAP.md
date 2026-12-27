@@ -4,7 +4,7 @@
 > **Target Binary:** `D:\[[ Game Instal ]]\Final Fantasy XIII\white_data\prog\win\bin\ffxiiiimg.exe`  
 > **SHA-256:** `0E48F3F374A28958493BE97A77A76764E33854F92714FE7CFBB01E12D606EB75`  
 > **Arsitektur:** `PE32` (`x86` 32-bit), MSVC 9.0 (CRT static), Fixed `ImageBase = 0x00400000`, `EntryRVA = 0x00C13B3C` (`VA 0x01013B3C`), `BaseReloc = 0`, `TLS = []`  
-> **Terakhir Diperbarui:** `2026-12-27`
+> **Terakhir Diperbarui:** `2026-12-28`
 
 ---
 
@@ -546,3 +546,4 @@ Setiap item di bawah **dilarang ditebak** — wajib diisi setelah diukur di mile
 | `2026-12-27` | Sesi 36 | **Launcher Ringkas & Tab Save** | `LauncherPanel`, `SavesPanel`, preset dan Auto Optimal dengan batas FPS, daftar save satu baris per slot. | Preset `70/70`, auto-tune `75/75`, save `29/29`, terjemahan lengkap. APK biasa dan ARMv8.0 `exit code 0`. Redmi: launcher satu setengah layar (sebelumnya tujuh), impor dan pulihkan me-restart game, save asli tidak berubah. |
 | `2026-12-27` | Sesi 37 | **Frameskip Percobaan** | `frame_skip.c`: fase gambar dilewati lewat pembungkus yang sudah ada, tanpa re-lift. Log baru `[perf-skip]` memuat kecepatan game. | Model loop `492.073` pemeriksaan tanpa gagal. PC: 13 FPS buatan `88%` jadi `100%`. Redmi: 9 pengukuran, lihat CHANGELOG. |
 | `2026-12-27` | Sesi 38 | **Rilis 1.0 Dibangun** | Kunci rilis (dibuat user), `build_android.ps1` tanpa jatuh ke kunci debug, nama Final Fantasy XIII, folder `FFXIIIPC`. Di Redmi, Beta 30 dihapus dan data, save, serta setelannya dipindah ke 1.0. | APK biasa dan ARMv8.0 `exit code 0`, sidik jari cocok dengan RULES.md. Redmi: pasang baru, Auto-Detect, save lama, menu, `30 FPS`. |
+| `2026-12-28` | Sesi 39 | **Rilis 1.0: Layar Pembuka & Tombol Baru** | `OpeningScreen` menutup layar hitam sebelum gambar pertama, nama pembuat di samping versi, `ButtonArt` untuk tombol kristal dengan ikon keyboard seperti di game. Tanpa re-lift, kode native tidak berubah. | Auto-tune `75/75`, preset `70/70`, bahasa `19/19`. APK biasa dan ARMv8.0 `exit code 0`. Redmi: keduanya `30 FPS` sampai movie pembuka. Tombol baru belum dilihat di area bermain dan battle. |
