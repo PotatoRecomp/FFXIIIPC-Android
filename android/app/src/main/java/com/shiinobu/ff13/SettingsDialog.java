@@ -139,6 +139,7 @@ public final class SettingsDialog {
                 return;
             }
             List<String> changed = settings.changedRestartLabels(launchSnapshot);
+            if (ModsGate.get(act).restartNeeded()) changed.add("File Mods");
             if (changed.isEmpty()) {
                 restartBanner.setVisibility(View.GONE);
                 bannerDivider.setVisibility(View.GONE);
@@ -221,6 +222,7 @@ public final class SettingsDialog {
             if (cb != null) cb.onSettingsChanged();
             if (inGame && launchSnapshot != null && cb != null) {
                 List<String> changed = settings.changedRestartLabels(launchSnapshot);
+                if (ModsGate.get(act).restartNeeded()) changed.add("File Mods");
                 if (!changed.isEmpty()) {
                     new AlertDialog.Builder(act)
                         .setTitle(Lang.t("Restart Required"))
@@ -246,12 +248,12 @@ public final class SettingsDialog {
             ? new int[] {
                 SettingsPanel.SEC_DISPLAY, SettingsPanel.SEC_GRAPHICS, SettingsPanel.SEC_PERFORMANCE,
                 SettingsPanel.SEC_LSFG, SettingsPanel.SEC_AUDIO, SettingsPanel.SEC_CONTROLS,
-                SettingsPanel.SEC_CHEATS, SettingsPanel.SEC_SYSTEM
+                SettingsPanel.SEC_CHEATS, SettingsPanel.SEC_MODS, SettingsPanel.SEC_SYSTEM
               }
             : new int[] {
                 SettingsPanel.SEC_DISPLAY, SettingsPanel.SEC_GRAPHICS, SettingsPanel.SEC_PERFORMANCE,
                 SettingsPanel.SEC_LSFG, SettingsPanel.SEC_AUDIO, SettingsPanel.SEC_CONTROLS,
-                SettingsPanel.SEC_SYSTEM
+                SettingsPanel.SEC_MODS, SettingsPanel.SEC_SYSTEM
               };
         TextView[] sideBtns = new TextView[visibleSections.length];
         final int[] activePos = new int[] { 0 };

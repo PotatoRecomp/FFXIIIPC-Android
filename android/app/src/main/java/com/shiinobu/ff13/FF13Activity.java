@@ -59,6 +59,8 @@ public class FF13Activity extends SDLActivity {
                                                     boolean sevenAccessories);
     public static native int     nativeAccessoryPage();
     public static native void    nativeSwitchAccessoryPage();
+    public static native void    nativeReloadMods(boolean gateOn, String planPath);
+    public static native byte[]  nativeGetModsProblems();
     public static native void    nativeDumpCheatStats(String reason);
     public static native void    nativeFlushLog();
 
@@ -134,6 +136,7 @@ public class FF13Activity extends SDLActivity {
         settings.applyEnvToProcess(this);
         applyHorPlus();
         CheatGate.get(this).applyEnvToProcess();
+        ModsGate.get(this).applyEnvToProcess();
         GpuDrivers.applyToGame(this, settings);
 
         super.onCreate(savedInstanceState);
@@ -491,6 +494,7 @@ public class FF13Activity extends SDLActivity {
                 settings.resolveLsfgDll(this)
             );
             CheatGate.get(this).applyLiveNative();
+            ModsGate.get(this).applyLiveNative();
         } catch (UnsatisfiedLinkError ignored) {
         }
     }

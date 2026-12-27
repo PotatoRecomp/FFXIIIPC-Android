@@ -8,6 +8,7 @@ import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -16,7 +17,10 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Single-gate unified settings UI shared by BOTH LauncherActivity (portrait) and
@@ -34,13 +38,14 @@ public final class SettingsPanel {
     public static final int SEC_AUDIO       = 4;
     public static final int SEC_CONTROLS    = 5;
     public static final int SEC_CHEATS      = 6;
-    public static final int SEC_SYSTEM      = 7;
-    public static final int SECTION_COUNT   = 8;
+    public static final int SEC_MODS        = 7;
+    public static final int SEC_SYSTEM      = 8;
+    public static final int SECTION_COUNT   = 9;
     private static final float LSFG_MIN_BASE_FPS = 20f;
     private static final int[] LSFG_TARGETS = { 60, 90, 120 };
 
     public static final String[] SECTION_TITLES = new String[] {
-        "Display", "Graphics", "Performance", "LSFG", "Audio", "Controls", "Cheats", "System"
+        "Display", "Graphics", "Performance", "LSFG", "Audio", "Controls", "Cheats", "Mods", "System"
     };
 
     public interface HostCallbacks {
@@ -79,6 +84,11 @@ public final class SettingsPanel {
     private static boolean sAdvEffectsExpanded = false;
     private static boolean sAdvPacingExpanded  = false;
     private static boolean sAdvDriverExpanded  = false;
+    /** Trainer lists opened or closed by the player, and how many of their rows are shown. */
+    private static final Map<String, Boolean> sTrainerOpen = new HashMap<>();
+    private static final Map<String, Integer> sTrainerRows = new HashMap<>();
+    private static final int TRAINER_OPEN_ROWS = 12;
+    private static final int TRAINER_PAGE_ROWS = 40;
 
     private static final int[] REMAP_DIK_CODES = new int[] {
         0x1C, 0x0E, 0x39, 0x0F, 0x01, 0x10, 0x11, 0x12, 0x13,
@@ -118,6 +128,7 @@ public final class SettingsPanel {
             case SEC_AUDIO:       buildAudioSection(act, parent, s, inGame, cb, refresh); break;
             case SEC_CONTROLS:    buildControlsSection(act, parent, s, inGame, cb, refresh); break;
             case SEC_CHEATS:      if (inGame) buildCheatsSection(act, parent, s, inGame, cb, refresh); break;
+            case SEC_MODS:        buildModsSection(act, parent, inGame, cb); break;
             case SEC_SYSTEM:      buildSystemSection(act, parent, s, inGame, cb, refresh); break;
             default: break;
         }
@@ -1208,6 +1219,352 @@ public final class SettingsPanel {
             refresh.run();
         });
         resetCard.addView(resetBtn, matchWrap());
+    }
+
+    // ---- 8. Mods (one gate for the Mods folder) ----
+    private static void buildModsSection(Activity act, LinearLayout parent, boolean inGame, HostCallbacks cb) {
+        ModsGate mg = ModsGate.get(act);
+        LinearLayout box = new LinearLayout(act);
+        box.setOrientation(LinearLayout.VERTICAL);
+        parent.addView(box, matchWrap());
+
+        // The folder is read in the background. Only this box is drawn again then, not the page around it.
+        final String[] shown = new String[1];
+        final Runnable[] fill = new Runnable[1];
+        final Runnable changed = () -> {
+            if (box.getParent() != null && !mg.look().equals(shown[0])) fill[0].run();
+        };
+        fill[0] = () -> {
+            shown[0] = mg.look();
+            box.removeAllViews();
+            fillModsSection(act, box, mg, inGame, cb, fill[0], changed);
+        };
+        mg.scanInBackground(false, changed);
+        fill[0].run();
+    }
+
+    private static void fillModsSection(Activity act, LinearLayout box, ModsGate mg, boolean inGame, HostCallbacks cb,
+                                        Runnable fill, Runnable changed) {
+        boolean on = mg.masterEnabled();
+
+        LinearLayout gateCard = card(act, box, "Mods Gate",
+            "One switch for the whole Mods folder. While it is off, nothing in that folder is used.");
+        if (on) gateCard.setBackground(roundBox(act, CARD, 14, ACCENT));
+
+        LinearLayout statusRow = new LinearLayout(act);
+        statusRow.setOrientation(LinearLayout.HORIZONTAL);
+        statusRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams srlp = matchWrap();
+        srlp.bottomMargin = dp(act, 6);
+        statusRow.addView(badgePill(act, on ? "GATE ACTIVE" : "GATE OFF", on ? ACCENT : SUB), wrap());
+        TextView status = text(act, "", 11.5f, on ? ACCENT : SUB, on);
+        status.setPadding(dp(act, 8), 0, 0, 0);
+        statusRow.addView(status, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        gateCard.addView(statusRow, srlp);
+        Runnable updateStatus = () -> status.setText(mg.masterEnabled()
+            ? Lang.f("File mods: %s \u00B7 Trainer switches on: %s", mg.filesOn(), mg.featuresOn()) : "");
+        updateStatus.run();
+
+        addToggle(act, gateCard, "Enable Mods Gate",
+            "Trainer switches follow at once. File mods follow when the game starts the next time.",
+            inGame, false, on, v -> {
+                mg.setMasterEnabled(v);
+                fileModsChanged(act, mg, inGame, cb);
+                fill.run();
+            });
+
+        if (mg.reading()) {
+            addNote(act, gateCard, Lang.t("Reading the Mods folder..."), ACCENT);
+        } else if (!mg.readable()) {
+            addNote(act, gateCard, Lang.f("The Mods folder cannot be read: %s", mg.modsPath()), WARN);
+        }
+        if (mg.listCut()) {
+            addNote(act, gateCard, Lang.f("Too many mods. Only the first %s file mods and %s trainers are listed.",
+                ModsGate.Core.MAX_FILE_MODS, ModsGate.Core.MAX_TRAINERS), WARN);
+        }
+
+        LinearLayout btns = new LinearLayout(act);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        btns.setPadding(0, dp(act, 6), 0, 0);
+        TextView scanBtn = pillBtn(act, "Scan Again", false, 0);
+        scanBtn.setOnClickListener(v -> {
+            mg.scanInBackground(true, changed);
+            fill.run();
+        });
+        btns.addView(scanBtn, weight1(0));
+        TextView resetBtn = pillBtn(act, "Reset Mods", false, ERR);
+        resetBtn.setTextColor(ERR);
+        resetBtn.setOnClickListener(v -> {
+            mg.resetAll();
+            fileModsChanged(act, mg, inGame, cb);
+            Toast.makeText(act, Lang.t("All mod switches reset & Mods Gate OFF"), Toast.LENGTH_SHORT).show();
+            fill.run();
+        });
+        btns.addView(resetBtn, weight1(dp(act, 8)));
+        gateCard.addView(btns, matchWrap());
+
+        fillFileMods(act, box, mg, on, inGame, cb, fill);
+        fillTrainers(act, box, mg, on, cb, fill, updateStatus);
+    }
+
+    private static void fillFileMods(Activity act, LinearLayout box, ModsGate mg, boolean on, boolean inGame,
+                                     HostCallbacks cb, Runnable fill) {
+        LinearLayout card = card(act, box, "File Mods",
+            "Each folder in Mods is one mod. If two mods change the same file, the upper one is used. Changes need a restart of the game.");
+        if (mg.restartNeeded()) addNote(act, card, Lang.t("Restart the game to use the changed file mods."), WARN);
+
+        List<ModsGate.Core.FileMod> mods = mg.files();
+        if (mods.isEmpty()) {
+            addNote(act, card, Lang.t("No file mods yet. Put each mod in its own folder here:"), SUB);
+            addNote(act, card, mg.modsPath(), TEXT);
+            return;
+        }
+        int movable = 0;
+        for (ModsGate.Core.FileMod m : mods) if (m.usable) movable++;
+        for (int i = 0; i < mods.size(); i++) {
+            ModsGate.Core.FileMod m = mods.get(i);
+            List<View> buttons = new ArrayList<>();
+            if (m.usable && movable > 1) {
+                buttons.add(moveBtn(act, "\u25B2", "Move up", on && i > 0, () -> {
+                    mg.moveFile(m, -1);
+                    fileModsChanged(act, mg, inGame, cb);
+                    fill.run();
+                }));
+                buttons.add(moveBtn(act, "\u25BC", "Move down", on && i < movable - 1, () -> {
+                    mg.moveFile(m, 1);
+                    fileModsChanged(act, mg, inGame, cb);
+                    fill.run();
+                }));
+            }
+            addModRow(act, card, m.name,
+                m.usable ? modSize(m) : Lang.t("Rename this folder: its name has characters that cannot be used."),
+                m.usable ? SUB : WARN, on && m.usable, m.usable && mg.fileOn(m), buttons, v -> {
+                    mg.setFileOn(m, v);
+                    fileModsChanged(act, mg, inGame, cb);
+                    fill.run();
+                });
+        }
+    }
+
+    private static void fillTrainers(Activity act, LinearLayout box, ModsGate mg, boolean on, HostCallbacks cb,
+                                     Runnable fill, Runnable updateStatus) {
+        LinearLayout card = card(act, box, "Trainers (Mods/Exe)",
+            "Trainers are only read, never started. Their switches work at once in the game.");
+        List<ModsGate.Core.Trainer> trainers = mg.trainers();
+        if (trainers.isEmpty()) {
+            addNote(act, card, Lang.t("No trainers yet. Put trainer files (.exe, .CT, .CETRAINER) here:"), SUB);
+            addNote(act, card, mg.trainersPath(), TEXT);
+            return;
+        }
+        boolean anySwitch = false;
+        for (ModsGate.Core.Trainer t : trainers) {
+            for (ModsGate.Core.Feature f : t.features) anySwitch |= f.supported && !f.hidden;
+        }
+        if (anySwitch) {
+            addNote(act, card, Lang.t("Some cheats change your save for good, for example all abilities or 99 of every item. "
+                + "Make a backup first: Save Games in the launcher."), WARN);
+        }
+        for (ModsGate.Core.Trainer t : trainers) fillTrainer(act, card, mg, t, on, cb, fill, updateStatus);
+    }
+
+    private static void fillTrainer(Activity act, LinearLayout card, ModsGate mg, ModsGate.Core.Trainer t, boolean on,
+                                    HostCallbacks cb, Runnable fill, Runnable updateStatus) {
+        List<ModsGate.Core.Feature> rows = new ArrayList<>();
+        List<ModsGate.Core.Feature> unusable = new ArrayList<>();
+        for (ModsGate.Core.Feature f : t.features) if (!f.hidden) (f.supported ? rows : unusable).add(f);
+        final int usable = rows.size();
+        final boolean empty = rows.isEmpty() && unusable.isEmpty();
+        final boolean open = isOpen(t.file, usable <= TRAINER_OPEN_ROWS);
+
+        LinearLayout head = new LinearLayout(act);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(dp(act, 10), dp(act, 6), dp(act, 10), dp(act, 6));
+        head.setMinimumHeight(dp(act, 52));
+        head.setBackground(roundBox(act, CARD_ALT, 10, LINE));
+        LinearLayout.LayoutParams hlp = matchWrap();
+        hlp.topMargin = dp(act, 6);
+
+        LinearLayout names = new LinearLayout(act);
+        names.setOrientation(LinearLayout.VERTICAL);
+        names.addView(plainText(act, (empty ? "" : open ? "\u25BC  " : "\u25B6  ") + t.file, 13f, TEXT, true, 3));
+        TextView sub = plainText(act, "", 11f, SUB, false, 6);
+        names.addView(sub);
+        head.addView(names, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        card.addView(head, hlp);
+
+        String kind = Lang.msg(t.kind) + " \u00B7 ";
+        Runnable updateHead = () -> sub.setText(kind + Lang.f("%s of %s switches on", mg.featuresOn(t), usable));
+        if (t.pending) {
+            sub.setText(Lang.t("Reading this trainer..."));
+        } else if (!t.error.isEmpty()) {
+            sub.setText(kind + Lang.msg(t.error));
+            sub.setTextColor(WARN);
+        } else if (usable == 0) {
+            sub.setText(kind + Lang.t("Nothing in this trainer can be used here."));
+            sub.setTextColor(WARN);
+        } else {
+            updateHead.run();
+        }
+        if (empty) return;
+
+        head.setOnClickListener(v -> {
+            sTrainerOpen.put(t.file, !open);
+            fill.run();
+        });
+        if (!open) return;
+
+        LinearLayout list = new LinearLayout(act);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(dp(act, 6), dp(act, 2), dp(act, 6), dp(act, 2));
+        card.addView(list, matchWrap());
+        for (ModsGate.Core.Feature f : page(rows, t.file)) {
+            String problem = on && mg.featureOn(f) ? mg.problem(t, f) : "";
+            boolean works = problem.isEmpty();
+            addModRow(act, list, featureName(f), works ? Lang.msg(f.note) : Lang.f("Does not work: %s", Lang.msg(problem)),
+                works ? SUB : WARN, on, mg.featureOn(f), null, v -> {
+                mg.setFeatureOn(f, v);
+                notifyLive(cb);
+                updateHead.run();
+                updateStatus.run();
+                // The game answers with its next frame.
+                if (v) list.postDelayed(() -> { if (!mg.problem(t, f).isEmpty()) fill.run(); }, 400);
+            });
+        }
+        addMoreBtn(act, list, rows, t.file, fill);
+        if (unusable.isEmpty()) return;
+
+        // Tables carry hundreds of entries that only show a value, so these stay in one line until somebody asks.
+        final String key = t.file + "/unusable";
+        final boolean all = isOpen(key, false);
+        TextView line = plainText(act, (all ? "\u25BC  " : "\u25B6  ")
+            + Lang.f("Cannot be used here: %s", unusable.size()), 12f, SUB, true, 2);
+        line.setGravity(Gravity.CENTER_VERTICAL);
+        line.setMinimumHeight(dp(act, 52));
+        line.setPadding(dp(act, 2), 0, dp(act, 2), 0);
+        line.setOnClickListener(v -> {
+            sTrainerOpen.put(key, !all);
+            fill.run();
+        });
+        list.addView(line, matchWrap());
+        if (!all) return;
+        for (ModsGate.Core.Feature f : page(unusable, key)) {
+            // The reader names some of these entries itself, for example "Lua program of the table".
+            addModRow(act, list, Lang.msg(featureName(f)), f.note.isEmpty() ? Lang.t("This switch cannot be used here.") : Lang.msg(f.note),
+                SUB, false, false, null, null);
+        }
+        addMoreBtn(act, list, unusable, key, fill);
+    }
+
+    private static boolean isOpen(String key, boolean byDefault) {
+        Boolean chosen = sTrainerOpen.get(key);
+        return chosen != null ? chosen : byDefault;
+    }
+
+    private static String featureName(ModsGate.Core.Feature f) {
+        return f.name.isEmpty() ? Lang.t("Switch without a name") : f.name;
+    }
+
+    /** A long list grows by a page at a time: each row is a dozen views, and hundreds of them make the menu slow. */
+    private static List<ModsGate.Core.Feature> page(List<ModsGate.Core.Feature> rows, String key) {
+        Integer shown = sTrainerRows.get(key);
+        return rows.subList(0, Math.min(rows.size(), shown != null ? shown : TRAINER_PAGE_ROWS));
+    }
+
+    private static void addMoreBtn(Context ctx, LinearLayout list, List<ModsGate.Core.Feature> rows, String key, Runnable fill) {
+        final int shown = page(rows, key).size();
+        if (shown == rows.size()) return;
+        TextView more = pillBtn(ctx, Lang.f("Show More (%s left)", rows.size() - shown), false, 0);
+        more.setOnClickListener(v -> {
+            sTrainerRows.put(key, shown + TRAINER_PAGE_ROWS);
+            fill.run();
+        });
+        list.addView(more, matchWrap());
+    }
+
+    /** Only the file mods wait for a restart, and only when they differ from those the game was started with. */
+    private static void fileModsChanged(Activity act, ModsGate mg, boolean inGame, HostCallbacks cb) {
+        if (inGame && !mg.restartNeeded()) notifyLive(cb);
+        else notifyRestart(act, inGame, cb, "File Mods");
+    }
+
+    private static String modSize(ModsGate.Core.FileMod m) {
+        if (m.files < 0) return Lang.t("Counting files...");
+        if (m.more) return Lang.f("More than %s files", m.files);
+        if (m.files == 0) return Lang.t("This folder is empty.");
+        double mb = m.bytes / 1048576.0;
+        String size = mb >= 1024 ? Lang.f("%.1f GB", mb / 1024) : mb >= 0.95 ? Lang.f("%.1f MB", mb)
+            : Lang.f("%d KB", Math.max(1L, m.bytes / 1024));
+        return m.files == 1 ? Lang.f("1 file \u00B7 %s", size) : Lang.f("%s files \u00B7 %s", m.files, size);
+    }
+
+    /** Names of files and trainer features stay as they are: text() would translate one that is called "Full". */
+    private static TextView plainText(Context ctx, String s, float sp, int color, boolean bold, int maxLines) {
+        TextView tv = text(ctx, "", sp, color, bold);
+        tv.setText(s);
+        tv.setMaxLines(maxLines);
+        tv.setEllipsize(TextUtils.TruncateAt.END);
+        return tv;
+    }
+
+    private static void addNote(Context ctx, LinearLayout card, String s, int color) {
+        TextView tv = plainText(ctx, s, 11.5f, color, false, 8);
+        tv.setPadding(0, dp(ctx, 3), 0, dp(ctx, 3));
+        card.addView(tv, matchWrap());
+    }
+
+    private static View moveBtn(Context ctx, String arrow, String label, boolean enabled, Runnable click) {
+        TextView b = text(ctx, arrow, 13f, TEXT, true);
+        b.setGravity(Gravity.CENTER);
+        b.setBackground(roundBox(ctx, CARD_ALT, 10, LINE));
+        b.setContentDescription(Lang.t(label));
+        b.setEnabled(enabled);
+        if (enabled) b.setOnClickListener(v -> click.run());
+        else b.setAlpha(0.35f);
+        return b;
+    }
+
+    /** A row with a name that can be long, a line below it and a switch. Without {@code active} it is grey and fixed. */
+    private static void addModRow(Context ctx, LinearLayout card, String name, String sub, int subColor, boolean active,
+                                  boolean checked, List<View> buttons, BoolPick cb) {
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(ctx, 2), dp(ctx, 4), dp(ctx, 2), dp(ctx, 4));
+        row.setMinimumHeight(dp(ctx, 52)); // as in addToggle()
+
+        LinearLayout names = new LinearLayout(ctx);
+        names.setOrientation(LinearLayout.VERTICAL);
+        TextView title = plainText(ctx, name, 13f, TEXT, false, 3);
+        if (!active) title.setAlpha(0.5f);
+        names.addView(title);
+        if (!sub.isEmpty()) names.addView(plainText(ctx, sub, 11f, subColor, false, 5));
+        row.addView(names, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (buttons != null) {
+            for (View b : buttons) {
+                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(dp(ctx, 40), dp(ctx, 44));
+                blp.leftMargin = dp(ctx, 6);
+                row.addView(b, blp);
+            }
+        }
+        final boolean[] state = new boolean[] { checked };
+        LinearLayout pill = buildTogglePill(ctx, checked);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(dp(ctx, 72), dp(ctx, 34));
+        plp.leftMargin = dp(ctx, 10);
+        row.addView(pill, plp);
+        if (active) {
+            View.OnClickListener flip = v -> {
+                state[0] = !state[0];
+                updateTogglePill(ctx, pill, state[0]);
+                cb.onToggle(state[0]);
+            };
+            row.setOnClickListener(flip);
+            pill.setOnClickListener(flip);
+        } else {
+            pill.setAlpha(0.35f);
+        }
+        card.addView(row, matchWrap());
     }
 
     private static void showRemapDialog(Activity act, AppSettings s, HostCallbacks cb) {

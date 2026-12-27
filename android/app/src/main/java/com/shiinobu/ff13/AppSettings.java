@@ -528,6 +528,7 @@ public final class AppSettings {
         File mods = new File(root, "Mods");
         File tex  = new File(root, "Texture");
         mods.mkdirs();
+        new File(mods, "Exe").mkdirs();
         tex.mkdirs();
         if (BuildConfig.PGO_RECORDER) {
             new File(root, "PGO").mkdirs();
@@ -707,7 +708,7 @@ public final class AppSettings {
             + "Cache/       DXVK Vulkan shader cache (Dxvk/) and LSFG SPIR-V cache (Lsfg_Spv/). Safe to delete.\n"
             + "Config/      Auto-generated dxvk.conf and optional manual dxvk_override.conf.\n"
             + "Logs/        Unified newest-first ff13.log (Launcher, crashes, and native trace) for bug reports.\n"
-            + "Mods/        Reserved folder for future game file mods.\n"
+            + "Mods/        Mods. One folder per mod with the changed files inside; trainers go to Mods/Exe. Switch them on in Settings.\n"
             + "Texture/     Reserved folder for future texture overrides.\n"
             + "\n"
             + "--- Bahasa Indonesia ---\n"
@@ -718,7 +719,7 @@ public final class AppSettings {
             + "Cache/       Cache shader DXVK (Dxvk/) dan SPIR-V LSFG (Lsfg_Spv/). Aman dihapus kapan saja.\n"
             + "Config/      dxvk.conf otomatis dari Settings UI dan opsional dxvk_override.conf.\n"
             + "Logs/        Log terpadu ff13.log (terbaru di paling atas) untuk lapor bug / crash.\n"
-            + "Mods/        Folder khusus mod game (disiapkan untuk update berikutnya).\n"
+            + "Mods/        Mod. Satu folder per mod berisi file yang diubah; trainer masuk ke Mods/Exe. Nyalakan dari Setelan.\n"
             + "Texture/     Folder khusus mod tekstur (disiapkan untuk update berikutnya).\n";
         try {
             byte[] bytes = text.replace("\n", "\r\n").getBytes(java.nio.charset.StandardCharsets.UTF_8);
