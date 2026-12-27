@@ -115,7 +115,12 @@ Every file in `ff13-recomp` belongs to one strictly defined top-level directory.
 - **Input (`runtime/input/`):** `DINPUT8.dll` (1: `DirectInput8Create` COM bridge) + `USER32` keyboard/mouse -> SDL2 / Android gamepad + touch overlay.
 - **Middleware (`runtime/middleware/`):** `bink2w32.dll` (22 `_Bink*` functions backed by statically recompiled `bink2_lifted.c` for native `KB2i` video + 5.1 XAudio2 playback, with automatic 1-frame skip fallback when `movie/` is absent) and dynamic `sgw.dll` (`white_steam_init` offline stub).
 
-### 5.3 Mods (`runtime/mods/`)
+### 5.3 Main Loop & Frameskip (`runtime/loader/frame_skip.c`)
+- One turn of the main loop (`0x00E8A090`): four groups of `DRAW_*` phases, the time step, `UPDATE_*`, `INTERVAL_*`, then present and wait (`0x00E8D460`). All phases run through `0x00E8B910`, which is wrapped.
+- **Time step:** the real length of the last frame, but at most `1/15 s`. Below `15 FPS` the game runs in slow motion. `[perf-skip]` in the log shows the game speed when that happens.
+- **Frameskip (experimental, off):** leaves out the four `DRAW_*` groups and the present of a frame, as the game's own flag at `[loop+0x3C]` does. The FPS cap counts skipped frames too. Time lost to the limit is given back in the next steps, never above the limit, and not while the game is paused, in slow motion or in a movie.
+
+### 5.4 Mods (`runtime/mods/`)
 - **Gate (`rt_mods_gate.c`):** reads the plan that `ModsGate.java` writes (format in `rt_mods_gate.h`) and nothing else. Features change on the main guest thread between two logic frames (`0x00E8B910`). With the gate off no mod file is opened and no guest memory is written.
 - **File mods (`rt_mods_files.c`):** the game opens a patched copy of the file list. Replaced files get virtual positions behind the end of their archive and are served by `ReadFile`. Positions stay below 2 GiB, because the game seeks with signed 32-bit offsets.
 - **Code changes (`rt_mods_code.c`, `rt_mods_x86.c`):** the game runs as compiled C, so patched x86 bytes alone change nothing. While a change is on, the compiled function starts with a jump into an x86 interpreter that works on the same `CPU` struct. Callers that hold an inlined copy are found by counting calls in their machine code and are interpreted too. New code lies in `0xE8000000..0xE8FFFFFF`.

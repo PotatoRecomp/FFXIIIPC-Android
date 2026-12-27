@@ -9,6 +9,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 ## [Unreleased]
 
 ### Added
+- **Frameskip, Experimental ([frame_skip.c](runtime/loader/frame_skip.c)):** in the launcher under Frame Pacing & Heat, off by default. `Auto`, or `1` or `2` pictures left out after each one.
+  - The game runs in slow motion below `15 FPS`, because it limits its time step. `Auto` leaves out pictures only there and gives the lost time back. Movies are never skipped.
+  - It leaves out the drawing phases of the main loop, as a flag of the game itself does. No converted code changed.
+  - **Measured on Redmi `2209116AG`, Chapter 1, 40 s each:**
+
+    | Setting | Frameskip | Pictures per second | Game steps per second | Game speed | CPU, of one core |
+    |---|---|---|---|---|---|
+    | 540p, cap 30 | off | 30.0 | 30.0 | 100% | 101% |
+    | 540p, cap 30 | 1 | 15.0 | 30.0 | 100% | 85% |
+    | 540p, cap 30 | 2 | 10.0 | 30.0 | 100% | 83% |
+    | 540p, no cap | off | 54.5 | 54.5 | 100% | 129% |
+    | 540p, no cap | 1 | 28.4 | 56.6 | 100% | 115% |
+    | 1080p, 4x MSAA | off | 16.5 | 16.5 | 100% | 75% |
+    | 1080p, 4x MSAA | Auto | 16.7 | 16.7 | 100% | 76% |
+    | 1080p, 4x MSAA, all effects | off | 11.1 | 11.1 | 73% | 64% |
+    | 1080p, 4x MSAA, all effects | Auto | 11.1 | 22.2 | 100% | 81% |
+
+  - `1` and `2` are no gain: drawing is only about a third of the work of the main thread. `Auto` helps phones that fall below 15 FPS and does nothing above.
+  - The log now has `[perf-skip]` with the game speed whenever it drops below 98%, also without frameskip.
+  - One battle with `1` on the ARMv8.0 APK was normal. Not tested: a battle with `Auto`, together with LSFG, long sessions, Mali and PowerVR phones.
 - **Mods Folder Behind One Gate ([ModsGate.java](android/app/src/main/java/com/shiinobu/ff13/ModsGate.java), [rt_mods_gate.h](runtime/mods/rt_mods_gate.h)):** a new Mods section in the launcher and in the game menu. The gate is off by default. While it is off, no mod file is opened and no game memory is changed.
   - **File mods ([rt_mods_files.c](runtime/mods/rt_mods_files.c)):** one folder per mod in `Mods/`, holding only the changed files under their path in `white_data` or inside an archive. The archives stay as they are: the game gets a patched file list, and the changed files lie virtually behind the end of the archive. A switch and an order for every mod, the upper one wins. Needs a restart. Room for about `580 MB` in the main archive.
   - **Trainers ([TrainerReader.java](android/app/src/main/java/com/shiinobu/ff13/TrainerReader.java)):** `.CT`, `.CETRAINER` and `.exe` files in `Mods/Exe` are read, never run, and every cheat gets its own switch that works while the game runs. Protected programs, Lua scripts and values without a fixed number cannot be used, the menu gives the reason.
