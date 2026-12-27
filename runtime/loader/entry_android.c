@@ -1,7 +1,7 @@
 /* Android SDL_main entry point for ff13-recomp (invoked by FF13Activity / SDLActivity).
  *
  * Expected arguments from FF13Activity.getArguments():
- *   argv[1] = unified workspace & game root directory (default: /sdcard/FF13-Recomp)
+ *   argv[1] = unified workspace & game root directory (default: /sdcard/FFXIIIPC)
  *   argv[2] = save directory (default: <game_root>/saves)
  *
  * Unified workspace layout under <game_root> (Opsi A, Title Case):
@@ -55,7 +55,7 @@ static const char *env_str(const char *name, const char *def_val) {
 }
 
 int SDL_main(int argc, char *argv[]) {
-    const char *game_dir = (argc >= 2 && argv[1] && argv[1][0]) ? argv[1] : "/sdcard/FF13-Recomp";
+    const char *game_dir = (argc >= 2 && argv[1] && argv[1][0]) ? argv[1] : "/sdcard/FFXIIIPC";
     char save_dir[1024];
     if (argc >= 3 && argv[2] && argv[2][0]) {
         snprintf(save_dir, sizeof(save_dir), "%s", argv[2]);

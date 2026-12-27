@@ -70,12 +70,13 @@ public class LauncherActivity extends Activity {
     private static final String[] AUTO_DETECT_CANDIDATES = new String[] {
         AppSettings.DEFAULT_GAME_DIR,
         "/sdcard/FF13-Recomp-Beta",
-        "/sdcard/FF13-Recomp",
+        "/sdcard/FFXIIIPC",
+        "/sdcard/FF13-Recomp", // release folder before 1.0
         "/sdcard/ff13",
         "/sdcard/FF13",
-        "/sdcard/Games/FF13-Recomp",
+        "/sdcard/Games/FFXIIIPC",
         "/sdcard/Games/FF13",
-        "/sdcard/Download/FF13-Recomp",
+        "/sdcard/Download/FFXIIIPC",
         "/sdcard/Download/ff13",
     };
 

@@ -24,7 +24,7 @@ public final class AppSettings {
     private static final String PREFS = "ff13_recomp_prefs";
     public static final String HOME_FOLDER = !BuildConfig.BETA_TRACK.isEmpty()
         ? ("FF13-Recomp-" + BuildConfig.BETA_TRACK)
-        : (BuildConfig.BETA ? "FF13-Recomp-Beta" : "FF13-Recomp");
+        : (BuildConfig.BETA ? "FF13-Recomp-Beta" : "FFXIIIPC");
     public static final String DEFAULT_GAME_DIR = "/sdcard/" + HOME_FOLDER;
 
     /** Verified CLEAN unpacked Steam PC hashes (matching runtime/loader/rt.h & bink2_iat.h). */
@@ -393,7 +393,7 @@ public final class AppSettings {
         Lang.apply(uiLanguage());
     }
 
-    // ---- Paths (Unified Opsi A workspace under <gameDir>, default /sdcard/FF13-Recomp) ----
+    // ---- Paths (Unified Opsi A workspace under <gameDir>, default /sdcard/FFXIIIPC) ----
     public String gameDir() {
         String v = prefs.getString("game_dir", "");
         if (v == null || v.trim().isEmpty()) return DEFAULT_GAME_DIR;
@@ -415,7 +415,7 @@ public final class AppSettings {
 
     /**
      * Normalize user-picked folder paths so picking white_data/, white_data/prog/..., or a parent
-     * containing a nested FF13-Recomp/ff13 subfolder automatically resolves to the workspace root.
+     * containing a nested FFXIIIPC/ff13 subfolder automatically resolves to the workspace root.
      */
     public static String normalizeGameDir(String raw) {
         String s = stripTrailingSlash(raw);
@@ -436,7 +436,7 @@ public final class AppSettings {
 
         // User picked parent containing a 1-level child folder with white_data/
         if (f.isDirectory()) {
-            String[] commonChildren = new String[] { "FF13-Recomp", "ff13", "FF13", "FF13_CLEAN_Base_Lite" };
+            String[] commonChildren = new String[] { "FFXIIIPC", "FF13-Recomp", "ff13", "FF13", "FF13_CLEAN_Base_Lite" };
             for (String child : commonChildren) {
                 File c = new File(f, child);
                 if (hasExeAtRoot(c)) return c.getPath();

@@ -110,7 +110,7 @@ public final class BetaGate {
         conn.setConnectTimeout(TIMEOUT_MS);
         conn.setReadTimeout(TIMEOUT_MS);
         conn.setUseCaches(false);
-        conn.setRequestProperty("User-Agent", "FF13-Recomp/" + BuildConfig.VERSION_NAME);
+        conn.setRequestProperty("User-Agent", "FFXIIIPC/" + BuildConfig.VERSION_NAME);
         return conn;
     }
 

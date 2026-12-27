@@ -39,7 +39,7 @@ $AppId = if ($PgoGenerate) { "$AppIdBase.pgorec" } else { $AppIdBase }
 $AppLabelBase = if ($Beta) {
     if ($TrackCap -ne "") { "FF13 $TrackCap" } else { "FF13 Beta" }
 } else {
-    "FF13 Recomp"
+    "Final Fantasy XIII"
 }
 $AppLabel = if ($PgoGenerate) { "$AppLabelBase PGO" } else { $AppLabelBase }
 $EffVerCode = if ($Beta) { $BetaNumber } else { $VersionCode }

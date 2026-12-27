@@ -63,7 +63,7 @@ public final class FF13Log {
             }
         }
         File ext = ctx != null ? ctx.getExternalFilesDir(null) : null;
-        File fallback = new File(ext != null ? ext : (ctx != null ? ctx.getFilesDir() : new File("/sdcard/FF13-Recomp")), "Logs");
+        File fallback = new File(ext != null ? ext : (ctx != null ? ctx.getFilesDir() : new File(AppSettings.DEFAULT_GAME_DIR)), "Logs");
         fallback.mkdirs();
         return fallback;
     }
@@ -338,7 +338,7 @@ public final class FF13Log {
                 }
             }
 
-            shareZip(act, zipFile, "FF13 Recomp Log (" + BetaGate.displayVersion() + ")", Lang.t("Share FF13 Log"));
+            shareZip(act, zipFile, "Final Fantasy XIII Log (" + BetaGate.displayVersion() + ")", Lang.t("Share FF13 Log"));
         } catch (Exception e) {
             Toast.makeText(act, Lang.f("Share Log failed: %s", e.getMessage()), Toast.LENGTH_LONG).show();
         }
