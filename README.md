@@ -21,8 +21,9 @@ The game's x86-32 machine code (`ffxiiiimg.exe` and `bink2w32.dll`) is lifted ah
 - **Native Bink2 (`KB2i`) Video, Clean Audio & PC-Accurate Timing:** Plays `.win32.wmp` FMVs at 60 FPS with 5.1 / stereo XAudio2 audio (lock-free MS-ADPCM + soft-knee limiter over AAudio/SDL2 on Android, WinMM on Windows), skips FMVs with one tap on **SKIP** if the optional movie pack is omitted, and exposes a Windows-standard 10 MHz process-epoch `QueryPerformanceCounter` clock to prevent timer-overflow character blinking on long-uptime Android devices.
 - **Unified Single-Gate Android Launcher & In-Game Quick Menu:**
   - Save Games card in the launcher: lists every slot, backs up to `Saves_Backup/`, restores, imports and shares saves.
-  - Single atomic cross-process settings store (`ff13_settings.properties`) and shared `SettingsPanel` UI in English and Indonesian (`Display`, `Graphics`, `Performance`, `LSFG`, and `System`, plus in-game-only `Audio`, `Controls`, and `Cheats`) across the Portrait Launcher and Landscape Quick Menu — featuring crisp vector `info.circle` dropdown explanations, collapsible `Advanced DXVK Settings`, 4 clean LIVE `Performance` presets (`Default`, `Balanced`, `Performance`, `Ultra Raw`), Launcher `Quick Device Preset`, and mandatory `Restart Required` banners & confirmation dialogs.
-  - Isolated in-game Cheat Gate (`runtime/cheats/` + `CheatGate.java` / `ff13_cheats.properties`, default `OFF`) with 12 reversible live cheats (God Mode, One-Hit Kill, Damage Multiplier, Max Battle Stats, Infinite TP, Max Gil/CP, CP Multiplier, 100% Drops, Game Speed with FMV bypass, Quick Paradigm Shift, Better Camera) and dedicated `Logs/cheats.log` tracing.
+  - Single atomic cross-process settings store (`ff13_settings.properties`) and shared `SettingsPanel` UI in English and Indonesian (`Display`, `Graphics`, `Performance`, `LSFG`, `Mods`, and `System`, plus in-game-only `Audio`, `Controls`, and `Cheats`) across the Portrait Launcher and Landscape Quick Menu — featuring crisp vector `info.circle` dropdown explanations, collapsible `Advanced DXVK Settings`, 4 clean LIVE `Performance` presets (`Default`, `Balanced`, `Performance`, `Ultra Raw`), Launcher `Quick Device Preset`, and mandatory `Restart Required` banners & confirmation dialogs.
+  - Isolated in-game Cheat Gate (`runtime/cheats/` + `CheatGate.java` / `ff13_cheats.properties`, default `OFF`) with 13 reversible live cheats (God Mode, One-Hit Kill, Damage Multiplier, Max Battle Stats, Infinite TP, Max Gil/CP, CP Multiplier, 100% Drops, Game Speed with FMV bypass, Quick Paradigm Shift, Better Camera, Seven Accessories) and dedicated `Logs/cheats.log` tracing.
+  - Mods Gate (`runtime/mods/` + `ModsGate.java`, default `OFF`): one switch for the whole `Mods/` folder. File mods hold only the changed files, the game archives stay untouched. Unprotected trainers and Cheat Engine tables in `Mods/Exe` are read, never run, and each cheat gets its own live switch; their x86 code changes run through an interpreter. Some of them change the save for good, so make a backup first.
   - Portrait launcher with automatic CLEAN SHA-256 verification, folder picker, graphics/driver configuration, and one-tap diagnostic log sharing (`Logs/ff13.log`, `Logs/lsfg.log`, `Logs/cheats.log`, DXVK logs, `.dxvk-cache`, ARM64 crash backtraces/tombstones, and thread call stacks when the picture stops for 5 seconds).
   - Full 16-button + dual-stick touch gamepad with interactive Layout Editor and physical controller auto-hide.
   - 2-column landscape in-game Quick Menu with automatic native game pause, atomic frame-boundary live effect toggles (crash-guarded `RadialBlur`), live Engine Frame Pacer unlock, `Restart`, and clean `Exit Game`.
@@ -104,7 +105,8 @@ On first launch, the app initializes its workspace on internal storage (with `.n
 ├── Config/                   ← App settings & custom touch layouts
 ├── Logs/
 │   └── ff13.log              ← Unified newest-first runtime & crash log
-├── Mods/                     ← Mod files (future/user overrides)
+├── Mods/                     ← One folder per mod with only the changed files (switch on in Settings, Mods)
+│   └── Exe/                  ← Trainers and Cheat Engine tables (.exe, .CT); read, never run
 └── Texture/                  ← Texture packs (future/user overrides)
 ```
 
