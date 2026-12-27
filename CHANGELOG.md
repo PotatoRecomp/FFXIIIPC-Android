@@ -6,10 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eve
 
 ---
 
-## [Unreleased]
+## [Release 1.0] — 2026-12-28
 
 ### Added
-- **Release 1.0 (`com.shiinobu.ff13`, version code 1):** the app is called Final Fantasy XIII and keeps its data in `/sdcard/FFXIIIPC`. It holds everything listed under Unreleased. Not published yet.
+- **Release 1.0 (`com.shiinobu.ff13`, version code 1):** the app is called Final Fantasy XIII and keeps its data in `/sdcard/FFXIIIPC`. It holds everything listed in this section.
   - **Own release key ([build_android.ps1](tools/build/build_android.ps1), [new_release_key.ps1](tools/build/new_release_key.ps1)):** a build without `-Beta` stops without the release key, and deletes an APK signed with another one. Beta builds keep their key.
   - **Coming from the Beta:** Auto-Detect finds the folder of the Beta, so the game, saves and mods need no copy. Settings and imported GPU drivers do not come along.
   - **Live on Redmi `2209116AG`:** first start, Auto-Detect, an old save and the in-game menu, at a steady `30 FPS` (540p, cap 30). The normal and the ARMv8.0 APK both ran. Not tested in 1.0: battles, long sessions, other phones.
