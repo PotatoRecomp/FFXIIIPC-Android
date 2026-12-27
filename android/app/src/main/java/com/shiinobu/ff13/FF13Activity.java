@@ -175,6 +175,11 @@ public class FF13Activity extends SDLActivity {
                     if (layoutEditor != null) layoutEditor.onDragStateChanged(dragging);
                 }
             });
+
+            mLayout.addView(new OpeningScreen(this), new RelativeLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            ));
         }
 
         applyLiveNativeSettings();

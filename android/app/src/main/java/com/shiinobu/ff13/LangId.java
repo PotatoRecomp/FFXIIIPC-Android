@@ -731,6 +731,7 @@ final class LangId {
             "Hanya menambah frame sebanyak yang dibutuhkan target, maksimal 4x, dan istirahat kalau game sudah mencapainya sendiri.",
         "Share Log failed: %s", "Gagal mengirim log: %s",
         "Restarting Final Fantasy XIII...", "Memulai ulang Final Fantasy XIII...",
+        "Fan project, not a Square Enix product", "Proyek penggemar, bukan produk Square Enix",
 
         // ---- Game data verification ----
         "\u25CB  Storage permission required", "\u25CB  Izin penyimpanan diperlukan",

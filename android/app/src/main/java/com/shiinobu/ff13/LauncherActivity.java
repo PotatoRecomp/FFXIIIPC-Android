@@ -305,7 +305,7 @@ public class LauncherActivity extends Activity {
         topRow.setOrientation(LinearLayout.HORIZONTAL);
         topRow.setGravity(Gravity.CENTER_VERTICAL);
         topRow.setPadding(dp(2), 0, 0, dp(10));
-        topRow.addView(text(BetaGate.buildTag(), 12.5f, SUB, false), weight1(0));
+        topRow.addView(text(BetaGate.displayVersion() + " \u00B7 xu@shiinobu", 12.5f, SUB, false), weight1(0));
         LinearLayout language = new LinearLayout(this);
         language.setOrientation(LinearLayout.VERTICAL);
         SettingsPanel.addLanguageChips(this, language, settings, () -> {
