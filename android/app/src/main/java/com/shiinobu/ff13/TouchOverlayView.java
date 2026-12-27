@@ -110,6 +110,8 @@ public class TouchOverlayView extends View {
     };
 
     private final AppSettings settings;
+    private final ButtonArt art;
+    private int[] keys = AppSettings.DEFAULT_DIK; // by button bit
     private Listener listener;
 
     private float globalScale = 1.0f;
@@ -354,6 +356,7 @@ public class TouchOverlayView extends View {
     public TouchOverlayView(Context context, AppSettings settings) {
         super(context);
         this.settings = settings;
+        this.art = new ButtonArt(context);
         for (int i = 0; i < MAX_PTRS; i++) ptrId[i] = -1;
 
         fillPaint.setStyle(Paint.Style.FILL);
@@ -427,6 +430,7 @@ public class TouchOverlayView extends View {
         touchShowMode = settings.touchShowMode();
         hudMode = settings.hudMode();
         leftStickDynamic = settings.leftStickDynamic();
+        keys = settings.keyMap();
         String json = settings.touchLayoutJson();
         if (json != null && !json.isEmpty()) {
             loadLayoutJson(json);
@@ -1080,6 +1084,8 @@ public class TouchOverlayView extends View {
             } else {
                 boolean pressed = !editMode && ((btnMask & (1 << c.bit)) != 0);
                 drawButton(canvas, c.cx, c.cy, c.r, c.label, c.color, pressed, op, sel);
+                float keyH = c.r * 0.30f + h * 0.016f;
+                art.drawKey(canvas, keys[c.bit], c.cx + c.r * 0.72f, c.cy + c.r * 0.74f, keyH, clampAlpha(op * 1.25f));
             }
         }
     }
@@ -1363,6 +1369,15 @@ public class TouchOverlayView extends View {
 
     private void drawStick(Canvas canvas, float cx, float cy, float r, float sx, float sy,
                            int rgb, float op, boolean selected, String tag) {
+        if (art.ready()) {
+            boolean moved = sx != 0f || sy != 0f;
+            art.draw(canvas, ButtonArt.STICK_BASE, cx, cy, r, clampAlpha(op * 0.85f));
+            float capX = cx + sx * r * 0.50f, capY = cy + sy * r * 0.50f, capR = r * 0.50f;
+            art.draw(canvas, ButtonArt.STICK_CAP, capX, capY, capR, clampAlpha(op * (moved ? 1.35f : 1.10f)));
+            drawLabel(canvas, tag, capX, capY, capR * 0.62f, op);
+            if (selected) drawSelection(canvas, cx, cy, r);
+            return;
+        }
         int aFill = clampAlpha(op * 0.34f);
         int aStroke = clampAlpha(op * 0.92f);
         fillPaint.setColor((aFill << 24) | rgb);
@@ -1386,6 +1401,15 @@ public class TouchOverlayView extends View {
     }
 
     private void drawDpad(Canvas canvas, float cx, float cy, float r, float op, boolean selected) {
+        if (art.ready()) {
+            art.draw(canvas, ButtonArt.DPAD, cx, cy, r, clampAlpha(op));
+            drawArm(canvas, cx, cy, r, 0, -1, "\u25B2", BIT_DPAD_UP, op);
+            drawArm(canvas, cx, cy, r, 0, 1, "\u25BC", BIT_DPAD_DOWN, op);
+            drawArm(canvas, cx, cy, r, -1, 0, "\u25C0", BIT_DPAD_LEFT, op);
+            drawArm(canvas, cx, cy, r, 1, 0, "\u25B6", BIT_DPAD_RIGHT, op);
+            if (selected) drawSelection(canvas, cx, cy, r);
+            return;
+        }
         float arm = r * 0.92f;
         float halfW = r * 0.32f;
         float corner = r * 0.12f;
@@ -1415,8 +1439,48 @@ public class TouchOverlayView extends View {
         canvas.drawText(glyph, (l + r) * 0.5f, base, textPaint);
     }
 
+    private static int pictureOf(String label) {
+        switch (label) {
+            case "A": return ButtonArt.GREEN;
+            case "B": return ButtonArt.RED;
+            case "X": return ButtonArt.BLUE;
+            case "Y": return ButtonArt.GOLD;
+            default:  return ButtonArt.SILVER;
+        }
+    }
+
+    private void drawLabel(Canvas canvas, String label, float cx, float cy, float size, float op) {
+        textPaint.setTextSize(size);
+        textPaint.setColor((clampAlpha(op * 1.35f) << 24) | 0xFFFFFF);
+        textPaint.setShadowLayer(size * 0.14f, 0f, size * 0.05f, 0xE0000000);
+        canvas.drawText(label, cx, cy - (textPaint.descent() + textPaint.ascent()) * 0.5f, textPaint);
+        textPaint.clearShadowLayer();
+    }
+
+    private void drawArm(Canvas canvas, float cx, float cy, float r, int dx, int dy, String glyph, int bit, float op) {
+        boolean pressed = !editMode && (btnMask & (1 << bit)) != 0;
+        if (pressed) art.drawLitArm(canvas, cx, cy, r, dx, dy, clampAlpha(op * 1.4f));
+        drawLabel(canvas, glyph, cx + dx * r * 0.66f, cy + dy * r * 0.66f, r * (pressed ? 0.32f : 0.27f), op);
+    }
+
+    private void drawSelection(Canvas canvas, float cx, float cy, float r) {
+        strokePaint.setColor(0xFF40E0FF);
+        canvas.drawCircle(cx, cy, r * 1.06f, strokePaint);
+    }
+
     private void drawButton(Canvas canvas, float cx, float cy, float r, String label,
                             int rgb, boolean pressed, float op, boolean selected) {
+        if (art.ready()) {
+            float size = pressed ? r * 0.94f : r;
+            int picture = pictureOf(label);
+            art.draw(canvas, picture, cx, cy, size, clampAlpha(op * (pressed ? 1.4f : 1.0f)));
+            // silver is bright already, the white letter has to stay readable
+            if (pressed) art.drawLit(canvas, picture, cx, cy, size, clampAlpha(op * (picture == ButtonArt.SILVER ? 0.55f : 1.4f)));
+            float text = label.length() == 1 ? 0.92f : (label.length() <= 2 ? 0.66f : 0.42f);
+            drawLabel(canvas, label, cx, cy, size * text, op);
+            if (selected) drawSelection(canvas, cx, cy, r);
+            return;
+        }
         int aFill = clampAlpha(op * (pressed ? 0.96f : 0.45f));
         int aStroke = clampAlpha(op * (pressed ? 1.0f : 0.92f));
         fillPaint.setColor((aFill << 24) | rgb);
