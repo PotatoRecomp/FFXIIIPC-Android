@@ -57,7 +57,7 @@ $PgoSuffix = if ($PgoGenerate) { "-pgorec" } else { "" }
 $ApkFileName = if ($Beta) {
     if ($TrackLower -ne "") { "ff13-$TrackLower-beta$BetaNumber$PgoSuffix$ArmSuffix-android-arm64.apk" } else { "ff13-beta$BetaNumber$PgoSuffix$ArmSuffix-android-arm64.apk" }
 } else {
-    "ff13-recomp-$VersionName$PgoSuffix$ArmSuffix-android-arm64.apk"
+    "ff13-$VersionName$PgoSuffix$ArmSuffix-android-arm64.apk"
 }
 
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path

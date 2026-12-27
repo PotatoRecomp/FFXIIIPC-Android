@@ -100,8 +100,8 @@ Your phone is not here, or runs differently? Play for about 10 minutes and send 
 
    | APK | For |
    |---|---|
-   | `ff13-recomp-<version>-android-arm64.apk` | Most phones |
-   | `ff13-recomp-<version>-armv80-android-arm64.apk` | Older CPUs (ARMv8.0), such as Snapdragon 680 and 685 |
+   | `ff13-<version>-android-arm64.apk` | Most phones |
+   | `ff13-<version>-armv80-android-arm64.apk` | Older CPUs (ARMv8.0), such as Snapdragon 680 and 685 |
 
    Not sure? Install the first one. It tells you when your phone needs the other.
 2. Open the app and allow access to all files. It creates the folder `FFXIIIPC` on your phone.
