@@ -2,6 +2,7 @@
  * and bring-up diagnostics (64-entry ICALL ring buffer, --firsthit, --calltrace).
  */
 #include "rt.h"
+#include "rt_mods_code.h"
 #include "rt_table.h"
 #include "bink2_iat.h"
 #include <ctype.h>
@@ -662,6 +663,7 @@ void rt_call(CPU *c, uint32_t target) {
 
     const FnEntry *e = lookup_entry(target);
     if (!e) {
+        if (rt_mods_code_call(c, target)) return; /* new code of a trainer */
         uint32_t esp = c->r[4];
         uint32_t ret_va = rt_mem_is_valid_ptr(esp, 4u) ? M32(esp) : 0u;
         rt_log("[ICALL UNRESOLVED] target=0x%08X caller_ret=0x%08X esp=0x%08X ecx=0x%08X",

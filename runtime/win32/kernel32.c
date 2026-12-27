@@ -7,6 +7,7 @@
 #define _GNU_SOURCE
 #endif
 #include "rt.h"
+#include "rt_mods_gate.h"
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
@@ -542,6 +543,7 @@ typedef struct {
     int fd;
 #endif
     char path[1024];
+    const RtModsOverlay *mods; /* an archive in which mods replace files, else NULL */
 } GuestFile;
 
 typedef struct {
@@ -1590,6 +1592,8 @@ SHIM(CreateFileA) {
 
     char hpath[1024];
     rt_host_path(gname, hpath, sizeof(hpath));
+    const RtModsOverlay *mods = NULL;
+    if (g_rt_mods_files && !(access & 0x40000000u) && disp == 3u) mods = rt_mods_open(hpath, sizeof(hpath)); /* OPEN_EXISTING */
 
 #ifdef _WIN32
     /* Strip overlapped flag if not needed? Keep exact flags except async issues for now. */
@@ -1605,6 +1609,7 @@ SHIM(CreateFileA) {
     }
     GuestFile *gf = (GuestFile *)calloc(1, sizeof(GuestFile));
     gf->h = h;
+    gf->mods = mods;
     snprintf(gf->path, sizeof(gf->path), "%s", hpath);
     uint32_t gh = h_new(H_FILE, gf);
     LOG("[file] CreateFileA OK: \"%s\" -> handle=0x%X (access=0x%X disp=%u)", gname, gh, access, disp);
@@ -1643,12 +1648,30 @@ SHIM(CreateFileA) {
     }
     GuestFile *gf = (GuestFile *)calloc(1, sizeof(GuestFile));
     gf->fd = fd;
+    gf->mods = mods;
     snprintf(gf->path, sizeof(gf->path), "%s", hpath);
     uint32_t gh = h_new(H_FILE, gf);
     LOG("[file] CreateFileA OK: \"%s\" -> handle=0x%X (access=0x%X disp=%u)", gname, gh, access, disp);
     rt_set_last_error(c, W32_ERROR_SUCCESS);
     RET(gh, 7);
 #endif
+}
+
+/* Files from mods have positions after the end of the archive. -1: the position is in the archive itself. */
+static int64_t read_from_mods(GuestFile *gf, uint32_t buf, uint32_t nbytes) {
+#ifdef _WIN32
+    LARGE_INTEGER at, none = { .QuadPart = 0 };
+    if (!SetFilePointerEx(gf->h, none, &at, FILE_CURRENT)) return -1;
+    const int64_t got = rt_mods_files_read(gf->mods, (uint64_t)at.QuadPart, MEM + buf, nbytes);
+    LARGE_INTEGER step = { .QuadPart = got };
+    if (got > 0) SetFilePointerEx(gf->h, step, NULL, FILE_CURRENT);
+#else
+    const off_t at = lseek(gf->fd, 0, SEEK_CUR);
+    if (at < 0) return -1;
+    const int64_t got = rt_mods_files_read(gf->mods, (uint64_t)at, MEM + buf, nbytes);
+    if (got > 0) lseek(gf->fd, (off_t)got, SEEK_CUR);
+#endif
+    return got;
 }
 
 SHIM(ReadFile) {
@@ -1660,6 +1683,13 @@ SHIM(ReadFile) {
     if (!gf || (!buf && nbytes)) {
         rt_set_last_error(c, W32_ERROR_INVALID_HANDLE);
         RET(0, 5);
+    }
+    if (gf->mods) {
+        const int64_t got = read_from_mods(gf, buf, nbytes);
+        if (got >= 0) {
+            if (nread_ptr) M32(nread_ptr) = (uint32_t)got;
+            RET(1u, 5);
+        }
     }
 #ifdef _WIN32
     DWORD nr = 0;

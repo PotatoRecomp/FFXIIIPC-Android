@@ -7,6 +7,7 @@
  */
 #include "rt.h"
 #include "ff13_cheats.h"
+#include "rt_mods_gate.h"
 #include "funcs_ff13.h"
 #include "../graphics/widescreen.h"
 #include <string.h>
@@ -50,6 +51,20 @@ static void derive_game_root(const char *bin_dir, char *out, size_t outsz) {
         *s = '\0';
     }
     snprintf(out, outsz, "%s", tmp);
+}
+
+static void init_mods(void) {
+    char mods_dir[1024], white_data[1024];
+    const char *dir = getenv("FF13_MODS_DIR");
+    if (dir && dir[0]) snprintf(mods_dir, sizeof(mods_dir), "%s", dir);
+    else snprintf(mods_dir, sizeof(mods_dir), "%s/Mods", g_rt_cfg.game_dir);
+    snprintf(white_data, sizeof(white_data), "%s", g_rt_cfg.bin_dir); /* <white_data>/prog/win/bin */
+    for (int up = 0; up < 3; ++up) {
+        char *slash = strrchr(white_data, '/'), *back = strrchr(white_data, '\\');
+        if (back && (!slash || back > slash)) slash = back;
+        if (slash) *slash = '\0';
+    }
+    rt_mods_init(mods_dir, white_data);
 }
 
 static void init_guest_peb_and_env(void) {
@@ -226,6 +241,7 @@ int rt_main(int argc, char **argv) {
     const char *wide = getenv("FF13_WIDE");
     rt_wide_init(wide && atoi(wide), guest_flag("-Width="), guest_flag("-Height="));
 
+    init_mods();
     rt_mem_init();
 
     /* Register all HLE shims before PE import binding. */
@@ -242,6 +258,7 @@ int rt_main(int argc, char **argv) {
     rt_register_dinput8();
 
     rt_load_ff13_pe(g_rt_cfg.exe_path);
+    rt_mods_program_loaded();
     init_guest_peb_and_env();
     rt_affinity_init();
     rt_affinity_pin_big_cores();

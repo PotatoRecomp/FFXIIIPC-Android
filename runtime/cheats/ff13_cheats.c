@@ -13,6 +13,7 @@
  */
 #include "ff13_cheats.h"
 #include "rt.h"
+#include "rt_mods_gate.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -795,6 +796,7 @@ void rt_wrap_E8B910(CPU *c, void (*orig)(CPU *)) {
 
     if (ra == FF13_VA_CALLSITE_LOGIC) {
         cheat_latch_on_logic_thread(c);
+        if (__atomic_load_n(&g_rt_mods_frame_work, __ATOMIC_RELAXED)) rt_mods_logic_frame();
 
         if (g_cam_refresh) {
             cheat_cam_do_refresh(c, g_cheat_active.master_enabled && g_cheat_active.better_camera);

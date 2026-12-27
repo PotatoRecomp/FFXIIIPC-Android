@@ -3,6 +3,7 @@
  */
 #include "rt.h"
 #include "ff13_cheats.h"
+#include "rt_mods_gate.h"
 
 #ifdef FF13_USE_SDL2
 #include "touch_layout.h"
@@ -399,6 +400,26 @@ Java_com_shiinobu_ff13_FF13Activity_nativeSetCheatOpts(
     o.better_camera  = better_camera ? 1 : 0;
     o.seven_accessories = seven_accessories ? 1 : 0;
     rt_cheat_set_opts(&o);
+}
+
+JNIEXPORT void JNICALL
+Java_com_shiinobu_ff13_FF13Activity_nativeReloadMods(JNIEnv *env, jclass cls, jboolean gate_on, jstring plan) {
+    (void)cls;
+    const char *path = plan ? (*env)->GetStringUTFChars(env, plan, NULL) : NULL;
+    rt_mods_request_reload(gate_on ? 1 : 0, path);
+    if (path) (*env)->ReleaseStringUTFChars(env, plan, path);
+}
+
+/* As bytes: names of trainers can hold characters outside the modified UTF-8 of NewStringUTF. */
+JNIEXPORT jbyteArray JNICALL
+Java_com_shiinobu_ff13_FF13Activity_nativeGetModsProblems(JNIEnv *env, jclass cls) {
+    (void)cls;
+    static char text[32768]; /* UI thread only */
+    rt_mods_get_problems(text, sizeof(text));
+    const jsize size = (jsize)strlen(text);
+    jbyteArray out = (*env)->NewByteArray(env, size);
+    if (out) (*env)->SetByteArrayRegion(env, out, 0, size, (const jbyte *)text);
+    return out;
 }
 
 JNIEXPORT jint JNICALL
