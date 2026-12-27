@@ -60,7 +60,7 @@ public final class DeviceProfile {
     public final boolean recDxvkGpl;
     public final int     recDxvkMaxLatency;
     public final int     recDxvkCompilerThreads;
-    public final String  shortSummary;
+    public final int     recFpsCap;          /* 30 where battles do not stay above it, 0 = no cap on strong phones */
 
     private static volatile DeviceProfile sCached;
 
@@ -70,7 +70,7 @@ public final class DeviceProfile {
                           boolean isQualcommAdreno, boolean isArmMali, boolean supportsTurnip,
                           int recResW, int recResH, int recShadowRes, int recGfxPreset,
                           boolean recDxvkLenientClear, boolean recDxvkFloatEmu, boolean recDxvkGpl,
-                          int recDxvkMaxLatency, int recDxvkCompilerThreads, String shortSummary) {
+                          int recDxvkMaxLatency, int recDxvkCompilerThreads, int recFpsCap) {
         this.profileId              = profileId;
         this.profileCode            = profileCode;
         this.profileTitle           = profileTitle;
@@ -92,7 +92,7 @@ public final class DeviceProfile {
         this.recDxvkGpl             = recDxvkGpl;
         this.recDxvkMaxLatency      = recDxvkMaxLatency;
         this.recDxvkCompilerThreads = recDxvkCompilerThreads;
-        this.shortSummary           = shortSummary;
+        this.recFpsCap              = recFpsCap;
     }
 
     public static DeviceProfile detect(Context ctx) {
@@ -121,15 +121,15 @@ public final class DeviceProfile {
         return sb.toString();
     }
 
+    /** The recommended picture and FPS cap, in the UI language. */
+    String summary() { return AppSettings.qualityLine(recResH, recGfxPreset, recFpsCap); }
+
     /** Check for common user misconfigurations that hurt FPS or visuals on this hardware. */
     public List<String> activeAdvisories(Context ctx, AppSettings s) {
         List<String> out = new ArrayList<>();
         if (s == null) return out;
         if (!s.unlockFramePacer()) {
             out.add("Unlock Engine Frame Pacer is OFF (caps FPS into 30/20/15 steps). Tap Auto-Optimize.");
-        }
-        if (s.fpsCap() > 0 && s.fpsCap() <= 30 && s.lsfgMultiplier() <= 1) {
-            out.add("FPS Cap is locked to " + s.fpsCap() + " FPS without LSFG. Tap Auto-Optimize for Unlimited.");
         }
         File ov = new File(s.configDir(), "dxvk_override.conf");
         if (ov.isFile()) {
@@ -178,7 +178,7 @@ public final class DeviceProfile {
         s.setShadowRes(recShadowRes);
         s.applyGfxPreset(recGfxPreset);
         s.setUnlockFramePacer(true);
-        s.setFpsCap(0);
+        s.setFpsCap(recFpsCap);
         s.setThermalControl(false);
         s.setAdpfEnabled(true);
         s.setAudioPerfMode(0);
@@ -252,7 +252,6 @@ public final class DeviceProfile {
     public boolean isOptimalActive(Context ctx, AppSettings s) {
         if (s == null) return false;
         if (!s.unlockFramePacer()) return false;
-        if (s.fpsCap() > 0 && s.fpsCap() <= 30 && s.lsfgMultiplier() <= 1) return false;
         if (new File(s.configDir(), "dxvk_override.conf").isFile()) return false;
         return s.dxvkTbdrOpt() && s.dxvkAsync() && !s.dxvkVsync()
             && s.adpfEnabled() == AppSettings.adpfSupported()
@@ -335,16 +334,14 @@ public final class DeviceProfile {
                     PROFILE_ADRENO_HIGH, "adreno_high", "Snapdragon High-End",
                     r, v, s, ramMb, bigCount, maxMhz, true, false, true,
                     1280, 720, 1024, 0,
-                    true, false, true, 2, threads,
-                    "720p \u00B7 Default \u00B7 Turnip GPL Ready"
+                    true, false, true, 2, threads, 0
                 );
             }
             return new DeviceProfile(
                 PROFILE_ADRENO_MID, "adreno_mid", "Snapdragon Mid-Range",
                 r, v, s, ramMb, bigCount, maxMhz, true, false, true,
                 960, 540, 512, 1,
-                true, false, true, 2, threads,
-                "540p \u00B7 Balanced \u00B7 Turnip/ETC2 Ready"
+                true, false, true, 2, threads, 30
             );
         }
 
@@ -373,8 +370,7 @@ public final class DeviceProfile {
                     PROFILE_MALI_DIMENSITY_MODERN, "mali_dimensity_modern", "Dimensity / Modern Mali",
                     r, v, s, ramMb, bigCount, maxMhz, false, true, false,
                     hd ? 1280 : 960, hd ? 720 : 540, 512, 1,
-                    true, false, false, 2, threads,
-                    (hd ? "720p" : "540p") + " \u00B7 Balanced \u00B7 Fast Mali Native + 4-Big Pin"
+                    true, false, false, 2, threads, hd ? 0 : 30
                 );
             }
 
@@ -392,8 +388,7 @@ public final class DeviceProfile {
                     PROFILE_MALI_LOW_END, "mali_low_end", "Mali Low-End",
                     r, v, s, ramMb, bigCount, maxMhz, false, true, false,
                     g57 ? 960 : 854, g57 ? 540 : 480, 256, 2,
-                    false, true, false, 2, 2,
-                    (g57 ? "540p" : "480p") + " \u00B7 Performance \u00B7 Mali Safe + Low-RAM 2-Thread"
+                    false, true, false, 2, 2, 30
                 );
             }
 
@@ -401,8 +396,7 @@ public final class DeviceProfile {
                 PROFILE_MALI_MID_G57, "mali_mid_g57", "Mali Mid-Range",
                 r, v, s, ramMb, bigCount, maxMhz, false, true, false,
                 960, 540, 512, 2,
-                false, true, false, 2, threads,
-                "540p \u00B7 Performance \u00B7 Mali G99-Stable Safe Preset"
+                false, true, false, 2, threads, 30
             );
         }
 
@@ -413,8 +407,7 @@ public final class DeviceProfile {
                 PROFILE_POWERVR, "powervr", "PowerVR",
                 r, v, s, ramMb, bigCount, maxMhz, false, false, false,
                 960, 540, 512, 2,
-                true, false, false, 2, 2,
-                "540p \u00B7 Performance \u00B7 PowerVR On-Demand Async"
+                true, false, false, 2, 2, 30
             );
         }
 
@@ -424,8 +417,7 @@ public final class DeviceProfile {
                 PROFILE_GENERIC_MOBILE, "generic_high", "Mobile High-Tier",
                 r, v, s, ramMb, bigCount, maxMhz, false, false, false,
                 960, 540, 512, 1,
-                true, false, true, 2, threads,
-                "540p \u00B7 Balanced \u00B7 Auto Vulkan"
+                true, false, true, 2, threads, 0
             );
         }
         if (ramMb > 0 && ramMb < 4800) {
@@ -433,16 +425,14 @@ public final class DeviceProfile {
                 PROFILE_GENERIC_MOBILE, "generic_low", "Mobile Low-RAM",
                 r, v, s, ramMb, bigCount, maxMhz, false, false, false,
                 854, 480, 256, 2,
-                true, false, true, 2, 2,
-                "480p \u00B7 Performance \u00B7 Low-RAM 2-Thread"
+                true, false, true, 2, 2, 30
             );
         }
         return new DeviceProfile(
             PROFILE_GENERIC_MOBILE, "generic_mid", "Mobile Balanced",
             r, v, s, ramMb, bigCount, maxMhz, false, false, false,
             960, 540, 512, 1,
-            true, false, true, 2, threads,
-            "540p \u00B7 Balanced \u00B7 Auto Vulkan"
+            true, false, true, 2, threads, 30
         );
     }
 

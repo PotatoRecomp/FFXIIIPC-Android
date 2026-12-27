@@ -868,6 +868,8 @@ public final class AppSettings {
         return -1;
     }
 
+    private static final String[] GFX_PRESET_NAMES = { "Default", "Balanced", "Performance", "Ultra Raw" };
+
     public String activeGfxPresetName() {
         int p = activeGfxPreset();
         if (p == 0) return "Default";
@@ -1006,12 +1008,15 @@ public final class AppSettings {
         e.commit();
     }
 
-    /** Launcher quality tiers {width, height, shadow map, effects preset}. MSAA, FSR, LSFG, driver, audio and DXVK stay as they are. */
+    /**
+     * The four presets of the launcher {width, height, shadow map, effects preset, FPS cap}. MSAA, FSR, LSFG, driver,
+     * audio and the technical settings stay as they are.
+     */
     private static final int[][] DEVICE_TIERS = new int[][] {
-        {  640, 360,  256, 2 }, // Lite
-        {  854, 480,  256, 2 }, // Fast
-        {  960, 540,  512, 1 }, // Medium
-        { 1280, 720, 1024, 0 }, // High
+        {  640, 360,  256, 2, 30 }, // Lite: the coolest phone
+        {  854, 480,  256, 2,  0 }, // Fast: the highest FPS
+        {  960, 540,  512, 1, 30 }, // Medium: the same as the automatic profile of a mid-range phone
+        { 1280, 720, 1024, 0,  0 }, // High: the best picture
     };
 
     public void applyDevicePreset(int tier) {
@@ -1019,16 +1024,33 @@ public final class AppSettings {
         setResolution(t[0], t[1]);
         setShadowRes(t[2]);
         applyGfxPreset(t[3]);
+        setFpsCap(t[4]);
     }
 
     /** Index of the active quality tier, or -1 when the settings match none. */
     public int activeDevicePreset() {
         for (int i = 0; i < DEVICE_TIERS.length; i++) {
             int[] t = DEVICE_TIERS[i];
-            if (resWidth() == t[0] && resHeight() == t[1] && shadowRes() == t[2] && activeGfxPreset() == t[3]) return i;
+            if (resWidth() == t[0] && resHeight() == t[1] && shadowRes() == t[2] && activeGfxPreset() == t[3]
+                && fpsCap() == t[4]) return i;
         }
         return -1;
     }
+
+    /** "480p \u00B7 No FPS cap", in the UI language. */
+    static String devicePresetLabel(int tier) {
+        return DEVICE_TIERS[tier][1] + "p \u00B7 " + fpsCapLabel(DEVICE_TIERS[tier][4]);
+    }
+
+    static String fpsCapLabel(int cap) { return cap > 0 ? cap + " FPS" : Lang.t("No FPS cap"); }
+
+    /** "540p \u00B7 Balanced \u00B7 30 FPS", in the UI language. */
+    static String qualityLine(int height, int gfxPreset, int cap) {
+        return height + "p \u00B7 " + Lang.t(gfxPreset < 0 ? "Own effects" : GFX_PRESET_NAMES[gfxPreset]) + " \u00B7 " + fpsCapLabel(cap);
+    }
+
+    /** What is set now. */
+    String qualitySummary() { return qualityLine(resHeight(), activeGfxPreset(), fpsCap()); }
 
     public int aspectMode() { return prefs.getInt("aspect_mode", ASPECT_16_9_FIT); }
     public void setAspectMode(int m) { prefs.edit().putInt("aspect_mode", m).commit(); }

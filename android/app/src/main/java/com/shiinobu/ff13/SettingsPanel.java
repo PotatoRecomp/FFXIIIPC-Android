@@ -184,8 +184,7 @@ public final class SettingsPanel {
         hwLine.setPadding(0, 0, 0, dp(act, 2));
         devCard.addView(hwLine, matchWrap());
 
-        TextView recLine = text(act, Lang.f("Recommended: %s",
-            String.join(" \u00B7 ", Lang.t(prof.shortSummary.split(" \u00B7 ")))), 11.5f, ACCENT, false);
+        TextView recLine = text(act, Lang.f("Recommended: %s", prof.summary()), 11.5f, ACCENT, false);
         recLine.setPadding(0, 0, 0, dp(act, 8));
         devCard.addView(recLine, matchWrap());
 
@@ -214,8 +213,8 @@ public final class SettingsPanel {
         if (!inGame) {
             int activeDev = s.activeDevicePreset();
             sectionLabel(act, devCard, "Quick Quality Tier",
-                "Lite: 360p, shadow 256, Performance.\nFast: 480p, shadow 256, Performance.\n"
-                + "Medium: 540p, shadow 512, Balanced.\nHigh: 720p, shadow 1024, Default.\n"
+                "Lite: 360p, shadow 256, Performance, 30 FPS.\nFast: 480p, shadow 256, Performance, no FPS cap.\n"
+                + "Medium: 540p, shadow 512, Balanced, 30 FPS.\nHigh: 720p, shadow 1024, Default, no FPS cap.\n"
                 + "MSAA and FSR are not changed.",
                 false, false, false);
             LinearLayout drow = new LinearLayout(act);
@@ -589,7 +588,7 @@ public final class SettingsPanel {
 
         // Collapsible Frame Pacing & Heat (Expert — defaults already optimal: PacerUnlock=ON, FPS Cap=Unlimited)
         LinearLayout perfCard = card(act, body, "Frame Pacing & Heat", null);
-        boolean pacingWarn = !s.unlockFramePacer() || (s.fpsCap() > 0 && s.fpsCap() <= 30 && s.lsfgMultiplier() <= 1);
+        boolean pacingWarn = !s.unlockFramePacer();
         LinearLayout pcHdr = new LinearLayout(act);
         pcHdr.setOrientation(LinearLayout.HORIZONTAL);
         pcHdr.setGravity(Gravity.CENTER_VERTICAL);
