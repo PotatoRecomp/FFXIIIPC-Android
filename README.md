@@ -57,7 +57,8 @@ All figures below were measured on real hardware using the `-O2 + PGO + ThinLTO`
 
 - **Freeze at start-up (rare):** the GPU driver can fail in the first frames, and DXVK then locks itself up. Close the game and open it again.
 - **Black title background (about 1 in 8 launches on one Adreno 618 phone):** only the menu text is visible. Restarting the game brings the picture back.
-- **Not verified yet in Beta 28:** Mali and PowerVR phones, the ARMv8.0 APK on an ARMv8.0 phone, battles, and long sessions.
+- **Play Protect blocks the installation:** the app targets an older Android version. Tap **More details**, then **Install anyway**.
+- **Not verified yet in 1.0:** Mali and PowerVR phones, the ARMv8.0 APK on an ARMv8.0 phone, battles, and long sessions.
 
 Details and measurements are in [CHANGELOG.md](CHANGELOG.md).
 
@@ -91,7 +92,7 @@ The launcher and runtime verify your game files against these exact SHA-256 hash
 On first launch, the app initializes its workspace on internal storage (with `.nomedia` files in `Mods/` and `Texture/` so Android Gallery does not scan game assets):
 
 ```text
-/sdcard/FF13-Recomp/          (or /sdcard/FF13-Recomp-Beta/ for Beta builds)
+/sdcard/FFXIIIPC/             (or /sdcard/FF13-Recomp-Beta/ for Beta builds)
 ├── White_Data/               ← Place your CLEAN game data here (lowercase white_data/ also works)
 │   ├── prog/win/bin/         ← ffxiiiimg.exe & bink2w32.dll
 │   ├── sys/                  ← System & language archives
@@ -112,7 +113,7 @@ On first launch, the app initializes its workspace on internal storage (with `.n
 
 1. Install the APK for your CPU (`com.shiinobu.ff13` or `com.shiinobu.ff13.beta`).
 2. Grant All Files Access when prompted by the launcher.
-3. Copy your CLEAN `White_Data` folder into `/sdcard/FF13-Recomp/White_Data/` (or pick any custom folder via **Browse** in the launcher).
+3. Copy your CLEAN `White_Data` folder into `/sdcard/FFXIIIPC/White_Data/` (or pick any custom folder via **Browse** in the launcher).
 4. Wait for the **CLEAN Verified** badge, adjust graphics/driver settings if desired, and tap **Play** (the app performs a mandatory 1× Full shader pre-compile per active GPU driver before launching the game; PowerVR phones compile while playing instead).
 
 ---
@@ -123,8 +124,10 @@ Release and Beta builds use separate Android package IDs and workspaces so they 
 
 | Channel | Package ID | Workspace Path |
 |---|---|---|
-| **Release** | `com.shiinobu.ff13` | `/sdcard/FF13-Recomp/` |
+| **Release** | `com.shiinobu.ff13` | `/sdcard/FFXIIIPC/` |
 | **Beta** | `com.shiinobu.ff13.beta` | `/sdcard/FF13-Recomp-Beta/` |
+
+Coming from the Beta, tap **Auto-Detect** in the release: it finds the folder of the Beta, so the game and the saves need no copy. Settings and imported GPU drivers have to be set again. Keep the folder when you uninstall the Beta.
 
 Beta builds check channel status online against [`shiinobu/ff13-beta-android`](https://github.com/shiinobu/ff13-beta-android).
 
@@ -170,8 +173,9 @@ powershell -ExecutionPolicy Bypass -File tools/build/build_win.ps1
 ### 3. Build Android ARM64 APK
 
 ```powershell
-# Standard Release APK -> build/android/ff13-recomp-android-arm64.apk
-powershell -ExecutionPolicy Bypass -File tools/build/build_android.ps1 -LiftedOpt -O2 -LiftedJobs 4
+# Release APK -> build/android/ff13-recomp-1.0-android-arm64.apk (add -ArmV80 for ARMv8.0 phones)
+# It asks for the password of your own release key. Create the key once with tools/build/new_release_key.ps1.
+powershell -ExecutionPolicy Bypass -File tools/build/build_android.ps1 -LiftedOpt -O2 -ThinLto -PgoProfile "build\android\ff13_android.profdata" -LiftedJobs 4
 
 # Beta APK -> build/android/ff13-beta1-android-arm64.apk
 powershell -ExecutionPolicy Bypass -File tools/build/build_android.ps1 -LiftedOpt -O2 -LiftedJobs 4 -Beta -BetaNumber 1

@@ -309,9 +309,9 @@ Semua jumlah dan nama fungsi di bawah **diukur langsung** dari Import Directory 
 
 ---
 
-### M7 — 3D Performance, DXVK TBDR, AMD FSR 1.0, LSFG Pipeline, Raw Performance, Engine Pacer Unlock, `dxvk-async`, Full PGO + ThinLTO, Zero-Record GPL Pre-Compiler, `720p` Low-End GPU & Beta Readiness `[~] TRACKS 1–3 & 5–11 SELESAI (TRACK 4 TERSISA KUNCI RILIS, BETA 30 BERJALAN)`
+### M7 — 3D Performance, DXVK TBDR, AMD FSR 1.0, LSFG Pipeline, Raw Performance, Engine Pacer Unlock, `dxvk-async`, Full PGO + ThinLTO, Zero-Record GPL Pre-Compiler, `720p` Low-End GPU & Beta Readiness `[~] TRACKS 1–3 & 5–11 SELESAI (TRACK 4 SELESAI, RILIS 1.0 DIBANGUN, BELUM DIBAGIKAN)`
 
-> **Scope Aktif:** Milestone M7 bersifat panjang dan bertahap sesuai arahan user. **Tracks 1–3 & Tracks 5–11** (termasuk Zero-Record GPL + Hybrid Shader Pre-Compiler Track 10, `720p` Low-End Mobile GPU Track 11, dan fix FC ARM Mali-G57 `shaderClipDistance=0` untuk **Beta 4**) telah selesai dan terverifikasi; **Track 4** tersisa kunci rilis (file legacy M2 sudah dihapus dan pengelola save sudah ada di launcher). Pekerjaan aktif sekarang adalah **Beta 30** (M7.21 dan "Rencana Berikutnya"). Detail teknis tiap beta ada di `CHANGELOG.md`.
+> **Scope Aktif:** Milestone M7 bersifat panjang dan bertahap sesuai arahan user. **Tracks 1–3 & Tracks 5–11** (termasuk Zero-Record GPL + Hybrid Shader Pre-Compiler Track 10, `720p` Low-End Mobile GPU Track 11, dan fix FC ARM Mali-G57 `shaderClipDistance=0` untuk **Beta 4**) telah selesai dan terverifikasi; **Track 4** selesai dengan rilis 1.0 (27 Desember). Isi 1.0 sama dengan **Beta 30** (M7.21) ditambah nama, folder, dan kunci rilis; berikutnya laporan tester. Detail teknis tiap beta ada di `CHANGELOG.md`.
 
 - [x] **M7.1 (Track 1) — 3D Performance, DXVK TBDR, AMD FSR 1.0 & LSFG Pipeline Optimization:**
   - **Out-of-Tree DXVK TBDR (`refs/` untouched):** `dxvk_adapter_ahb.cpp` (probe & aktifkan `VK_KHR_load_store_op_none` / `VK_EXT_load_store_op_none`), `dxvk_renderpass_tbdr.cpp` (`VK_ATTACHMENT_STORE_OP_NONE` untuk read-only depth pass, `DONT_CARE` stencil pada format depth-only, fix bug `loadAspects |= STENCIL_BIT` di DXVK 1.9.2b, toggle `FF13_DXVK_TBDR=0/1`), dan `dxvk_device_cached.cpp` (bump `VkFramebuffer` LRU cache `64 → 128`).
@@ -326,10 +326,10 @@ Semua jumlah dan nama fungsi di bawah **diukur langsung** dari Import Directory 
   - Auto-bypass LSFG saat Bink2 FMV aktif (`rt_bink2_is_playing()` → `ff13_lsfg_set_fmv_active(1/0)`): rantai LSFG dijaga tetap warm untuk resume instan (`0 ms`) setelah `BinkClose`, badge HUD menampilkan `| LSFG FMV` (`FMV bypassed`).
   - Frame pacer `ff13_lsfg.cpp` sadar compute-time dengan clamp outlier `[8 ms, 120 ms]`.
   - Telemetri suhu baterai + `PowerManager.getCurrentThermalStatus()` + `PerformanceHintManager` (ADPF API 31+, fallback graceful bila vendor HAL menolak di Android 13 `sm6150`) + progressive `Sleep(0)` thermal backoff di `kernel32.c` (`100 → 250 → 500 → 1000 µs` untuk worker non-`T1`) + pengaturan live di `SettingsDialog.java` & indikator suhu di `TouchOverlayView.java`.
-- [~] **M7.4 (Track 4 — TERSISA KUNCI RILIS):**
+- [x] **M7.4 (Track 4 — SELESAI, RILIS 1.0 DIBANGUN):**
   - [x] Hapus file legacy M2 (`runtime/graphics/d3d9_boot.c`, `runtime/input/dinput8_stub.c`) dan lima `test_*.obj` di folder utama (24 Desember).
   - [x] Pengelola save di launcher (24 Desember): daftar slot, cadangkan, pulihkan, impor, bagikan. Uji PC `29/29`, semua tombol lolos di Redmi dan isi save tetap sama.
-  - [ ] APK rilis dengan kunci rilis sendiri (menunggu kunci dari user).
+  - [x] APK rilis 1.0 dengan kunci rilis sendiri (27 Desember): APK biasa dan ARMv8.0, nama Final Fantasy XIII, folder `/sdcard/FFXIIIPC`. Jalan di Redmi. Belum dibagikan, dan belum dicoba di HP Mali dan PowerVR.
 - [x] **M7.5 (Track 5) — Raw Performance (Engine Effect Toggles, 240p, Native `-MSAA`/`-Shadow`, Audio Low-CPU & `f_FFFFB0`):**
   - **Mekanisme `wrap_overrides` Reversibel (`tools/recomp/lift.py`, `config/ff13/overrides.json`):** 9 hook grafis engine-level live-reversible (`PostEffectManager::Draw` `0x00E51460` untuk Volumetric/Bloom/DOF/Blur/PostFX, `RadialBlur::IsActive` `0x00CC37A0`, `DrawShadow`/`DrawProjectionShadow` `0x00ECC280`/`0x00ECD120`, `LightEnv::DrawLights`/`VertexLight`/`PixelLight` `0x00ED73A0`/`0x00F82DB0`/`0x00F85B20`, `VfxParticleSubmit` `0x00C5CEC0`, `FogShaderDriver` `0x00F82610`) + live `SetSamplerState` (Texture Filter & Mip LOD Bias) dan auto-clamping `SetViewport` di `d3d9_bridge.cpp`.
   - **240p (`424×240`), `-MSAA=` / `-Shadow=`, Audio Low-CPU & `f_FFFFB0`:** resolusi `424×240` di `user32.c`, kontrol CLI native `-MSAA=0/2/4` (default `0`, mematikan 4x MSAA bawaan FF13 `g_msaa=2 @ 0x026E4F38`) & `-Shadow=256/512/1024` di `entry_android.c`, Audio CPU Mode (`Normal` / `Low-CPU 2x` / `Silent Drain`) di `xaudio2.c`, override spinlock backoff `f_FFFFB0` (`crt_overrides.c`), tab 6 **`Effects`** dengan 1-click preset (`Default` / `Performance` / `Ultra Raw FPS`) di `SettingsDialog.java` + 20 JNI exports.
@@ -475,7 +475,7 @@ Semua jumlah dan nama fungsi di bawah **diukur langsung** dari Import Directory 
 - [ ] PanVK lebih patah-patah daripada driver bawaan di Mali-G52, meski FPS stabilnya setara.
 - [ ] Karakter berkedip saat gerakan cepat di Infinix X6882 (PanVK). Menunggu log Beta 26.
 
-**Ditunda sampai diminta user:** kunci rilis (M7.4), game yang diminimalkan lalu dibuka lewat ikon malah menampilkan launcher (catatan; buka lewat daftar aplikasi terakhir), dan latar judul yang kadang hitam (acak, sekitar `1` dari `8` peluncuran di Redmi, hilang setelah game dibuka ulang; daftar dugaan yang sudah gugur ada di HANDOFF).
+**Ditunda sampai diminta user:** menaikkan `targetSdk 29` supaya Play Protect tidak menahan APK (mengubah izin penyimpanan di semua HP), game yang diminimalkan lalu dibuka lewat ikon malah menampilkan launcher (catatan; buka lewat daftar aplikasi terakhir), dan latar judul yang kadang hitam (acak, sekitar `1` dari `8` peluncuran di Redmi, hilang setelah game dibuka ulang; daftar dugaan yang sudah gugur ada di HANDOFF).
 
 ---
 
@@ -545,3 +545,4 @@ Setiap item di bawah **dilarang ditebak** — wajib diisi setelah diukur di mile
 | `2026-12-27` | Sesi 35 | **Mods lewat Satu Gate** | `ModsGate`, mod file, pembaca trainer dan tabel Cheat Engine, mesin patch kode x86. | Penerjemah lawan CPU x86 asli `29.890` urutan tanpa selisih, daftar file `31/31`, Gate native `56/56`, Gate Java `235/235`. Build Windows dan Android (biasa dan ARMv8.0) `exit code 0`. Redmi: trainer, tabel, dan mod file jalan di dalam game. |
 | `2026-12-27` | Sesi 36 | **Launcher Ringkas & Tab Save** | `LauncherPanel`, `SavesPanel`, preset dan Auto Optimal dengan batas FPS, daftar save satu baris per slot. | Preset `70/70`, auto-tune `75/75`, save `29/29`, terjemahan lengkap. APK biasa dan ARMv8.0 `exit code 0`. Redmi: launcher satu setengah layar (sebelumnya tujuh), impor dan pulihkan me-restart game, save asli tidak berubah. |
 | `2026-12-27` | Sesi 37 | **Frameskip Percobaan** | `frame_skip.c`: fase gambar dilewati lewat pembungkus yang sudah ada, tanpa re-lift. Log baru `[perf-skip]` memuat kecepatan game. | Model loop `492.073` pemeriksaan tanpa gagal. PC: 13 FPS buatan `88%` jadi `100%`. Redmi: 9 pengukuran, lihat CHANGELOG. |
+| `2026-12-27` | Sesi 38 | **Rilis 1.0 Dibangun** | Kunci rilis (dibuat user), `build_android.ps1` tanpa jatuh ke kunci debug, nama Final Fantasy XIII, folder `FFXIIIPC`. Di Redmi, Beta 30 dihapus dan data, save, serta setelannya dipindah ke 1.0. | APK biasa dan ARMv8.0 `exit code 0`, sidik jari cocok dengan RULES.md. Redmi: pasang baru, Auto-Detect, save lama, menu, `30 FPS`. |
