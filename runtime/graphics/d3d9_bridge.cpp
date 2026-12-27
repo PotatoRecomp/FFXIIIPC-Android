@@ -1749,10 +1749,10 @@ static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uin
                         persist_cnt, bufm_cnt, bc_cnt,
                         (unsigned long long)mrelocks, (unsigned long long)mlocks,
                         relock_us / 1000.0, relock_max_us / 1000.0);
-#ifdef __ANDROID__
-                    rt_log_cpu_clock();
-#endif
                 }
+#ifdef __ANDROID__
+                rt_perf_cpu_clock((s_mem_win % 5u) == 0u);
+#endif
                 s_mem_win++;
             }
             g_perf_locks = g_perf_lock_us = g_perf_lock_sync = g_perf_lock_upg = g_perf_lock_upg_extra = 0;

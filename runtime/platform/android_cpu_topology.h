@@ -266,6 +266,29 @@ static inline void ff13_classify_cpu_topology(const FF13CpuTopologyInput *in,
     }
 }
 
+/* What [perf-cpu] knows. Clocks in MHz, 0: could not be read. */
+typedef struct {
+    int  cpu;                       /* core of the main thread */
+    long now, lowest, highest;      /* its clock, and the range since the last line */
+    long limit;                     /* how far the system lets that core go: lower on a hot phone */
+    long max;                       /* how far it can go */
+    int  temp_tenths, heat_status;  /* battery, and PowerManager.getCurrentThermalStatus(); -1: not reported */
+} FF13CpuClock;
+
+/* Some phones keep the limit from apps (seen on MediaTek). The line then says so, instead of a limit of 0 MHz. */
+static inline void ff13_format_cpu_clock(char *out, size_t size, const FF13CpuClock *c) {
+    char now[64], limit[64], heat[64];
+    if (c->now > 0) snprintf(now, sizeof(now), " at %ld MHz (%ld to %ld)", c->now, c->lowest, c->highest);
+    else            snprintf(now, sizeof(now), ", clock not readable");
+    if (c->limit > 0 && c->max > 0) snprintf(limit, sizeof(limit), "limit %ld of %ld MHz", c->limit, c->max);
+    else if (c->limit > 0)          snprintf(limit, sizeof(limit), "limit %ld MHz", c->limit);
+    else if (c->max > 0)            snprintf(limit, sizeof(limit), "limit not readable, maximum %ld MHz", c->max);
+    else                            snprintf(limit, sizeof(limit), "limit not readable");
+    if (c->heat_status < 0) heat[0] = '\0';
+    else snprintf(heat, sizeof(heat), ", battery %.1f C, heat status %d", (double)c->temp_tenths / 10.0, c->heat_status);
+    snprintf(out, size, "main thread on cpu%d%s, %s%s", c->cpu, now, limit, heat);
+}
+
 #ifdef __ANDROID__
 static inline long ff13_read_sysfs_long(const char *path) {
     FILE *f = fopen(path, "r");

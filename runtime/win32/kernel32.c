@@ -1185,18 +1185,36 @@ SHIM(GetSystemInfo) {
 #ifdef __ANDROID__
 #include "android_cpu_topology.h"
 
-/* Clock of the core the caller runs on, and how far the system lets it go: a hot phone lowers that limit. */
-void rt_log_cpu_clock(void) {
-    static const char *const k_file[3] = { "scaling_cur_freq", "scaling_max_freq", "cpuinfo_max_freq" };
-    long mhz[3];
-    const int cpu = sched_getcpu();
-    if (cpu < 0) return;
-    for (int i = 0; i < 3; ++i) {
-        char path[96];
-        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpufreq/%s", cpu, k_file[i]);
-        mhz[i] = ff13_read_sysfs_long(path) / 1000;
+static int g_heat_tenths = 0, g_heat_status = -1; /* last report of rt_k32_set_thermal_level() */
+
+static long cpu_mhz(int cpu, const char *file) {
+    char path[96];
+    snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpufreq/%s", cpu, file);
+    return ff13_read_sysfs_long(path) / 1000;
+}
+
+/* Clock of the core the caller runs on, to tell a hot phone from a slow scene. Called by one thread, for every [perf]
+ * line; every fifth time it also writes the [perf-cpu] line. */
+void rt_perf_cpu_clock(int write_line) {
+    static long s_lowest = 0, s_highest = 0;
+    FF13CpuClock c = { .cpu = sched_getcpu() };
+    if (c.cpu < 0) return;
+    c.now = cpu_mhz(c.cpu, "scaling_cur_freq");
+    if (c.now > 0) {
+        if (s_lowest == 0 || c.now < s_lowest) s_lowest = c.now;
+        if (c.now > s_highest) s_highest = c.now;
     }
-    LOG("[perf-cpu] main thread on cpu%d at %ld MHz, limit %ld of %ld MHz", cpu, mhz[0], mhz[1], mhz[2]);
+    if (!write_line) return;
+    c.lowest      = s_lowest;
+    c.highest     = s_highest;
+    c.limit       = cpu_mhz(c.cpu, "scaling_max_freq");
+    c.max         = cpu_mhz(c.cpu, "cpuinfo_max_freq");
+    c.temp_tenths = __atomic_load_n(&g_heat_tenths, __ATOMIC_RELAXED);
+    c.heat_status = __atomic_load_n(&g_heat_status, __ATOMIC_RELAXED);
+    s_lowest = s_highest = 0;
+    char line[256];
+    ff13_format_cpu_clock(line, sizeof(line), &c);
+    LOG("[perf-cpu] %s", line);
 }
 static cpu_set_t g_big_cpus;
 static cpu_set_t g_little_cpus;
@@ -1278,6 +1296,10 @@ void rt_k32_set_thermal_level(int level, int control_enabled, int temp_tenths, i
     int ctrl = control_enabled ? 1 : 0;
     int prev_lvl  = __atomic_exchange_n(&g_thermal_level, level, __ATOMIC_ACQ_REL);
     int prev_ctrl = __atomic_exchange_n(&g_thermal_ctrl, ctrl, __ATOMIC_ACQ_REL);
+#ifdef __ANDROID__
+    __atomic_store_n(&g_heat_tenths, temp_tenths, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_heat_status, os_status, __ATOMIC_RELAXED);
+#endif
     if (prev_lvl != level || prev_ctrl != ctrl) {
         LOG("[thermal] level=%d ctrl=%d temp=%.1fC os_status=%d",
             level, ctrl, (double)temp_tenths / 10.0, os_status);
