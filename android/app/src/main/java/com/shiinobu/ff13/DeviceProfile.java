@@ -361,7 +361,7 @@ public final class DeviceProfile {
                 sl.contains("dimensity 7") || sl.contains("dimensity 8") || sl.contains("dimensity 9");
 
             if (isModernMali) {
-                /* Settings verified (at 1024x576, removed in Beta 26) on Beta 20 Dimensity 7300 (Infinix X6876 / Mali-G615 MC2, naaaa_7):
+                /* Settings verified (at 1024x576, removed in Beta 26) on Beta 20 Dimensity 7300 (Infinix X6876 / Mali-G615 MC2):
                  * MSAA=0, Shadow=512, Balanced, FpsCap=0, Stock Vulkan (hybrid VB/IB,
                  * cs_big_pin=1, 1 loading-only worker, 4-big worker pin): 40.4-40.5 FPS avg (min 38.2). */
                 // 720p: the CPU is the limit here. Mali-G615 MC2 logs: 45 FPS at 240p, 43 at 576p, 43 at 1080p.
