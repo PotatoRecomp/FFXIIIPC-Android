@@ -10,6 +10,7 @@
  *   - 0x004586C0: AABB::Expand        (thiscall: ecx=aabb, [esp+4]=out, [esp+8]=pt -> eax=out, ret 8)
  */
 #include "rt.h"
+#include "frame_skip.h"
 #include <stdlib.h>
 #include <math.h>
 #include <string.h>
@@ -634,6 +635,7 @@ void rt_gfx_init_from_env(void) {
         gfx_env_int("FF13_GFX_MIPLOD",    0, 0, 2),
         gfx_env_int("FF13_GFX_DRAWDIST",  0, 0, 4));
     rt_set_frame_pacer_unlock(gfx_env_int("FF13_UNLOCK_PACER", 1, 0, 1));
+    rt_frame_skip_set(gfx_env_int("FF13_FRAMESKIP", RT_FRAME_SKIP_OFF, RT_FRAME_SKIP_OFF, RT_FRAME_SKIP_AUTO));
 }
 
 static RtGfxOpts g_rt_gfx_pending = {
@@ -1942,7 +1944,8 @@ void rt_wrap_E8D220(CPU *c, void (*orig)(CPU *)) {
  */
 void rt_wrap_E8D460(CPU *c, void (*orig)(CPU *)) {
     uint32_t self_va = c->r[1];
-    if (!rt_get_frame_pacer_unlock() || !rt_mem_is_valid_ptr(self_va, 0x50u)) {
+    const int skipped = rt_frame_skip_take();
+    if ((!rt_get_frame_pacer_unlock() && !skipped) || !rt_mem_is_valid_ptr(self_va, 0x50u)) {
         if (rt_mem_is_valid_ptr(self_va, 0x50u) && M32(self_va + 0x00u) == 0x48742400u) {
             M32(self_va + 0x00u) = M32(0x0109AD50u);
             M64(self_va + 0x48u) = crt_qpc_raw();
@@ -1955,9 +1958,13 @@ void rt_wrap_E8D460(CPU *c, void (*orig)(CPU *)) {
     M32(self_va + 0x00u) = 0x48742400u; /* 250000.0f */
 
     /* 1. Present & PostPresent (exact calls at 0x00E8D467 & 0x00E8D46C). */
-    c->r[4] -= 4u;
-    M32(c->r[4]) = 0x00E8D46Cu;
-    f_EAD090(c);
+    if (skipped) {
+        rt_d3d9_skip_present();
+    } else {
+        c->r[4] -= 4u;
+        M32(c->r[4]) = 0x00E8D46Cu;
+        f_EAD090(c);
+    }
 
     c->r[4] -= 4u;
     M32(c->r[4]) = 0x00E8D471u;
@@ -1996,6 +2003,7 @@ void rt_wrap_E8D460(CPU *c, void (*orig)(CPU *)) {
 
     /* 4. Record exact guest microsecond timestamp into [this+0x08..0x28] ring under [this+0x2C] spinlock. */
     uint64_t guest_us = crt_guest_clock_us(c);
+    rt_frame_skip_flip(guest_us);
     uint32_t *lock_p  = (uint32_t *)(MEM + self_va + 0x2Cu);
     int spins = 0;
     while (__atomic_exchange_n(lock_p, 1u, __ATOMIC_ACQ_REL) != 0u) {

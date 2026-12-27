@@ -84,6 +84,7 @@ set(FF13_RUNTIME_SOURCES
     runtime/loader/dispatch.c
     runtime/loader/loader.c
     runtime/loader/crt_overrides.c
+    runtime/loader/frame_skip.c
     runtime/loader/xrc_crt_zlib_overrides.c
     runtime/loader/xrc_bvh_simd_overrides.c
     runtime/cheats/ff13_cheats.c

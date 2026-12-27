@@ -1552,6 +1552,32 @@ NativeAdpfState g_native_adpf;
 } // namespace
 #endif
 
+static uint64_t s_adpf_work_start_us = 0;
+
+/* The end of the work of a frame: report it to Android, then wait for the FPS cap. Returns the time after the wait. */
+static uint64_t finish_frame_work(uint64_t *cap_sleep_us) {
+    uint64_t pre_cap_us = d3d_now_us();
+#ifdef __ANDROID__
+    if (s_adpf_work_start_us != 0 && pre_cap_us > s_adpf_work_start_us &&
+        !g_game_paused.load(std::memory_order_relaxed)) {
+        g_native_adpf.reportWorkUs(pre_cap_us - s_adpf_work_start_us,
+                                   g_fps_cap.load(std::memory_order_relaxed));
+    }
+#endif
+    enforce_fps_cap();
+    uint64_t post_cap_us = d3d_now_us();
+    *cap_sleep_us = (post_cap_us > pre_cap_us) ? (post_cap_us - pre_cap_us) : 0ull;
+    s_adpf_work_start_us = post_cap_us;
+    return post_cap_us;
+}
+
+extern "C" void rt_d3d9_skip_present(void) {
+    uint64_t cap_sleep_us = 0;
+    finish_frame_work(&cap_sleep_us);
+    rt_perf_add_t1_wait_us(cap_sleep_us);
+    rt_user32_pump_host_messages();
+}
+
 static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uint64_t present_us) {
 #ifdef __ANDROID__
     /* Zone-load shader pre-warming (non-GPL Hybrid Fallback only). Blocks T1, so it only fires
@@ -1617,9 +1643,6 @@ static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uin
         s_num_cpus = (nc > 0 && nc <= 256) ? (int)nc : 1;
     }
 #endif
-#ifdef __ANDROID__
-    static uint64_t s_adpf_work_start_us = 0;
-#endif
     static uint64_t s_perf_wall_us = 0;
     static uint64_t s_perf_wait_us = 0;
     static uint64_t s_perf_pres_us = 0;
@@ -1630,20 +1653,8 @@ static void on_present_completed(IDirect3DDevice9 *dev, uint32_t present_ms, uin
     static uint32_t s_perf_frames = 0;
     static uint32_t s_slow_34 = 0, s_slow_51 = 0, s_slow_100 = 0;
 
-    uint64_t pre_cap_us = d3d_now_us();
-#ifdef __ANDROID__
-    if (s_adpf_work_start_us != 0 && pre_cap_us > s_adpf_work_start_us &&
-        !g_game_paused.load(std::memory_order_relaxed)) {
-        g_native_adpf.reportWorkUs(pre_cap_us - s_adpf_work_start_us,
-                                   g_fps_cap.load(std::memory_order_relaxed));
-    }
-#endif
-    enforce_fps_cap();
-    uint64_t post_cap_us = d3d_now_us();
-    uint64_t cap_sleep_us = (post_cap_us > pre_cap_us) ? (post_cap_us - pre_cap_us) : 0ull;
-#ifdef __ANDROID__
-    s_adpf_work_start_us = post_cap_us;
-#endif
+    uint64_t cap_sleep_us = 0;
+    uint64_t post_cap_us = finish_frame_work(&cap_sleep_us);
     rt_gfx_latch_frame();
     uint64_t n = g_present_count.fetch_add(1u, std::memory_order_relaxed) + 1u;
     uint32_t now_ms = d3d_now_ms();

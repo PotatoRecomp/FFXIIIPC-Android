@@ -355,6 +355,7 @@ float    rt_d3d9_get_fps(void);
 float    rt_d3d9_get_frametime_ms(void);
 int      rt_d3d9_get_telemetry(float *out_stats, int max_stats, float *out_ft_hist, int max_ft_hist);
 void     rt_d3d9_set_fps_cap(int fps_cap);
+void     rt_d3d9_skip_present(void);     /* frameskip: the end of a frame that was not drawn */
 void     rt_d3d9_set_game_paused(int paused);
 void     rt_d3d9_flush_pipeline_cache(int synchronous);
 uint32_t rt_d3d9_get_shader_compile_pending(void);

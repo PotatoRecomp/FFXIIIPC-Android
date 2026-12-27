@@ -13,6 +13,7 @@
  */
 #include "ff13_cheats.h"
 #include "rt.h"
+#include "frame_skip.h"
 #include "rt_mods_gate.h"
 
 #include <stdarg.h>
@@ -793,6 +794,11 @@ void rt_wrap_E8B910(CPU *c, void (*orig)(CPU *)) {
 
     uint32_t ra  = M32(c->r[4]);
     uint32_t stp = M32(c->r[4] + 12u);
+
+    if (rt_frame_skip_phases(ra, stp)) { /* cdecl: the caller takes its arguments back */
+        c->r[4] += 4u;
+        return;
+    }
 
     if (ra == FF13_VA_CALLSITE_LOGIC) {
         cheat_latch_on_logic_thread(c);
