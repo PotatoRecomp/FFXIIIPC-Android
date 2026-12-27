@@ -317,6 +317,13 @@ final class LauncherPanel {
             12f, SUB, false);
         note.setPadding(0, 0, 0, dp(act, 9));
         box.addView(note, matchWrap());
+        if (Updater.enabled()) {
+            TextView update = pillBtn(act, "Check for Updates", false, 0);
+            update.setOnClickListener(v -> Updater.check(act, true));
+            LinearLayout.LayoutParams uLp = matchWrap();
+            uLp.bottomMargin = dp(act, 8);
+            box.addView(update, uLp);
+        }
         TextView compile = pillBtn(act, "Pre-compile Shaders", false, 0);
         compile.setOnClickListener(v -> host.onRequestPrecompile());
         box.addView(compile, matchWrap());

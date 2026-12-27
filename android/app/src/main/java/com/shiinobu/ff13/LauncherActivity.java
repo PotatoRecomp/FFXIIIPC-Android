@@ -104,6 +104,8 @@ public class LauncherActivity extends Activity {
     private volatile int lastVerifyBadgeColor = SUB;
     private volatile String lastVerifyDetails = "";
     private String driverGuardMsg = null;
+    private UpdateCard updateCard;
+    private final Runnable updateChanged = () -> { if (updateCard != null) updateCard.refresh(); };
 
     // In-memory SHA-256 cache keyed by (path, length, mtime)
     private String cachedExeKey = "";
@@ -164,6 +166,7 @@ public class LauncherActivity extends Activity {
 
         buildPage();
         checkBetaGate();
+        Updater.check(this, false);
         refreshVerify();
         if (!blockedByCpu()) suggestNormalApk();
     }
@@ -207,6 +210,8 @@ public class LauncherActivity extends Activity {
         autoTuneAfterUpdate();
         buildPage();
         refreshVerify();
+        Updater.resume(this);
+        Updater.check(this, false);
     }
 
     /** Detects the GPU again and re-tunes once per installed build (also after storage access is granted). */
@@ -221,6 +226,7 @@ public class LauncherActivity extends Activity {
     @Override
     protected void onDestroy() {
         verifyExec.shutdownNow();
+        Updater.removeListener(updateChanged);
         super.onDestroy();
     }
 
@@ -315,7 +321,11 @@ public class LauncherActivity extends Activity {
         topRow.addView(language, new LinearLayout.LayoutParams(dp(176), ViewGroup.LayoutParams.WRAP_CONTENT));
         pageList.addView(topRow, matchWrap());
 
-        // 3. Conditional BetaGate Lock Card
+        // 3. A newer version
+        updateCard = new UpdateCard(this, pageList);
+        Updater.setListener(updateChanged);
+
+        // 3b. Conditional BetaGate Lock Card
         betaBannerCard = makeCard(pageList, "Beta Channel Locked", null);
         betaBannerCard.setBackground(roundBox(0xFF2B1820, 16, ERR));
         betaBannerBody = text("", 13f, 0xFFFFD0D4, false);
