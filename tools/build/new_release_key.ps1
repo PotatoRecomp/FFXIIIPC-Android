@@ -1,4 +1,4 @@
-# Creates the release key once (RULES.md, section 7). Run it yourself in a normal PowerShell window: it asks for a
+# Creates the release key once. Run it yourself in a normal PowerShell window: it asks for a
 # password that only you know. The key stays outside the repository.
 param([string]$Path = "")
 

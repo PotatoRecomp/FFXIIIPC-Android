@@ -62,10 +62,10 @@ $ApkFileName = if ($Beta) {
 
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 
-# A Release APK is signed with the release key only (RULES.md, section 7). Without it the build stops here.
+# A Release APK is signed with the release key only. Without it the build stops here.
 # The key is made once with new_release_key.ps1. The password comes from FF13_RELEASE_PASSWORD or from a prompt.
 $IsRelease = -not $Beta -and -not $PgoGenerate -and -not $NativeOnly
-$ReleaseCertSha256 = "25320ad2582aa4a40104082a20f2aa69b5807b2ffb0954529014241bd54ef419" # public, the same value as in RULES.md
+$ReleaseCertSha256 = "25320ad2582aa4a40104082a20f2aa69b5807b2ffb0954529014241bd54ef419" # public
 if ($IsRelease) {
     $ReleaseKey = if ($env:FF13_RELEASE_KEYSTORE) { $env:FF13_RELEASE_KEYSTORE } else { Join-Path $env:USERPROFILE ".ff13-release\ff13-release.keystore" }
     if (-not (Test-Path $ReleaseKey)) { throw "No release key at $ReleaseKey. Create it with tools\build\new_release_key.ps1, or use -Beta." }

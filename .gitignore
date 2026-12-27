@@ -37,6 +37,11 @@ CMakeFiles/
 /refs/
 /docs/
 
+# Local working notes (never commit)
+/RULES.md
+/ROADMAP.md
+/HANDOFF.md
+
 # Local agent instructions & settings (never commit)
 /AGENTS.md
 /CLAUDE.md
