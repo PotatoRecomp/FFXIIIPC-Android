@@ -71,7 +71,7 @@ final class SaveStore {
         List<Slot> out = new ArrayList<>();
         for (File f : files(saves, NAME)) {
             try {
-                Slot s = parse(f.getName(), read(f), f.lastModified());
+                Slot s = parse(f.getName(), readHead(f), f.length(), f.lastModified());
                 out.add(s != null ? s : new Slot(f.getName(), null, null, null, f.lastModified()));
             } catch (IOException e) {
                 out.add(new Slot(f.getName(), null, null, null, f.lastModified()));
@@ -197,7 +197,12 @@ final class SaveStore {
 
     /** Null when this is not a save. */
     static Slot parse(String name, byte[] data, long modified) {
-        if (data.length < MIN_SIZE || data.length > MAX_SIZE) return null;
+        return parse(name, data, data.length, modified);
+    }
+
+    /** {@code data}: at least the first TEXT_AT + TEXT_MAX bytes of a file with {@code size} bytes. */
+    private static Slot parse(String name, byte[] data, long size, long modified) {
+        if (size < MIN_SIZE || size > MAX_SIZE || data.length < TEXT_AT + TEXT_MAX) return null;
         int end = TEXT_AT;
         while (end < TEXT_AT + TEXT_MAX && data[end] != 0) end++;
         // 0x81..0x9F lead a two-byte symbol of the game's font, for example the dash in the place name
@@ -229,6 +234,16 @@ final class SaveStore {
         }
         Collections.sort(out);
         return out;
+    }
+
+    /** The part with the texts, so that a long list of saves opens quickly. */
+    private static byte[] readHead(File f) throws IOException {
+        byte[] out = new byte[TEXT_AT + TEXT_MAX];
+        int len = 0;
+        try (InputStream in = new FileInputStream(f)) {
+            for (int n; len < out.length && (n = in.read(out, len, out.length - len)) > 0; ) len += n;
+        }
+        return Arrays.copyOf(out, len);
     }
 
     private static byte[] read(File f) throws IOException {
